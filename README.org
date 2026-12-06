@@ -918,8 +918,7 @@ about 70% ~dev~. ~ordo-eval-cache-arms~ runs each question's two arms once and
 keeps their raw scores; ~ordo-eval-sweep~ then scores RRF over a k-by-weight
 grid and convex-combination fusion under four normalisations offline, on ~dev~
 only, and ~ordo-eval-final-report~ scores the winners and the shipped setting on
-~dev~ and ~test~. The definitions and the reasoning are in
-=docs/superpowers/specs/2026-11-11-eval-discipline-design.md=.
+~dev~ and ~test~.
 
 *** What it found
 

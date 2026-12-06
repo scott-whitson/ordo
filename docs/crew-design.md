@@ -3,8 +3,7 @@
 > **Note, 2026-12-01.** The sections below that mention agent-shell, the
 > Python MCP server or the `agent-shell-crew-` prefix describe the layer before
 > the crew moved into ordo. Members are now ordo sessions, the prefix is
-> `ordo-crew-`, and `ordo crew-mcp` serves the tools. See
-> `docs/superpowers/plans/2026-12-01-arc-crew.md`.
+> `ordo-crew-`, and `ordo crew-mcp` serves the tools.
 
 **Status:** 0.2.0. The queue, hand-offs, decisions and profiles (0.1.0), then
 the health dot, stuck-member detection and recovery, the board with stages,
