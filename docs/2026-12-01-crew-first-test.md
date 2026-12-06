@@ -80,7 +80,7 @@ The verified run, 2026-12-05: item `c-1205-231350-1300` in `~/docs/org/work/agen
 - Recall. Members are not yet told to search ordo.
 - A real project profile such as `pearl`. Try that after this test passes.
 - Hand-off between two members: the item here is closed `DONE` by its owner. The `crew_handoff` path needs a profile with a check role.
-- The pearl gate: `~/docs/org/work/agents/pearl-platform/crew_gate.py` still calls `arc-crew-rpc`, so the old step that drove it is gone until the script is ported to `ordo-crew-rpc`.
+- The pearl gate: `~/docs/org/work/agents/pearl-platform/crew_gate.py` still calls `ordo-crew-rpc`, so the old step that drove it is gone until the script is ported to `ordo-crew-rpc`.
 - Reverting the switch. There is nothing to revert: the checkout at `~/projects/ordo` is the loaded copy and dotfiles already point the crew directory at `~/docs/org/work/agents/`.
 
 ## Verdict
