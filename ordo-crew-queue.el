@@ -268,7 +268,7 @@ rather than whatever HEAD happens to be."
   "Member roles whose claim is not refused for a dirty working tree.
 A checker verifies somebody else's uncommitted work, so it finds dirt by
 design.  Only the dirty case is exempt: a claim is still refused when
-HEAD is not the recorded base, or the recorded branch is gone.  A
+HEAD does not descend from the recorded base, or the base branch is gone.  A
 member's role is the part of its name before the `@', so `check@my-app'
 has the role `check'.  nil exempts nobody."
   :type '(repeat string)
@@ -282,10 +282,12 @@ See `ordo-crew-clean-claim-roles'."
 
 (defun ordo-crew--base-disagreement (root actor)
   "Why ROOT does not match the base recorded on the item at point, or nil.
-nil when the item records no base, and when ROOT has the base commit
-checked out on the base branch with a clean tree.  The cases are what a
-claim must refuse: each one would start the work somewhere other than
-where the brief says it goes.  A dirty tree is not refused to ACTOR
+nil when the item records no base, and when ROOT's HEAD is the recorded
+base or a commit descending from it, on the base branch, with a clean
+tree.  Descending is allowed because another item's work landing is the
+ordinary flow, not a mismatch; what a claim refuses is a workspace that
+diverged from the base, since that would start the work somewhere other
+than where the brief says it goes.  A dirty tree is not refused to ACTOR
 when its role is in `ordo-crew-clean-claim-roles' -- a checker verifies
 somebody else's working tree, and finds dirt there by design."
   (when-let* ((base (ordo-crew--base-sha)))
@@ -295,8 +297,9 @@ somebody else's working tree, and finds dirt there by design."
        ((null head) "the project root is not a git repository")
        ((and (ordo-crew--dirty root) (not (ordo-crew--clean-claim-p actor)))
         "the working tree has uncommitted changes")
-       ((not (equal head base))
-        (format "HEAD is %s, not the recorded base %s"
+       ((not (eql 0 (ordo-crew--git root "merge-base" "--is-ancestor"
+                                    base head)))
+        (format "HEAD %s does not descend from the recorded base %s"
                 (substring head 0 7) (substring base 0 7)))
        ((and branch
              (not (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"

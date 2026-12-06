@@ -119,14 +119,15 @@ Rules:
   repository records neither and behaves as before. A hand-off child
   inherits its parent's base instead of reading HEAD afresh, so the checker
   is held to the same commit the owner was. `crew_claim` is refused when the
-  root's tree is dirty, its HEAD is not `:BASE:`, or `:BASE_BRANCH:` is
-  gone: each of those would start the work somewhere other than where its
-  brief says. The refusal names what disagreed and leaves the item
+  root's tree is dirty, its HEAD does not descend from `:BASE:`, or
+  `:BASE_BRANCH:` is gone: each of those would start the work somewhere other
+  than where its brief says. Descending is allowed, because another item's
+  work landing moves HEAD forward and that is ordinary flow. The refusal names what disagreed and leaves the item
   `PENDING`, so it can be claimed once the workspace is back on that base. A
   member whose role is in `ordo-crew-clean-claim-roles` (default
   `("check")`) is exempt from the dirty case alone: a checker verifying
-  somebody else's uncommitted work finds dirt by design, while a moved HEAD
-  or a missing branch still refuses it.
+  somebody else's uncommitted work finds dirt by design, while a divergent
+  HEAD or a missing branch still refuses it.
 - **A done has to descend from that base.** The owner commits its work on a
   branch and hands off that commit's sha, so the sha in the hand-off line is
   a real commit and the base has something to descend from; an item that

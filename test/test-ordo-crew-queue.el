@@ -433,13 +433,24 @@
       (ordo-crew-queue-claim root "owner@x" id)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
 
-(ert-deftest crew-queue-claim-refused-when-head-moved-off-the-base ()
+(ert-deftest crew-queue-claim-refused-when-head-diverged-from-the-base ()
   (crew-test--with-project root
     (crew-test--repo root)
     (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
-      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "later")
+      (crew-test--git root "switch" "-q" "--orphan" "side")
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "unrelated")
       (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
+
+(ert-deftest crew-queue-claim-accepts-a-head-descending-from-the-base ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      ;; Another item's work landing moves HEAD forward; that is ordinary
+      ;; flow, and the claim must still go through.
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "another landed")
+      (ordo-crew-queue-claim root "owner@x" id)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
 
 (ert-deftest crew-queue-claim-refused-when-the-base-branch-is-gone ()
   (crew-test--with-project root
@@ -525,11 +536,12 @@
       (ordo-crew-queue-claim root "check@x" check-id)
       (should (equal (plist-get (ordo-crew-queue-get root check-id) :state) "ACTIVE")))))
 
-(ert-deftest crew-queue-a-check-is-still-refused-when-head-moved ()
+(ert-deftest crew-queue-a-check-is-still-refused-when-head-diverged ()
   (crew-test--with-project root
     (crew-test--repo root)
     (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
-      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "later")
+      (crew-test--git root "switch" "-q" "--orphan" "side")
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "unrelated")
       (should-error (ordo-crew-queue-claim root "check@x" id) :type 'ordo-crew-error)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
 
