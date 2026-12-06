@@ -392,9 +392,10 @@ measure it is never re-checked, and briefs only grow.
 ## Health, stuck members and recovery
 
 One dot answers "is the crew all right?" without opening anything: red
-stalled, amber waiting on the human, green working, grey idle, worst state
-across running crews first. It costs a stat per crew per redraw: the queue is
-reread only when its file changes, and stage checks never run in the redraw.
+stalled, amber waiting on the human, blue waiting inside a usage limit,
+green working, grey idle, worst state across running crews first. It costs a
+stat per crew per redraw: the queue is reread only when its file changes,
+and stage checks never run in the redraw.
 
 **Stuck is its own state** because the failure is invisible from inside
 agent-shell. Measured 2026-09-30: a gate's turn ended at 22:10, the end never
@@ -427,6 +428,22 @@ prove that a model has answered"):
   `ordo-crew-ack-turns`, while the member is idle and has no other
   item `ACTIVE` -- an owner working A over several turns may leave B -- it
   is stuck. Cancel notices are not expected; closed items are forgotten.
+
+**Waiting inside a usage limit is its own member state** (`limited`).
+A member whose last answer or notice is the agent's usage-limit error,
+with a reset still to come, is neither `stuck` nor `ready`: nothing is
+wrong and nothing needs the human, only the clock. The error names its
+reset time of day ("resets 12pm"), so the crew reads it and shows the
+member as `limited until 12:00` instead of `ready`. The health state sits
+between `attention` and `working` -- a parked question needs the human, a
+limit needs only the clock -- so open work owned by a member inside its
+window no longer reads `stalled`. What separates it from `stuck`: `stuck`
+is a member that needs recovery or the human, `limited` one waiting on a
+clock that clears itself. When the reset passes the member is stuck again
+(nothing restarts a cut-off turn) and the recovery above applies. The
+state is derived from the member's last answer, so the next thing the
+member says clears it with no clock arithmetic of ours; the crew computes
+the reset only to show it.
 
 **Each answered permission is logged** on the member's `ACTIVE` item touched
 last, as `permission for <member>: <tool> -> <option>` (from CopilotKit's

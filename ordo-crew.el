@@ -220,11 +220,13 @@ from `ordo-crew-roles'."
 
 (defun ordo-crew-member-status (member root)
   "Return MEMBER's status in ROOT's crew.
-One of `working', `needs-you' (at a permission prompt), `idle', `stuck'
-\(see `ordo-crew--member-stuck') or `not-running'.  A session still
-starting is `idle': nudges wait for it either way."
+One of `working', `needs-you' (at a permission prompt), `limited'
+\(waiting inside a usage limit whose reset is still to come), `idle',
+`stuck' (see `ordo-crew--member-stuck') or `not-running'.  A session
+still starting is `idle': nudges wait for it either way."
   (let ((session (ordo-crew-member-session member root)))
     (cond ((not session) 'not-running)
+          ((ordo-crew--limit-waiting session) 'limited)
           ((ordo-crew--member-stuck session) 'stuck)
           (t (pcase (ordo-session-status session)
                ('working 'working)
@@ -499,15 +501,37 @@ time), so a reset earlier today is in the past."
 (defvar ordo-crew--limit-nudged nil
   "Alist of (SESSION-ID . TIME): when a limited member was last told to resume.")
 
+(defun ordo-crew--limit-answer (session)
+  "Return SESSION's last answer or notice entry, or nil.
+A user entry is not an answer: the member was prompted since, so
+nothing said before it is its current word."
+  (let ((entry (seq-find (lambda (e) (memq (plist-get e :type) '(user agent notice)))
+                         (reverse (ordo-session-entries session)))))
+    (and (memq (plist-get entry :type) '(agent notice)) entry)))
+
 (defun ordo-crew--limited (session)
   "Non-nil when SESSION stopped at a usage limit that has since reset.
 The error is the agent's last answer, or the notice of its failed
 prompt, and counts only while nobody has said anything since."
-  (when-let* ((entry (seq-find (lambda (e) (memq (plist-get e :type) '(user agent notice)))
-                               (reverse (ordo-session-entries session))))
-              ((memq (plist-get entry :type) '(agent notice)))
+  (when-let* ((entry (ordo-crew--limit-answer session))
               (reset (ordo-crew--limit-reset (or (plist-get entry :text) ""))))
     (and (time-less-p reset nil) reset)))
+
+(defun ordo-crew--limit-waiting (session &optional now)
+  "SESSION's reset time while it waits inside a usage limit, or nil.
+The last answer or notice is a limit error whose reset has not come by
+NOW (default: the current time), so the member is sitting inside a
+window that clears itself with no recovery.  The reset is read at the
+notice's own time: a clock time at or before the notice cannot be that
+day's -- an evening notice of a weekly limit that \"resets 12pm\" -- so
+it is taken to be the next day's."
+  (let ((now (or now (current-time))))
+    (when-let* ((entry (ordo-crew--limit-answer session))
+                (time (or (ordo-crew--get session :last-activity) now))
+                (reset (ordo-crew--limit-reset (or (plist-get entry :text) "") time)))
+      (when (time-less-p reset time)
+        (setq reset (time-add reset 86400)))
+      (and (time-less-p now reset) reset))))
 
 (defun ordo-crew--member-stuck (session)
   "Why the member SESSION is stuck, or nil when it is not.
@@ -515,6 +539,9 @@ Two ways that recovery handles: busy with no activity for
 `ordo-crew-stall-minutes'; or idle after a usage-limit error whose reset
 time has passed -- the turn was cut off and nothing restarts it, as on
 2026-10-01, when the whole crew sat idle for 40 minutes after the reset.
+A member inside a limit window is not stuck but waiting: nothing to
+recover, and no clock of ours to watch (see `ordo-crew--limit-waiting'),
+so every branch here is silent until the window closes.
 Two more need no recovery, only the human: a turn ended and its crew MCP
 program was never heard from, so it has no crew tools; or it left an item
 it was told about untouched (see `ordo-crew--unacted').
@@ -528,6 +555,7 @@ Never signals."
                           (format " (%d message%s waiting)" held (if (= held 1) "" "s"))
                         "")))
         (cond
+         ((ordo-crew--limit-waiting session) nil)
          ((and (not busy) (ordo-crew--limited session))
           "stopped at a usage limit that has since reset; tell it to resume")
          ((and busy quiet (>= quiet ordo-crew-stall-minutes))

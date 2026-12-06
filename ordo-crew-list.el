@@ -42,10 +42,18 @@
 (defconst ordo-crew-list--status-labels
   '((working "◐" "working")
     (blocked "◉" "blocked")
+    (limited "◔" "limited")
     (stuck "◌" "stuck")
     (ready "●" "ready")
     (not-running "○" "not running"))
-  "Icon and label for each member status.")
+  "Icon and label for each member status.
+The `limited' label is completed with the reset time by
+`ordo-crew-list--entry', so the Status cell reads limited until 12:00.")
+
+(defface ordo-crew-list-limited '((t :foreground "#2196f3"))
+  "Face of the Status cell of a member waiting inside a usage limit.
+Blue, not the stalled red: nothing is wrong, the member waits on a clock."
+  :group 'ordo-crew)
 
 (defvar-local ordo-crew-list--root nil
   "The project root this list shows.")
@@ -65,20 +73,26 @@
   "Return the rows for ROOT's crew as plists (:member :status :item).
 One row per open item, and one for each member who owns none; the
 human's items last.  Items owned by a name that is no longer a role are
-kept, so nothing open is hidden.  ALL-ITEMS, when given, is ROOT's
+kept, so nothing open is hidden.  A `limited' row also carries :until,
+the member's reset time as HH:MM.  ALL-ITEMS, when given, is ROOT's
 queue as already read, so a caller on a timer need not reread it."
   (let* ((items (seq-filter #'ordo-crew-list--open-p
                             (or all-items (ordo-crew-queue-list root))))
          (members (append (remove "human" (ordo-crew-members root)) (list "human")))
          rows)
     (dolist (member members)
-      (let ((status (unless (equal member "human")
-                      (ordo-crew-list--member-status member root)))
-            (owned (seq-filter (lambda (item) (equal (plist-get item :owner) member)) items)))
+      (let* ((human (equal member "human"))
+             (session (unless human (ordo-crew-member-session member root)))
+             (status (unless human (ordo-crew-list--member-status member root)))
+             (until (and (eq status 'limited)
+                         (when-let* ((reset (ordo-crew--limit-waiting session)))
+                           (format-time-string "%H:%M" reset))))
+             (owned (seq-filter (lambda (item) (equal (plist-get item :owner) member)) items)))
         (if owned
-            (dolist (item owned) (push (list :member member :status status :item item) rows))
-          (unless (equal member "human")
-            (push (list :member member :status status :item nil) rows)))))
+            (dolist (item owned)
+              (push (list :member member :status status :item item :until until) rows))
+          (unless human
+            (push (list :member member :status status :item nil :until until) rows)))))
     (dolist (item items)
       (unless (member (plist-get item :owner) members)
         (push (list :member (plist-get item :owner) :status nil :item item) rows)))
@@ -93,13 +107,20 @@ queue as already read, so a caller on a timer need not reread it."
   "Return the `tabulated-list-entries' element for ROW."
   (let* ((item (plist-get row :item))
          (state (plist-get item :state))
-         (label (assq (plist-get row :status) ordo-crew-list--status-labels))
-         (urgent (or (equal state "PARKED") (eq (plist-get row :status) 'blocked))))
+         (status (plist-get row :status))
+         (label (assq status ordo-crew-list--status-labels))
+         (urgent (or (equal state "PARKED") (eq status 'blocked))))
     (list row
           (vector (or (nth 1 label) " ")
                   (plist-get row :member)
-                  (let ((text (or (nth 2 label) "")))
-                    (if (eq (plist-get row :status) 'blocked) (propertize text 'face 'warning) text))
+                  (let ((text (if (eq status 'limited)
+                                  (if-let* ((until (plist-get row :until)))
+                                      (format "limited until %s" until)
+                                    "limited")
+                                (or (nth 2 label) ""))))
+                    (cond ((eq status 'blocked) (propertize text 'face 'warning))
+                          ((eq status 'limited) (propertize text 'face 'ordo-crew-list-limited))
+                          (t text)))
                   (if state (propertize state 'face (if urgent 'warning 'default)) "—")
                   (concat (or (plist-get item :title) "")
                           (if (equal state "PARKED") (propertize "  ← decide" 'face 'warning) ""))
@@ -124,7 +145,7 @@ queue as already read, so a caller on a timer need not reread it."
   "Major mode listing a crew's members, their status and their work.
 \\{ordo-crew-list-mode-map}"
   (setq tabulated-list-format
-        [("" 1 nil) ("Member" 26 t) ("Status" 12 t) ("State" 8 t) ("Item" 44 nil) ("Id" 20 nil)])
+        [("" 1 nil) ("Member" 26 t) ("Status" 20 t) ("State" 8 t) ("Item" 44 nil) ("Id" 20 nil)])
   (setq tabulated-list-padding 1)
   (add-hook 'tabulated-list-revert-hook #'ordo-crew-list--refresh nil t)
   (tabulated-list-init-header))
@@ -201,6 +222,11 @@ Returns the list buffer."
   "Face of the health dot when something waits on you."
   :group 'ordo-crew)
 
+(defface ordo-crew-health-limited '((t :foreground "#2196f3"))
+  "Face of the health dot when a member waits inside a usage limit.
+Worse than working, better than waiting on you: a limit needs the clock."
+  :group 'ordo-crew)
+
 (defface ordo-crew-health-stalled '((t :inherit error))
   "Face of the health dot when open work is not moving."
   :group 'ordo-crew)
@@ -209,7 +235,7 @@ Returns the list buffer."
   "Face of the health dot when the crew is running and has nothing open."
   :group 'ordo-crew)
 
-(defconst ordo-crew--health-rank '(stalled attention working idle)
+(defconst ordo-crew--health-rank '(stalled attention limited working idle)
   "Health states, worst first.")
 
 (defcustom ordo-crew-run-regexp "scripts/check\\.sh"
@@ -274,6 +300,10 @@ STATE is, worst first:
   `attention' something waits on the human: a parked item, an item the
               human owns, a member blocked on a prompt, or -- when no
               member is working -- merged work at a stage the human owns;
+  `limited'   a member waits inside a usage limit whose reset has not
+              come (see `ordo-crew--limit-waiting'): nothing is wrong
+              and nothing needs a person, only the clock, so open work
+              it owns does not read stalled;
   `working'   at least one member is working, or a member's run (see
               `ordo-crew-run-regexp') is alive, and nothing above
               holds;
@@ -293,6 +323,7 @@ REASON is one line saying why.  ALL-ITEMS is as for
          (blocked (delete-dups (mapcar (lambda (r) (plist-get r :member))
                                        (seq-filter (lambda (r) (eq (plist-get r :status) 'blocked))
                                                    member-rows))))
+         (limited (seq-filter (lambda (r) (eq (plist-get r :status) 'limited)) member-rows))
          (orphaned (seq-filter (lambda (r)
                                  (let ((owner (plist-get r :member)))
                                    (and (not (equal owner "human"))
@@ -328,7 +359,8 @@ REASON is one line saying why.  ALL-ITEMS is as for
      (dead-run
       (cons 'stalled (format "%s: %s says a run is in progress, but none is alive"
                              (funcall title dead-run) (plist-get dead-run :member))))
-     ((and crew-work (not working) (not running) (not blocked) (not yours))
+     ((and crew-work (not working) (not running) (not blocked) (not yours)
+           (not limited))
       (cons 'stalled (format "%d open item%s and no member is working"
                              (length crew-work) (if (cdr crew-work) "s" ""))))
      ((or yours blocked)
@@ -342,6 +374,15 @@ REASON is one line saying why.  ALL-ITEMS is as for
             (format "%d waiting on you at a stage: %s"
                     (length at-stage)
                     (mapconcat (lambda (w) (format "%s %s" (car w) (cdr w))) at-stage ", "))))
+     (limited
+      (cons 'limited
+            (string-join
+             (mapcar (lambda (r)
+                       (if-let* ((until (plist-get r :until)))
+                           (format "%s limited until %s" (plist-get r :member) until)
+                         (format "%s limited" (plist-get r :member))))
+                     limited)
+             "; ")))
      ((or working running)
       (cons 'working
             (string-join

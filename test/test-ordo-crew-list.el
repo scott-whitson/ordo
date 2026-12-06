@@ -308,6 +308,26 @@ Call it after the status is set: a status change counts as activity."
     (crew-list-test--quiet root "owner@my-app" 2)
     (should (eq (car (ordo-crew-health root)) 'working))))
 
+;;; Waiting inside a usage limit
+
+(ert-deftest crew-limited-member-is-limited-not-stalled-with-open-work ()
+  "Open work owned by a member inside a limit window is not stalled."
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (let ((id (ordo-crew-queue-create root "human" :title "Build it" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id))
+    (ordo-session-add-entry
+     (ordo-crew-member-session "owner@my-app" root)
+     '(:type notice :text "The prompt failed: You've hit your session limit · resets 1am"))
+    (cl-letf (((symbol-function 'ordo-crew--limit-reset)
+               (lambda (tail &optional _now)
+                 (and (string-match-p "hit your session limit" tail) (time-add nil 3600)))))
+      (should (member '("owner@my-app" limited "ACTIVE" "Build it")
+                      (crew-list-test--rows root)))
+      (let ((health (ordo-crew-health root)))
+        (should (eq (car health) 'limited))
+        (should (string-match-p "owner@my-app limited until " (cdr health)))))))
+
 (ert-deftest crew-watch-warns-once-per-stuck-episode ()
   (crew-list-test--with root
     (ordo-crew-start root '("owner"))

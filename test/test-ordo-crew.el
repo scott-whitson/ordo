@@ -607,15 +607,72 @@ The first one is the end of startup, which sends the intro."
       (ordo-crew--heard "owner@my-app" root nil)
       (ordo-session-add-entry
        s '(:type notice :text "The prompt failed: You've hit your session limit · resets 1am"))
+      ;; The notice named a clock time still ahead of it, and that time has
+      ;; since passed: the window has closed, so recovery applies.
+      (ordo-crew--put s :last-activity (time-subtract nil 7200))
       (cl-letf (((symbol-function 'ordo-crew--limit-reset)
                  (lambda (tail &optional _now)
                    (and (string-match-p "hit your session limit" tail) (time-subtract nil 60)))))
+        (should-not (ordo-crew--limit-waiting s))
         (should (string-match-p "usage limit" (ordo-crew--member-stuck s)))
         (should (equal (ordo-crew--recover s) "told it to resume"))
         (should (string-match-p "has reset" (car (last (crew-test--prompts s)))))
         (ordo-session-add-entry s '(:type agent :text "Carrying on."))
         (crew-test--turn s)
         (should-not (ordo-crew--member-stuck s))))))
+
+(ert-deftest ordo-crew-limit-waiting-is-the-next-day-when-the-notice-is-newer ()
+  "A weekly limit's \"resets 12pm\" read in the evening is tomorrow's."
+  (crew-main-test--with root
+    (let* ((s (ordo-crew--start-member root "owner" :socket "/s"))
+           (now (encode-time (list 0 0 20 1 10 2026 nil -1 nil))))
+      (crew-test--ready s)
+      (ordo-crew--heard "owner@my-app" root nil)
+      (ordo-session-add-entry
+       s '(:type notice
+           :text "The prompt failed: You've hit your weekly limit · resets 12pm"))
+      (ordo-crew--put s :last-activity now)
+      (let ((reset (ordo-crew--limit-waiting s now)))
+        (should reset)
+        (should (equal (format-time-string "%F %H:%M" reset) "2026-10-02 12:00"))))))
+
+(ert-deftest crew-member-status-is-limited-inside-the-window-and-stuck-after ()
+  "Inside a usage limit the member is `limited'; after the reset, `stuck'."
+  (crew-main-test--with root
+    (let ((s (ordo-crew--start-member root "owner" :socket "/s")))
+      (crew-test--ready s)
+      (ordo-crew--heard "owner@my-app" root nil)
+      (ordo-session-add-entry
+       s '(:type notice :text "The prompt failed: You've hit your session limit · resets 1am"))
+      ;; The reset is still to come: the window is open.
+      (cl-letf (((symbol-function 'ordo-crew--limit-reset)
+                 (lambda (tail &optional _now)
+                   (and (string-match-p "hit your session limit" tail) (time-add nil 3600)))))
+        (should (eq (ordo-crew-member-status "owner@my-app" root) 'limited)))
+      ;; The notice's own reset is now behind us: recovery applies.
+      (ordo-crew--put s :last-activity (time-subtract nil 7200))
+      (cl-letf (((symbol-function 'ordo-crew--limit-reset)
+                 (lambda (tail &optional _now)
+                   (and (string-match-p "hit your session limit" tail) (time-subtract nil 3600)))))
+        (should (eq (ordo-crew-member-status "owner@my-app" root) 'stuck))))))
+
+(ert-deftest crew-member-stuck-is-nil-while-the-limit-window-is-open ()
+  "Waiting is not stuck: nothing to recover while the clock runs down."
+  (crew-main-test--with root
+    (let ((s (ordo-crew--start-member root "owner" :socket "/s")))
+      (crew-test--ready s)
+      (ordo-crew--heard "owner@my-app" root nil)
+      (ordo-session-add-entry
+       s '(:type notice :text "The prompt failed: You've hit your session limit · resets 1am"))
+      (cl-letf (((symbol-function 'ordo-crew--limit-reset)
+                 (lambda (tail &optional _now)
+                   (and (string-match-p "hit your session limit" tail) (time-add nil 3600)))))
+        (should-not (ordo-crew--member-stuck s)))
+      (ordo-crew--put s :last-activity (time-subtract nil 7200))
+      (cl-letf (((symbol-function 'ordo-crew--limit-reset)
+                 (lambda (tail &optional _now)
+                   (and (string-match-p "hit your session limit" tail) (time-subtract nil 3600)))))
+        (should (string-match-p "has since reset" (ordo-crew--member-stuck s)))))))
 
 ;;; A fresh context per item (2026-10-07)
 
