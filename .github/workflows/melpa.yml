@@ -1,0 +1,96 @@
+# This is a basic workflow to help you get started with Actions
+
+name: CI
+
+# Controls when the workflow will run
+on:
+  # Triggers the workflow on push or pull request events but only for the "main" branch
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+jobs:
+  test-melpa:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs_version:
+          - 30.1
+        ignore_warnings:
+          - false
+        warnings_as_errors:
+          - true
+        check:
+          - melpa
+        file:
+          - ordo.el
+    # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs_version }}
+      - uses: leotaku/elisp-check@master
+        with:
+          check: ${{ matrix.check }}
+          file: ${{ matrix.file }}
+          ignore_warnings: ${{ matrix.ignore_warnings }}
+          warnings_as_errors: ${{ matrix.warnings_as_errors }}
+
+  test-suite:
+    # The MELPA lint above checks one file; it does not run a single test.
+    # This job runs the ERT suites and the byte-compile gate that `run.sh`
+    # owns, so "the suite passes / clean byte-compile" is a checked claim and
+    # not a local-only one.  Most suites need the sqlite-vec (vec0)
+    # extension and skip themselves without it, so the job installs the
+    # project's prebuilt loadable release and sets ORDO_REQUIRE_VEC0=1, which
+    # makes `run.sh` fail if any suite still skips.  Without that, a broken
+    # install would turn the index, search and tool suites into green skips.
+    runs-on: ubuntu-latest
+    # A wedged Emacs (the real-daemon round trip, a batch child) must fail
+    # the job, not hold a runner for GitHub's six-hour default.
+    timeout-minutes: 20
+    env:
+      SQLITE_VEC_VERSION: "0.1.6"
+      SQLITE_VEC_SHA256: "438e0df29f3f8db3525b3aa0dcc0a199869c0bcec9d7abc5b51850469caf867f"
+      ORDO_REQUIRE_VEC0: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: "30.1"
+      - name: Install package dependencies
+        # `run.sh' runs Emacs with `-Q', so it calls `package-initialize'
+        # itself and finds these.  The set is the package's own
+        # Package-Requires (ordo.el); `llm' provides the `llm-ollama' that
+        # ordo-db.el requires at load time.  `consult' is optional by design.
+        run: |
+          emacs -Q --batch --eval "(progn
+            (require 'package)
+            (setq package-archives '((\"gnu\" . \"https://elpa.gnu.org/packages/\")
+                                     (\"melpa\" . \"https://melpa.org/packages/\")))
+            (package-initialize)
+            (package-refresh-contents)
+            (dolist (p '(llm async plz transient))
+              (unless (package-installed-p p) (package-install p))))"
+      - name: Install sqlite-vec
+        # 0.1.6 is the version `ordo-vec0-k-ceiling' was measured against.
+        # The checksum pins the asset, so a replaced upload fails here
+        # rather than running the suites against a different extension.
+        run: |
+          dir="$RUNNER_TEMP/sqlite-vec"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/vec0.tar.gz" \
+            "https://github.com/asg017/sqlite-vec/releases/download/v${SQLITE_VEC_VERSION}/sqlite-vec-${SQLITE_VEC_VERSION}-loadable-linux-x86_64.tar.gz"
+          echo "${SQLITE_VEC_SHA256}  $dir/vec0.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/vec0.tar.gz" -C "$dir"
+          test -f "$dir/vec0.so"
+          echo "ORDO_VEC0_PATH=$dir/vec0.so" >> "$GITHUB_ENV"
+      - name: Byte-compile gate and ERT suite
+        run: ./test/run.sh

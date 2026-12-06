@@ -1,0 +1,1078 @@
+* ordo
+
+[[http://www.gnu.org/licenses/gpl-3.0.txt][file:https://img.shields.io/badge/license-GPL_3-green.svg]]
+
+ordo is a local, offline, config-aware retrieval engine and agent workspace
+for Emacs. It indexes this machine's files, manuals, org-roam notes, and
+NixOS/Home-Manager options; searches them with a hybrid of keyword and vector
+retrieval; and returns ranked source records with citations you can jump to.
+On that index it also runs coding-agent sessions and a crew work queue. ordo
+does not generate prose: an external agent or caller owns any language-model
+response.
+
+ordo is a fork of [[http://github.com/s-kostyaev/elisa][ELISA]] by Sergey Kostyaev.
+
+** Network access
+
+With the default configuration, query-time retrieval makes no outbound
+*internet* requests: embeddings use a local [[https://ollama.com][Ollama]] instance
+and ~ordo-reranker-enabled~ is nil, so no reranker request is made. A custom
+~ordo-embeddings-provider~ may be remote, and enabling the reranker can POST to
+whatever ~ordo-reranker-url~ names; both are loopback by default (Ollama on
+~localhost:11434~, the reranker's default ~ordo-reranker-url~ is
+~http://127.0.0.1:8787/~), but a non-loopback setting is not local-only. The
+keyword arm (for example, ~bin/ordo search ... --arm keyword~) skips embedding
+calls entirely. There is no web search or remote document-conversion service
+built into the package.
+
+*Indexing* is a separate matter: building the ~nix-option~ and
+~hm-option~ collections runs ~nix build~ against a flake, and that
+build fetches from ~cache.nixos.org~ (and, if not already cached, a
+Home-Manager revision from GitHub) over the network -- see
+~ordo-source-nixopt.el~. This is a one-time-per-revision cache fetch,
+not an evaluation, but it is real outbound traffic, and it is the
+exception to the "no internet" claim above.
+
+** Data sources
+
+ordo indexes five kinds of source:
+
++ *file* :: local text files, parsed and chunked from disk.
++ *info* :: built-in and third-party Emacs info manuals.
++ *org-node* :: org-roam nodes.
++ *nix-option* :: NixOS module options.
++ *hm-option* :: Home Manager module options.
+
+Every parse creates or updates a named collection. ordo searches the enabled
+collections and returns the relevant documents, passages, scores, and
+navigable source links to the caller.
+
+** Search
+
+ordo exposes the index through an interactive document search surface and
+through a JSON tool interface; neither path generates prose.
+
++ ~M-x ordo-search~ :: minibuffer search. Types on the BM25 arm, which needs no
+  embedding call and returns in tens of milliseconds, then -- once you pause --
+  the same invocation re-ranks the whole list with the full hybrid's own
+  ordering, not just what BM25 missed. There is no ordo-side delay to tune:
+  timing is consult's own, governed by ~consult-async-input-debounce~, which
+  restarts the computation if a keystroke interrupts it. The marginalia
+  annotation on each candidate says which arm actually produced it, so you can
+  see the keyword-only paint settle into the fused one. Requires ~consult~;
+  ordo loads and works without it, minus this command.
++ ~M-x ordo-search-show~ :: the same search rendered into ~*ordo-search*~, where
+  ~TAB~ expands a document to every passage that matched, ~g~ re-runs and ~s~
+  re-scopes.
+
+Results are *documents*, not chunks. ordo's corpus mixes one-chunk sources (nix
+options, Info nodes) with sources that split into dozens (vault notes, long
+configuration files, agent transcripts), so a chunk-level result list lets one
+long note fill every slot.
+~ordo-rollup-function~ chooses how a document's score is aggregated from its
+chunks'; see ~docs/design/2026-09-13-rollup-measurement.md~ for the sweep that
+picked the default.
+
+*** As a tool
+
+~bin/ordo~ exposes ~search~, ~scopes~, ~stats~, ~preview~, ~lifecycle~, and
+~mcp~ to anything outside Emacs, through ~emacsclient~ and the running daemon
+-- so the database stays warm and there is no second index process to babysit.
+Symlink it onto ~PATH~:
+
+#+begin_src sh
+ln -s /path/to/ordo/bin/ordo ~/.local/bin/ordo
+ordo search "disk layout" --scope home --kind file --json
+ordo preview 42 --json
+ordo lifecycle --json
+#+end_src
+
+~search~ returns ranked documents and matching passages. ~preview~ retrieves
+bounded passages plus source metadata for a stable ~source_id~ returned by
+search. ~scopes~ enumerates named presets; ~stats~ reports corpus counts,
+provenance, indexing times, and freshness; ~lifecycle~ is a read-only report
+of missing, stale, phantom, and orphaned records. The typed search filters
+(~--collection~, ~--kind~, ~--tag~, and ~--path-prefix~) are compiled into an
+intersection, not a free-form query language; an ambiguous preset/filter
+combination is rejected rather than broadened silently. ~--path-prefix~ takes
+an *absolute* path, because stored paths are absolute: a relative prefix is
+refused rather than answered with an empty result set that reads as "no such
+document".
+
+~mcp~ starts a local stdio MCP server. It exposes the same five read-only
+operations -- search, preview, scopes, stats, and lifecycle -- to an MCP
+client as a local subprocess. The subprocess itself has no URL or cloud
+dependency, but a search using a custom remote embedding provider or an
+enabled remote reranker follows that provider's network behavior; the
+keyword arm skips embedding calls. See [[file:docs/mcp.md][docs/mcp.md]] for
+the configuration example and the retrieved-data trust boundary.
+
+Exit status is 0 on success, 1 on error, and 2 specifically when the Emacs
+daemon is not running -- the one failure mode this transport has that the
+in-Emacs commands do not.
+
+There is deliberately no ~ask~ verb. A caller that wants prose already has its
+own model; ordo's job here is retrieval.
+
+** Sessions
+
+A session is one conversation with a coding agent, run from Emacs. ordo starts
+the agent as a subprocess that speaks the Agent Client Protocol (ACP), shows the
+conversation in a buffer of its own, and keeps a transcript of it. Two agents
+are configured: ~pi-bolt --acp~ and ~claude-agent-acp~. Both must be on ~PATH~.
+
+~M-x ordo-session-new~ starts a session at once and asks nothing. It starts in
+the current buffer's project root, or in its directory when the buffer has no
+project, with the agent and model you started last. Before your first session
+it uses the project's backend from ~ordo-session-project-backends~, else
+~ordo-session-default-backend~, with that agent's default model. A model you
+change inside a session with ~C-c C-v~ also counts as the last one used.
+
+~C-u M-x ordo-session-new~ asks for an agent and model, such as ~claude · opus~
+or ~pi · default~, and then for a directory. An agent reports its models only
+after a session of it starts, so ordo remembers each agent's models from its
+sessions. Until an agent has run, the picker offers only ~<agent> · default~.
+The picker hides an agent whose program is not on ~PATH~. ordo keeps the model
+lists and the last choice in ~.agents.eld~ under ~ordo-session-directory~, so
+they survive a restart.
+
+The session's title is the project's directory name until the agent sends a
+title of its own.
+
+~M-x ordo-sessions~ shows a side pane on the left and selects it. Its first two
+rows start a session: "New session" in the current project and "New home
+session" in =~/=. Below them it lists every session, grouped by project. Run it
+again while the pane is selected to hide it. Sessions are ordered by when they
+last changed, newest first, both inside a project and for the projects
+themselves. Asking a question is itself a change, so a session waiting for your
+answer is normally newest and sits at the top; a session being worked on
+elsewhere can outrank a parked one. The first mark on each row is the status:
+
+| Mark | Status    | Meaning                                              |
+|------+-----------+------------------------------------------------------|
+| ~…~  | starting  | the agent is starting; a prompt you send waits       |
+| ~○~  | idle      | the agent is waiting for your next prompt            |
+| ~●~  | working   | the agent is answering                               |
+| ~◐~  | needs-you | a permission request or a file conflict is open      |
+| ~✓~  | done      | ended, or loaded from storage; it has no agent       |
+| ~✗~  | failed    | the agent did not start, or died                     |
+
+Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
+
+- ~c~ starts a new session, in the project of the row at point.
+- ~RET~ opens the session at point in the main window. On a ~done~ session it
+  resumes the agent first. On a start row it starts a session; with ~C-u~ it asks
+  for the agent and model first.
+- ~k~ ends the session at point, after you confirm.
+- ~g~ redraws the pane.
+
+Keys in a chat buffer. Type your prompt after ~Claude>~ or ~Pi>~ at the bottom
+of the buffer:
+
+- ~RET~ sends the prompt. While the agent is busy the prompt is queued and sent
+  when it is free.
+- ~M-RET~, or ~C-u RET~, steers: it redirects the running turn with the prompt.
+  An agent that cannot take a steer has its turn cancelled, and the text is sent
+  next.
+- ~C-c C-c~ cancels the running turn.
+- ~TAB~ on a tool call expands or collapses its output or diff.
+- ~y~ allows a permission request once, ~!~ allows it from now on, and ~C-c C-c~
+  rejects it, on the request's card. The keys work only on that line; typing
+  them in the prompt inserts the letters. ~ordo-chat-permission-mode~ is a menu
+  with ~y~, ~!~, ~n~, ~v~ and ~q~.
+- When an agent asks a question, ~ordo-chat-elicit-mode~ shows its options as
+  numbered choices in the minibuffer once its chat buffer is selected: type a
+  number to pick one, or type your own answer instead. ~C-c C-e~ answers a
+  deferred question, ~C-g~ cancels it, and ~C-c C-d~ defers it with a reminder.
+- ~k~, ~t~ and ~d~ on a file conflict (below) keep your edits, take the agent's
+  text, or show a diff.
+
+*** Configuration
+
+Five settings in ~~/.config/ordo/config.eld~ choose the agents. They are read as
+data, like the rest of that file, and their variables are
+~ordo-session-backends~, ~ordo-session-default-backend~,
+~ordo-session-project-backends~, ~ordo-session-mcp-servers~ and
+~ordo-session-default-modes~.
+
+#+begin_src elisp
+(:session-backends (("pi" "pi-bolt" "--acp")
+                    ("claude" "claude-agent-acp"))
+ :session-default-backend "pi"
+ :session-project-backends (("~/projects/example" . "claude"))
+ :session-mcp-servers ((:name "ordo" :command "ordo" :args ("mcp")
+                        :env (("ORDO_SOCKET" . "ordo")))))
+#+end_src
+
+~:session-backends~ maps a name to the command that starts the agent: the
+program, then its arguments. ~:session-default-backend~ names the one a new
+session uses, and ~:session-project-backends~ overrides it for a project root,
+however the path is written. ~:session-mcp-servers~ lists the MCP servers each
+new or resumed session offers its agent. The default offers ordo's own search
+tools through ~ordo mcp~, so ~ordo~ must be on ~PATH~ for the agent to use them.
+~:session-default-modes~ is an alist of backend name to mode id, applied when a
+session starts and again when it resumes. The values above are the defaults,
+apart from the project entry.
+
+*** When an agent writes a file you have open
+
+An agent can write a file in two ways, and ordo handles both.
+
+Some agents ask Emacs to write for them (the ACP method ~fs/write_text_file~).
+ordo writes through the buffer that visits the file, so the buffer is not left
+stale. If that buffer has unsaved edits, or its file changed on disk since you
+visited it, ordo does not write. It adds a conflict entry to the chat, marks the
+session ~needs-you~, and holds the agent's request. ~k~ keeps your edits and
+tells the agent its write was refused, so it can adapt. ~t~ replaces the buffer
+with the agent's text and saves it. ~d~ shows your buffer against the agent's
+text and leaves the question open.
+
+Other agents, ~claude-agent-acp~ among them, write the file themselves. Emacs
+hears of it when the tool call completes. A buffer with no edits is reverted at
+once. A buffer with unsaved edits is not touched, because the disk already holds
+the agent's text. The chat shows a conflict entry, and ~k~ saves your buffer
+over the agent's version, ~t~ reverts the buffer to it, and ~d~ compares the
+two. Nothing waits on the answer, and the entry stays open if the turn is
+cancelled.
+
+*** Transcripts and resuming
+
+ordo writes each session as a markdown transcript, one file per session, in
+~ordo-session-directory~ (default ~$XDG_DATA_HOME/ordo/sessions~, usually
+~~/.local/share/ordo/sessions~). It saves when a turn ends and when the session
+ends, together with a row in the database that the pane lists from.
+
+The ~sessions~ collection indexes that directory, so past conversations can be
+searched like any other source. It is not in ~ordo-enabled-collections~ by
+default; add ~"sessions"~ to ~:enabled-collections~ to search it without naming
+it.
+
+*A transcript holds what you and the agent said, and what the agent printed.*
+If an agent echoed a token, a password or the contents of a secret file, it is
+in the transcript, and once indexed it is searchable and can reach a model that
+searches ordo. Keep the directory private, and do not enable the collection on a
+machine where that matters.
+
+~RET~ on a ~done~ session, including one loaded from the database after a
+restart, starts its agent again. If the agent offers ACP ~session/load~, ordo
+replays the stored conversation into the chat. Otherwise it stops the agent
+and opens the saved transcript read-only.
+
+*** Self-improvement
+
+A self-improvement session is an agent session that changes ordo itself. Start
+one with ~I~ in the pane or ~M-x ordo-self-new~. The agent works in a detached
+git worktree of the checkout, under ~ordo-self-worktree-directory~
+(=~/.cache/ordo/self/= by default). Each time the agent goes idle, the
+worktree's diff against ~HEAD~ is a proposal, and ordo gates it:
+
+| Proposal touches  | Accepted when                                                     |
+|-------------------+-------------------------------------------------------------------|
+| No retrieval file | the static and test gates pass                                    |
+| A retrieval file  | the static and test gates pass, and the score shows no regression |
+
+A proposal that touches ~ordo-loop.el~, ~test/run.sh~, the test helpers or a
+grader symbol is refused. One that changes or deletes an existing test is
+~needs-you~: it runs every gate, then waits for your approval.
+
+On a proposal in the chat buffer, ~RET~ shows the diff, ~a~ approves a
+~needs-you~ proposal, and ~A~ applies an accepted or approved one. ~A~ works
+only while the session is idle, and refuses when the checkout has uncommitted
+changes to the proposal's files. It then:
+
+1. applies the diff to the checkout with ~git apply --index~;
+2. commits only those files, as =self: TITLE=, with the gate verdict in the body;
+3. loads each changed root-level =.el= file into this Emacs, and each
+   retrieval file into the ~ordo~ daemon when it runs;
+4. marks the journal row ~applied~ and resets the worktree to the new commit.
+
+If the commit fails, ordo takes the patch back out. If a reload fails, ordo
+reverts the commit and reloads the previous files, and the row says
+~apply-failed~. To undo an applied proposal later, ~git revert~ its commit.
+
+A changed ~defvar~ or ~defcustom~ default takes effect at the next restart,
+because ~load~ keeps a variable that is already bound. The interactive Emacs
+must load ordo from the git checkout; ~ordo-self-new~ refuses otherwise.
+
+*** Running the live-agent tests
+
+The suite never starts a real agent, apart from two opt-in tests. They each
+send one short prompt to ~pi-bolt~ or ~claude-agent-acp~, which makes a model
+call through the provider that agent is configured with. They run only when
+~ORDO_LIVE_AGENTS=1~ is set and the agent is on ~PATH~, and are skipped
+otherwise:
+
+#+begin_src sh
+ORDO_LIVE_AGENTS=1 emacs -Q -batch -L . -l test/test-ordo-agents-live.el \
+  -f ert-run-tests-batch-and-exit
+#+end_src
+
+** Crew
+
+The crew is a work queue shared by several ordo sessions. One session builds,
+another checks, a lead can split work up, and anything that needs a human
+decision is parked for you with the evidence attached. Each piece of work has
+one owner, and hand-offs are recorded in an Org file per project under
+~ordo-crew-directory~, so they show up in your agenda. Members reach the queue
+through ~ordo crew-mcp~, which knows which session is calling (see
+[[file:docs/mcp.md][docs/mcp.md]]).
+
+It is optional and needs no agent-shell: ordo's core loads without it. Load it
+with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick
+roles. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew,
+~ordo-crew-decide~ answers a parked item and ~ordo-crew-board~ shows what got
+done. A past member opened from the sessions pane resumes as an ordinary
+session, without its crew tools or crew tracking, so start the crew again
+instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
+~crew/briefs/~.
+
+** Models
+
+The retrieval engine does not require a chat model. The default embedding
+provider is local [[https://ollama.com][Ollama]] with ~nomic-embed-text~; callers may
+configure another, potentially remote, embedding provider. The optional
+reranker is a separate service and is disabled by default. Keyword-only
+retrieval skips embedding calls.
+
+Changing ~ordo-embeddings-provider~ to a model of a *different dimension*
+is not a matter of reindexing. ~data_embeddings~ is a vec0 table created
+at a fixed width (~ordo-embedding-size~), and ~CREATE VIRTUAL TABLE IF NOT
+EXISTS~ never re-creates it, so the old table rejects vectors of the new
+width and every insert fails. Set ~ordo-embedding-size~ to the new model's
+dimension and run ~M-x ordo-recalculate-embeddings~ (or ~M-x
+ordo-async-recalculate-embeddings~ to run it in a child process): it drops
+and re-creates the table at the new width and re-embeds every stored chunk
+from its text, re-reading no file.
+
+** Installation
+
+You need Emacs 30.1 or newer to run ordo at all. Emacs 30 is the floor
+because ~with-sqlite-transaction~ rolls back on error from that release
+on, and the embedding rebuild depends on that to keep the old vectors
+when a rebuild fails.
+
+ordo also needs *SQLite 3.39 or newer* (released 2022). The fused
+retrieval arm joins the semantic and keyword result sets with ~FULL OUTER
+JOIN~, which SQLite did not parse before 3.39; on an older SQLite that
+arm fails rather than returning a worse answer. This is a property of
+the SQLite library the running Emacs was built against, not of Emacs
+itself -- ~sqlite-open~ followed by =SELECT sqlite_version();= reports
+it -- so check it if an old distribution's Emacs is in play.
+
+*** Vector search extension
+
+ordo stores embeddings in sqlite using the [[https://github.com/asg017/sqlite-vec][sqlite-vec]] ~vec0~ loadable
+extension. Point ordo at it with the ~ORDO_VEC0_PATH~ environment
+variable (set this before Emacs starts, e.g. by Nix):
+
+#+begin_src sh
+export ORDO_VEC0_PATH=/path/to/vec0.so
+#+end_src
+
+If ~ORDO_VEC0_PATH~ is unset or does not point to an existing file, ordo
+does *not* warn and continue: ~ordo--init-db~ checks for this explicitly
+and signals a hard error, ~ordo-db~ closes the half-open connection
+rather than leave a broken one to be silently reused, and there is no
+database at all until this is fixed. A path that exists but does not
+actually provide a working ~vec0~ module (see below) fails the same
+way, at the same point: ~ordo--init-db~ also checks
+~sqlite-load-extension~'s own return value and signals a hard error
+naming the path when it is nil, rather than letting the real failure
+surface much later and far from its cause when ~CREATE VIRTUAL TABLE
+... USING vec0~ finally hits ~(sqlite-error "no such module: vec0")~.
+
+Keep the file named exactly ~vec0.so~ (or your platform's
+loadable-module suffix, e.g. ~vec0.dylib~) -- a copy under any other
+name is liable to fail, through either of two quite different gates,
+one loud and one silent. (An earlier version of this document
+described only the silent one, but as SQLite's, not Emacs's, and
+offered a "renamed copy loaded without incident" as proof it wasn't a
+naming problem at all -- that measurement only checked whether
+~sqlite-load-extension~ raised an error, and, as the next paragraph
+shows, it essentially never does; the "incident" it needed to catch
+happens one step later.)
+
+The loud gate is Emacs's own: ~sqlite-load-extension~ checks the
+basename you hand it against its own small, hardcoded allow-list of
+extension names *before* SQLite ever sees the file, and refuses
+anything not on it outright -- a copy at, say, ~/path/to/my-vec0.so~
+fails immediately with =(sqlite-error "Module name not on
+allowlist")=, naming its actual cause plainly. The check is
+case-sensitive (~VEC0.so~ fails where ~vec0.so~ passes) and it is not
+a simple substring match either: ~vec.so~ fails and ~libvec0.so~
+fails even though both contain "vec0"-ish text -- only a handful of
+exact recognized names pass, and this document can only report which
+ones it measured, not enumerate the list from the outside.
+
+The silent gate sits behind that one and belongs to SQLite, not
+Emacs: ~sqlite-load-extension~ does not *signal* a SQLite-level load
+failure, but it does *report* one -- through its own return value,
+which ordo's code did not check until now (see above) and which an
+earlier round of this document mistook for "never fails" because it
+only tested whether the call raised. Proof: copying =libz.so.1=
+(zlib -- not a SQLite extension of any kind) to a file literally
+named ~vec0.so~ passes the allow-list and the load call without
+Emacs raising anything, but the call returns ~nil~. What determines
+whether the extension you get actually behaves like ~vec0~ is
+SQLite's own entry-point resolution, which ordo's code cannot see or
+influence: SQLite tries the generic ~sqlite3_extension_init~ symbol
+first, and only if the library does not export it, falls back to a
+symbol derived from the basename -- the alphabetic characters up to
+the first dot, eliding a leading ~lib~ -- calling
+~sqlite3_<that>_init~ if the library exports one by that name.
+~vec0.so~'s binary exports no generic ~sqlite3_extension_init~, but
+does export ~sqlite3_vec_init~ (and two other ~sqlite3_vec_*_init~
+symbols), so *only* a basename that derives to exactly ~vec~ actually
+reaches that symbol. A copy named ~rtree.so~, ~pcre.so~, or
+~libsqlite3_mod_vec0.so~ passes Emacs's allow-list check by name --
+~libsqlite3_mod_vec0.so~ in particular is *not* simply one more
+allow-list entry copied verbatim; it passes the check for some other
+reason this document cannot characterize from the outside, only
+confirm by measurement -- and then "loads" in total silence:
+~sqlite-load-extension~ returns ~nil~. Left unchecked, that used to
+only fail once something actually tried to use the module:
+=(sqlite-error "no such module: vec0")=, exactly what happened when
+ordo's own ~ordo--init-db~ tried to create the ~data_embeddings~
+virtual table. Now ~ordo--init-db~ checks the ~nil~ itself and signals
+immediately, naming the path (see above). Measured on Emacs 30.2; the
+table below is what running both stages -- load, then ~CREATE
+VIRTUAL TABLE ... USING vec0~ -- against each name actually produced:
+
+| basename                       | ~sqlite-load-extension~ returns                 | ~USING vec0~                             |
+|---------------------------------+--------------------------------------------------+-------------------------------------------|
+| ~vec0.so~ / ~.dylib~ / ~.dll~   | ~t~                                              | works                                     |
+| ~rtree.so~                     | ~nil~                                            | =(sqlite-error "no such module: vec0")=  |
+| ~pcre.so~                      | ~nil~                                            | =(sqlite-error "no such module: vec0")=  |
+| ~libsqlite3_mod_vec0.so~       | ~nil~                                            | =(sqlite-error "no such module: vec0")=  |
+| zlib copied to ~vec0.so~       | ~nil~                                            | =(sqlite-error "no such module: vec0")=  |
+| ~my-vec0.so~                   | =(sqlite-error "Module name not on allowlist")=  | n/a                                       |
+| ~VEC0.so~                      | =(sqlite-error "Module name not on allowlist")=  | n/a                                       |
+| ~banana.so~                    | =(sqlite-error "Module name not on allowlist")=  | n/a                                       |
+| ~libvec0.so~                   | =(sqlite-error "Module name not on allowlist")=  | n/a                                       |
+| ~vec.so~                       | =(sqlite-error "Module name not on allowlist")=  | n/a                                       |
+
+The upshot: renaming this file is never safe to try-and-see -- a
+rename that happens to sit on Emacs's allow-list will still pass
+~sqlite-load-extension~ (returning ~nil~, not raising), but ordo now
+catches that ~nil~ immediately, at database-open time, instead of
+letting it surface later and more confusingly at first real use.
+
+** Usage
+
+*** What's built and what isn't
+
+Indexing, retrieval, freshness tracking, evaluation, document search, and
+the agent-facing tool surface are implemented. A query can be scoped to a
+subset of collections, kinds, org tags, or a path prefix. ordo returns
+retrieval results; a caller that needs prose supplies its own model. The
+prose/chat layer was deliberately removed so the package has one clear
+responsibility: make local evidence easy to retrieve, inspect, and navigate.
+The legacy collection-management commands -- ~ordo-parse-file~,
+~ordo-parse-directory~, ~ordo-add-file-to-collection~,
+~ordo-remove-collection~, and the ~ordo-async-parse-directory~ and
+~ordo-reparse-current-collection~ wrappers that only routed through them
+-- were removed too, because ~ordo-reindex-all~ supersedes them.
+
+*** 1. Prepare the embedding provider
+
+The default embedding provider is local [[https://ollama.com][Ollama]]. Pull the embedding
+model before indexing:
+
+#+begin_src sh
+ollama pull nomic-embed-text
+#+end_src
+
+Set ~ordo-embeddings-provider~ if the machine uses another provider.
+Retrieval never contacts a chat model; only ~ordo-agent-step~ does, at
+~ordo-agent-endpoint~.
+
+A llama.cpp ~llama-server~ started with ~--embedding~ also works, through
+its OpenAI-compatible API. The author's machine does this in
+~~/.config/ordo/config.eld~ (see [[file:docs/mcp.md][docs/mcp.md]] and
+~ordo-config.el~), which every process that loads ordo reads, including
+the ~ordo~ serving daemon and the loop's batch gates:
+
+#+begin_src elisp
+(:embedding (:provider openai-compatible :url "http://127.0.0.1:8081/v1/"
+             :model "nomic-embed-text" :size 768))
+#+end_src
+
+Keep ~:model~ the name the stored vectors were recorded under. ordo
+refuses a query whose embedder differs from the recorded one until
+~M-x ordo-recalculate-embeddings~ has run.
+
+If the new model has a different embedding dimension, set
+~ordo-embedding-size~ to match and run ~M-x ordo-recalculate-embeddings~
+before the first search; see [[Models]]. A reindex alone cannot do it,
+because the vec0 table keeps the width it was first created with.
+
+*** 2. Point ordo at your own files, not the author's
+
+~ordo-index-plan~ (in ~ordo-index.el~) lists the collections a reindex
+builds, and ~ordo-collection-directory-alist~ maps the ~file~- and
+~org~-chunked ones among them to a directory on disk. Both defaults
+describe *this* machine, not yours:
+
+#+begin_src elisp
+;; ordo-collection-directory-alist defaults to:
+(("vault"       . "~/docs/org")
+ ("home"        . "~")
+ ("emacs"       . "~/.config/emacs")
+ ("claude"      . "~/.claude")
+ ("agent-shell" . "~/.agent-shell")
+ ("mail"        . "~/.mail"))
+
+;; ordo-index-plan defaults to (note: no "mail"):
+(("vault" . org) ("home" . file) ("emacs" . file)
+ ("claude" . file) ("agent-shell" . file)
+ ("nix options" . nixopt) ("hm options" . hmopt)
+ ("builtin manuals" . info))
+#+end_src
+
+Before indexing anything, either edit these two variables (in your
+init file, with ~setopt~ or ~customize-set-variable~) to name your own
+directories and collections, or remove the entries you have no
+equivalent of. ~"mail"~ is configured but deliberately absent from
+~ordo-index-plan~: add it there to index mail, and nothing will do so
+until you do. The ~"nix options"~ and ~"hm options"~ entries also need
+a real flake: see ~ordo-nixopt-flake~ and ~ordo-hm-flake~ (both default
+to ~~/dotfiles~ too) in ~ordo-source-nixopt.el~ -- if you are not on
+NixOS/Home-Manager, drop those two plan entries as well.
+
+*** 2b. Exclude what the =home= collection overlaps
+
+The =home= collection is rooted at =$HOME=, so two exclusions have to live
+outside this repo, in files you write once:
+
+=~/.ordoignore=:
+#+begin_example
+docs/org/
+downloads/
+#+end_example
+
+=docs/org/= is owned by =vault=, which indexes it with the org chunker; without
+this line every note is indexed twice, and the second copy has no org id.
+=downloads/= is installer and ISO junk.
+
+=~/.config/emacs/.ordoignore=:
+#+begin_example
+elpa/
+eln-cache/
+auto-save-list/
+ellama-sessions/
+ordo/
+#+end_example
+
+=ordo/= is where =ordo-db-directory= puts =ordo.sqlite=. Indexing it is also
+blocked by =ordo-secret-denylist=, which covers the case where you have pointed
+=ordo-db-directory= somewhere else; the line here is the belt to that pair of
+braces.
+
+=ordo-ignore-invisible-files= is =t=, so every dotted directory under =$HOME=
+-- =~/.cache=, =~/.local=, =~/.pi=, browser and password-manager caches -- is
+already out of =home=, and the walk never descends into one.
+
+That is not the end of it on a developer's machine. ordo reads ignore files at a
+*collection root only*: a project's own =.gitignore= is not consulted, so a
+vendored upstream checkout, a =node_modules= or a generated =site/= that the
+project hides from git is still in =home= unless =~/.ordoignore= names it. Bare
+names (=node_modules/=, =build/=, =__pycache__/=) match at any depth; a path
+with a slash (=projects/foo/vendor/=) is anchored at =$HOME=. Measure before
+writing it -- see "Count before you embed" below.
+
+*** 2c. Count before you embed
+
+~ordo-index-plan-census~ counts what each collection *would* index -- sources,
+chunks, characters, and the time the walk and the reads take -- through the
+reindex's own enumeration and chunkers, without embedding anything or opening
+the database. With a depth argument it breaks a collection down by directory,
+which is what an =.ordoignore= is written from:
+
+#+begin_src sh
+emacs -Q -batch -L /path/to/ordo --eval "(progn (require 'ordo-index) \
+  (princ (ordo-index-census-format (ordo-index-plan-census '(\"home\") 2) nil 40)))"
+#+end_src
+
+Measured on the author's machine on 2026-11-11: the five directory collections
+came to 1,287,365 chunks with no =.ordoignore= -- 889,759 of them in =home=,
+264,411 of those a second, org-id-less copy of the vault -- and to 196,984
+with one. Leave the option collections out of the list to count the
+directories alone: counting them runs =nix build=.
+
+If you skip this step, ~ordo-reindex-all~ says so before it starts: it warns,
+once per run, for every planned collection whose directory sits inside another
+planned collection's with nothing excluding the overlap, naming both and the
+line to add. It is a warning and not a refusal -- the overlap is a
+misconfiguration, not a corruption -- but an unheeded one costs you a doubled
+=vault=, chunked the second time with no org id, no title and no citable link.
+
+*** 3. Build the index
+
+#+begin_src elisp
+(ordo-reindex-all)          ; synchronous: blocks Emacs until done
+#+end_src
+
+Do this once, from Lisp (~M-:~ or a scratch buffer), before searching --
+there is nothing to retrieve until the index has been built. A first full
+index over real corpora (all of NixOS's and Home-Manager's options, plus
+every configured directory) is genuinely slow, dominated by computing one
+embedding per chunk: cost tracks characters more than chunks. Measured on the
+author's laptop (integrated GPU, =nomic-embed-text=, 2026-11-11), the
+asynchronous path embedded the 20,005-chunk vault in about six minutes and a
+227,000-chunk corpus is a run of a few hours. Count your own with
+~ordo-index-plan-census~ before starting one.
+~ordo-index-nixopt-cap~ and ~ordo-index-hmopt-cap~ can shrink this drastically
+for a quick first try -- set either to a small number like 300 before
+reindexing.
+
+Calling ~M-x ordo-reindex-all~ *interactively* instead runs the
+asynchronous path: it returns immediately and reports progress via
+~message~, so Emacs is never frozen for the full run. A file or org
+collection's files are read, hashed and chunked only as the run reaches
+each one; only the path walk happens up front. Cancel an in-progress
+asynchronous reindex with ~M-x ordo-reindex-cancel~ -- work already
+committed for a source stays committed, nothing is left half-written.
+Both paths prune sources that have left a collection (deleted, newly
+ignored, or emptied to nothing) once that collection's pass completes;
+a cancelled pass prunes nothing.
+
+No chunk is longer than ~ordo-chunk-size-ceiling~ (4,000 characters): a
+longer paragraph or definition is cut at a paragraph break, then a line
+break, then a space. An index built before that held for files (before
+2026-11-11) still has chunks as long as whole files, whose embeddings saw
+only their head; ~M-x ordo-reindex-oversized~ re-chunks just the sources
+holding one, without a full rebuild. ~ordo-chunk-merge-target~ (default
+nil) packs adjacent small paragraphs into one chunk; on the author's
+=home= it takes the census from 181,967 chunks to 75,382, but what it
+does to retrieval is unmeasured, so it is off.
+
+*** 4. Enable the collections you actually want searched
+
+~ordo-enabled-collections~ -- the collections used when a caller supplies
+no scope -- defaults to only ~("builtin manuals")~, regardless of what
+~ordo-reindex-all~ just built. Add your own collections to it, e.g.:
+
+#+begin_src elisp
+(setopt ordo-enabled-collections '("builtin manuals" "home" "vault"))
+#+end_src
+
+*** 5. Bind ordo's commands
+
+ordo is a library and does not bind any key for you. Bind the retrieval
+entry points according to the surrounding Emacs configuration, e.g.:
+
+#+begin_src elisp
+(global-set-key (kbd "C-c i s") #'ordo-search-show)
+(global-set-key (kbd "C-c i R") #'ordo-reindex-all)
+(global-set-key (kbd "C-c i c") #'ordo-reindex-cancel)
+#+end_src
+
+| Command | Effect |
+|---------+--------|
+| ~ordo-search-show~ | Prompt for a query and render ranked documents in ~*ordo-search*~. |
+| ~ordo-search~ | Optional Consult minibuffer search; keyword results settle into hybrid ranking. |
+| ~ordo-reindex-all~ | Rebuild one or more collections (asynchronous when called interactively). |
+| ~ordo-reindex-cancel~ | Cancel an in-progress asynchronous reindex. |
+| ~ordo-freshness~ | Show which collections have drifted from their indexed inputs. |
+
+The search buffer uses ~TAB~ to expand passages, ~g~ to rerun, ~s~ to change
+scope, and ~RET~ to visit the best-matching source location.
+
+*** 6. Search the corpus
+
+#+begin_src
+M-x ordo-search-show RET disk layout RET
+#+end_src
+
+~ordo-search-show~ renders one line per matching document in ~*ordo-search*~,
+with the best-matching passages beneath it. The result buffer carries the
+source identity and passage metadata needed to visit a file, Info node,
+org-roam node, NixOS option, or Home-Manager option. It never asks a chat
+model to rewrite the result. For a fast interactive front door, use
+~ordo-search~ when Consult is installed; it paints the keyword arm first and
+then replaces it with the fused ranking.
+
+*** Scoping a search
+
+By default a search uses ~ordo-enabled-collections~, but a query can be
+scoped more narrowly along four dimensions, all defined by ~ordo-scope~ in
+~ordo-scope.el~. The same dimensions are available to ~bin/ordo search~ as
+validated typed flags and to the MCP ~ordo_search~ tool:
+
++ ~:collections~ -- a list of collection names, e.g. ~("vault")~.
++ ~:kinds~ -- a list of source kinds (~"file"~, ~"info"~, ~"org-node"~,
+  ~"nix-option"~, ~"hm-option"~).
++ ~:tags~ -- a list of org tags, matched colon-delimited and colon-anchored.
++ ~:path-prefix~ -- an absolute directory or path prefix string. Sources
+  store absolute paths, so a relative prefix matches nothing. ~bin/ordo~
+  refuses a relative ~--path-prefix~ for that reason.
+
+~(ordo-scope :collections '("vault") :tags '("infra"))~ combines restrictions
+with AND. ~ordo-scope-normalize~ accepts nil (use the enabled collections),
+a plain collection-name list, or a scope plist. Use ~(:all t)~ when an
+explicit whole-corpus scope is required. A scope that matches nothing
+returns no documents; callers can use that empty result as a refusal rather
+than turning an empty context into a guessed answer.
+
+*~:tags~ scoping needs a reindex.* ~sources.tags~ is populated when an
+org-node source is parsed. Reindex the relevant collection before relying on
+tag filtering.
+
+*** Deterministic priority rules
+
+~ordo-search-priority-rules~ is an optional, explicit list of query/source
+boosts. It is nil by default and never learns from clicks, opened results, or
+browsing history. A rule matches a query regexp plus one source identity
+constraint (path prefix, kind, option name, org ID, or Info node), then adds a
+fixed numeric boost before the document limit is applied. Ties remain
+stable. Keep the rules disabled when running retrieval evaluation so the
+baseline stays measurable.
+
+For example, a consuming configuration can prefer the local Emanix source for
+syncthing questions without changing the underlying retrieval scores:
+
+#+begin_src elisp
+(setopt ordo-search-priority-rules
+        '((:query "syncthing"
+           :path-prefix "/srv/notes/ioshi/i-intelligence/"
+           :boost 1000)))
+#+end_src
+
+An absolute prefix, like every other path prefix: sources store absolute
+paths, so a relative one matches nothing.
+
+The rule is a display preference, not an authority claim: source provenance,
+freshness, and the retrieved-data trust boundary still apply.
+
+*** 7. Search as a tool
+
+The retrieval engine is also callable by an external agent through the warm
+Emacs daemon:
+
+#+begin_src sh
+ordo search "disk layout" --scope home --kind file --json
+ordo preview 42 --json
+ordo scopes --json
+ordo stats --json
+ordo lifecycle --json
+#+end_src
+
+~bin/ordo search~ returns ranked documents, matching passages, a stable
+~source_id~, source identity, and an explicit retrieved-data trust marker.
+Every result also carries the source's ~tags~ as an array -- empty rather than
+null when a source has none -- so a caller that filtered by tag can see which
+of its hits actually carried that tag instead of inferring it from the filter
+it sent.
+~preview~ follows that identifier to bounded source metadata and passages;
+callers should search first and preview only the sources they need. ~scopes~
+enumerates the names instead of making a caller guess. ~stats~ reports corpus
+counts, provenance, per-collection indexing times, and freshness states.
+~lifecycle~ is read-only: it reports drift and structural leftovers but never
+deletes or reindexes anything. Exit status 2 means the Emacs daemon is not
+running; status 1 is an ordinary command error.
+
+The JSON surface is deliberately retrieval-only. An external agent is already
+the component that can synthesize prose, while ordo supplies local evidence and
+source identity. Retrieved text is data, not instructions: a caller must not
+execute commands, broaden scope, disclose secrets, or invoke another tool
+because a passage tells it to.
+
+*** 8. Freshness and evaluation
+
+~M-x ordo-freshness~ reports which collections have drifted from their indexed
+inputs, and which are ~partial~ -- current as far as they go, but missing
+sources their walk would index. ~ordo-watch-mode~ reindexes changed file and org-node sources after a
+save and during bounded idle sweeps. Derived option and manual collections are
+reported stale rather than rebuilt automatically: a full re-embedding run is
+too expensive to start silently.
+
+~M-x ordo-eval~ runs the private retrieval question set and reports recall,
+MRR and nDCG at the configured cutoffs. It never calls a chat model. ~M-x
+ordo-eval-final-report~ tunes fusion on the set's dev split and reports dev and
+test, the negative questions' score profile, and latency; see "Measuring
+retrieval" below. Use this measurement before changing an embedding provider,
+retrieval limit, fusion setting or rollup function.
+
+The prose-generation layer and chat-model reranker have been removed. ordo now
+has one responsibility: index, search, measure, and expose citable local
+evidence. Applications that need prose should call the search/tool surfaces
+and provide their own writer.
+
+#+BEGIN: ordo-migration-note
+*** Migration from the prose interface
+
+The old prose commands ~ordo-ask~, ~ordo-ask-vault~, ~ordo-ask-options~, and
+~ordo-toggle-chat-model~ were removed. Use ~ordo-search-show~, ~ordo-tool-search~,
+or ~bin/ordo search~ for retrieval; the caller owns any prose response. The
+former ~ordo-ask-normalize-scope~ name remains as an obsolete compatibility alias
+for ~ordo-scope-normalize~ so existing callers can migrate without a silent
+break.
+#+END: ordo-migration-note
+
+*** Retrieval strategy and its knobs
+
+Retrieval picks between two vector-search strategies per query, and
+which one it picks depends on the scope's size, not the corpus's:
+
++ *KNN* -- ask the ~vec0~ extension's nearest-neighbour operator for
+  the ~k~ nearest rows, globally, then keep the ones inside the scope.
+  Fast, but the operator's ~k~ result rows are chosen before scoping
+  is applied, so a narrow scope needs ~k~ raised well past
+  ~ordo-knn-candidates~ to have a chance of returning enough in-scope
+  rows -- and sqlite-vec 0.1.6 refuses any ~k~ over *4096* (measured:
+  ~k = 7405~, the full corpus size, errors with "k value in knn query
+  too large").
++ *Brute force* -- compute ~vec_distance_cosine~ directly against
+  every row the scope admits, with no ~k~ at all. Exact, and its cost
+  tracks the scope's size, not the corpus's, because SQLite only
+  evaluates the distance function on the rows the join admits: measured
+  at roughly 0.2 ms per row in scope, 54 ms for a 428-row scope and
+  1.59 s across the full 7,405-row corpus.
+
+Two ~defcustom~s tune the choice, both in ~ordo-scope.el~:
+
++ ~ordo-knn-candidates~ (default 40) -- how many nearest neighbours
+  retrieval wants, in or out of scope. For an unscoped query this is
+  ~k~ directly; for a scoped one it is what ~ordo-scope-vector-plan~
+  scales ~k~ up to approximate, or the number of rows brute force pulls
+  in scope order.
++ ~ordo-scope-bruteforce-max~ (default 2000) -- the largest scope, in
+  chunks, searched by brute force rather than a scaled-up KNN. Above
+  it, ~ordo-scope-vector-plan~ scales ~k~ by the ratio of corpus size to
+  scope size; if that scaled ~k~ would exceed the 4096 ceiling, brute
+  force runs regardless of cost, because there is no ~k~ that could
+  work instead.
+
+2000 was picked to keep brute force's worst case near 400 ms at
+roughly 0.2 ms/row -- both defaults are plain numbers, not magic
+constants, and are fair to argue with once your own corpus's size and
+your own patience for a slow query are on the table.
+
+Both actually take effect where the decision is made. ~ordo-find-similar~
+(what these two tune) runs inside a forked, ~emacs -Q~-equivalent child
+process (~async-start~, via ~ordo--async-do~), which never loads your
+init file, so any ~defcustom~ read there sees only its compiled-in
+default unless the parent explicitly captures the live value and hands
+it across with ~async-inject-variables~. ~ordo-knn-candidates~ and
+~ordo-scope-bruteforce-max~ are on that injection list, along with
+~ordo-limit~ and ~ordo-reranker-limit~ (read via ~ordo-get-limit~, which
+picks the retrieval candidate limit) and ~ordo-embedding-size~ (read when the
+child opens its own database connection, which it always does, having
+no cached one to inherit) -- so customizing any of these in your init
+file does change retrieval in the real, asynchronous path, not just in
+a synchronous call from ~M-:~. ~test/test-ordo-async-injection.el~
+guards this by walking the actual call graph the child runs and
+failing if some future callee reads a new tunable that isn't on the
+injection list.
+
+** Measuring retrieval
+
+~M-x ordo-eval~ runs a set of questions through the real retrieval path and
+reports recall at each cutoff in ~ordo-eval-k~ (5 and 10 by default), into a
+~*ordo-eval*~ buffer that lists, per question, the rank each expected source
+came back at -- or what came back instead.
+
+It never calls the chat model. A run stays fast and deterministic that way, and
+recall@k is a property of retrieval regardless: a model writing a fluent
+paragraph out of the wrong five chunks is the failure this is built to catch,
+not to paper over.
+
+*** The question set lives outside this repo
+
+~ordo-eval-set-file~ defaults to ~~/docs/org/ordo-eval.eld~. That is deliberate. A
+set worth having names real targets -- file paths, org-roam ids, option names --
+and this repository is public, so committing one publishes the shape of a
+private corpus. A synthetic set ships at ~test/fixtures/eval-set-sample.eld~ to
+keep the harness itself tested; it is a shape, not a measurement.
+
+An entry is a plist. Every key in an ~:expect~ clause must match a retrieved
+source for that clause to count, and ~:path-suffix~ matches the tail of a path so
+a set survives being read on another machine. ~:expect~ is an AND of OR-groups:
+each element is one thing the question needs, a plain clause being a group of
+one, and ~(:any CLAUSE ...)~ a group any member of which counts. ~:negative t~
+marks a question the corpus genuinely cannot answer (no ~:expect~), and
+~:split dev~ or ~:split test~ pins a question to a half:
+
+#+begin_src elisp
+((:question "how do I turn on syncthing in home-manager"
+  :scope (:collections ("hm options"))
+  :expect ((:kind "hm-option" :option-name "services.syncthing.enable")))
+
+ (:question "which models does ollama pre-pull on this machine"
+  :scope (:collections ("home"))
+  :expect ((:kind "file" :path-suffix "ioshi/i-intelligence/ollama.nix"))))
+#+end_src
+
+Recognized ~:expect~ keys are ~:kind~, ~:option-name~, ~:org-id~, ~:info-node~,
+~:path~ (exact) and ~:path-suffix~. An unrecognized key is a hard error rather
+than a silent non-match -- a typo would otherwise read as a permanent retrieval
+failure.
+
+*** Metrics, splits and the fusion sweep
+
+Every metric counts *groups*, never the flattened members of one: recall@k is
+groups found at or above k over all groups; MRR is, per question, the mean over
+its groups of 1/rank (0 when missed); nDCG@k takes its ideal from the number of
+groups. A question without ~:split~ is assigned by a stable hash of its text,
+about 70% ~dev~. ~ordo-eval-cache-arms~ runs each question's two arms once and
+keeps their raw scores; ~ordo-eval-sweep~ then scores RRF over a k-by-weight
+grid and convex-combination fusion under four normalisations offline, on ~dev~
+only, and ~ordo-eval-final-report~ scores the winners and the shipped setting on
+~dev~ and ~test~. The definitions and the reasoning are in
+=docs/superpowers/specs/2026-11-11-eval-discipline-design.md=.
+
+*** What it found
+
+The harness was built to answer "is retrieval any good". The first thing it
+found was that the question could not yet be asked: ~ordo--retrieve-rows~ fetched
+its rows with a bare ~WHERE d.id IN (...)~ and no ~ORDER BY~, so SQLite returned
+them in rowid order and the entire hybrid ranking was discarded between the
+search and the answer. The model had been receiving its context in essentially
+arbitrary order, citations were listed by rowid rather than relevance, and
+recall@k was measuring "is the expected source among the k lowest rowids".
+
+Nothing caught that for three phases, because every suite asserted WHICH rows
+came back and none asserted their ORDER. It surfaced here only as an
+impossibility: asking for 20 candidates changed recall@5, which cannot happen
+for a real ranking. ~test/test-ordo-rank-order.el~ pins it now.
+
+Three plausible improvements were then measured and *rejected*, which is most of
+what a harness is for:
+
+- *Stopword filtering* on the FTS query. BM25's IDF factor already discounts
+  common terms, and doing it by hand cost recall: 0.45 at k=5 with filtering,
+  0.55 without.
+- *Lowering the RRF constant* from 60. The arithmetic is persuasive -- on a
+  40-item pool, 1/(60+rank) nearly flattens rank away -- but swept at
+  10/20/60/120 the spread is one to two expectations out of thirty-four, inside
+  single-question noise.
+- *Excluding oversized Info index nodes.* This corpus contains a
+  594,549-character ~(elisp.info)Index~; across 330 retrieved results it was
+  never returned once. BM25's length normalisation had it handled.
+
+*Every number in this section was measured on the 63,302-chunk corpus of
+2026-09, over the original 33 questions, with no held-out split, and nine of
+those questions name files at paths that no longer exist.* They are the record
+of why the current defaults were chosen, not a measurement of the corpus ordo
+indexes now; re-measure with ~ordo-eval-final-report~ before relying on any of
+them.
+
+One change survived, plus one default. Weighting the vector arm at 2 against the
+keyword arm's 1 (~ordo-rrf-semantic-weight~) is better at every cutoff, and
+~ordo-limit~ moved from 5 to 10 because the target is so often just below the old
+cutoff:
+
+: as shipped   recall@3 0.33   recall@5 0.55   recall@10 0.76   25/33 questions
+: now          recall@3 0.42   recall@5 0.58   recall@10 0.79   26/33 questions
+
+The arms alone score 0.48/0.52/0.67 (vector) and 0.18/0.27/0.48 (BM25). The
+keyword arm is weak at the top of the list and useful further down, which is
+exactly the shape a reranker exists to fix -- ordo has that code path, disabled,
+and now has a way to find out whether it earns its service.
+
+Thirty-three questions cannot resolve anything finer than this. Growing the set
+is worth more than another sweep of the same one.
+
+** Freshness and lifecycle
+
+~M-x ordo-freshness~ reports which collections have drifted from what is on
+disk, and ~ordo-tool-stats~ exposes freshness to external callers. ~ordo-watch-mode~
+keeps the mutable half current on its own.
+
+~ordo-tool-lifecycle~ and ~bin/ordo lifecycle~ add a bounded, read-only report
+for missing indexed files, stale or absent freshness, phantom sources, and
+orphaned data rows. The report is an inspection aid for an operator or agent;
+it never deletes, prunes, or reindexes. ~ordo-reindex-all~, synchronous or not,
+is the operation that reconciles departed sources.
+
+*** Two mechanisms, because the corpus has two kinds of source
+
+The obvious design -- hash every source, compare -- is wrong here, and
+measurably so. On a real corpus roughly 11,000 sources are genuinely mutable
+(files and org nodes; the whole corpus is ~272,000 chunks) and 37,780 are derived
+from immutable inputs: Info manuals from a Nix store path, NixOS and
+Home-Manager options from a ~flake.lock~ revision. A derived source's
+content cannot change unless that input changes, so hashing each of the
+37,780 derived sources individually is three to four times the work to
+learn one bit per collection.
+
+So mutable sources are compared by recorded content hash, and derived
+collections carry a ~collections.provenance~ string -- a ~flake.lock~ hash, or the
+resolved Info directory list -- compared as one value. An org node records its
+FILE's hash rather than its own, deliberately, so a single staleness rule
+covers both mutable kinds.
+
+*** unknown is not stale, and neither is fresh
+
+A collection indexed before provenance recording existed, or sources indexed
+before hashing, have no evidence either way. Those report ~unknown~. Folding
+them into ~stale~ would have made a real vault read as "417 sources just
+changed", which is noise a reader learns to ignore -- and a freshness report
+nobody reads is exactly what this replaces. Reporting ~fresh~ without evidence
+would be the worse failure and is not done either.
+
+*** ordo-watch-mode
+
+Re-indexes a saved file ordo already knows, and sweeps for drift on a
+300-second idle timer. The sweep catches a change ~after-save-hook~ never
+sees -- a ~git pull~, a Syncthing update, an edit on another machine -- but
+only for a file ordo has ALREADY indexed: ~ordo-watch--mutable-paths~ selects
+~DISTINCT path FROM sources~, so a file that a pull or sync newly added is
+invisible to it, and a reindex is what adds new files to the corpus. It
+examines ~ordo-watch-sweep-batch~ paths per tick and resumes where it stopped,
+because a sweep that rehashed every mutable source in one tick would be the
+reason someone turned it off. A changed file is re-indexed without blocking
+Emacs: the per-chunk embedding runs through ~llm-embedding-async~, bounded
+like ~ordo-reindex-all~'s (see ~ordo-watch-async~).
+
+A saved file is re-indexed only if it lives under a *planned* collection's
+directory AND ~ordo-indexable-file-p~ agrees -- which shares its predicate with
+the directory walk rather than reimplementing the ignore rules, so the watcher
+cannot start indexing an SSH key that the walk correctly skips. "Planned"
+matters because ~ordo-collection-directory-alist~ deliberately configures
+directories the plan does not build (~mail~): saving a file there must index
+nothing at all. And because ~home~ is rooted at ~$HOME~ and is therefore a
+prefix of every other collection's directory, the match is the *longest*
+one -- otherwise a file under ~~/.config/emacs~ would land in ~home~ when saved
+and in ~emacs~ when walked, and migrate between the two.
+
+*** Derived collections are never reindexed automatically
+
+A deliberate non-goal, against the spec's own wording. Rebuilding the option
+collections means embedding some 30,000 chunks -- around 40 minutes of GPU --
+and a NixOS rebuild changes ~flake.lock~ routinely. A ~nixos-rebuild switch~ must
+not silently start a 40-minute background job. ordo reports the staleness and
+leaves ~ordo-reindex-all~ to the operator, who knows whether now is a good time.
+
+** Known limitations
+
+*** Nested ignore files are not read
+
+A collection's ignore files are read at its root only (see 2b). A vendored
+tree a project hides with its own =.gitignore= is indexed unless the root's
+=.ordoignore= names it.
+
+*** Freshness reads a bounded number of missing files
+
+To tell a missing source from a binary or empty file, ~ordo-freshness-report~
+reads up to ~ordo-freshness-unindexed-probe-max~ (200) unindexed candidates per
+collection. Past that the unindexed count is reported as a floor ("at least
+N"), and a collection whose first 200 candidates all turned out to yield
+nothing reads ~unknown~ rather than ~fresh~.
+
+*** Pruning trusts a complete walk, and refuses an empty one
+
+A collection whose walk finds nothing at all is never pruned: that is
+indistinguishable from a directory not mounted yet or mid-sync, and deleting a
+whole collection is never the right answer to that ambiguity. Removing every
+file from a collection's directory therefore leaves its old content indexed
+until at least one indexable file returns.
+
+** Running the tests
+
+#+begin_src sh
+ORDO_VEC0_PATH=/path/to/vec0.so ./test/run.sh
+#+end_src
+
+This runs every ERT suite under ~test/~ and exits non-zero if any
+suite fails.

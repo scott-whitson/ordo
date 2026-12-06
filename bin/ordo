@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# ordo -- document search over the ordo index, via the running Emacs daemon.
+#
+# The daemon is the point. ordo's database is already open there, warm, with
+# vec0 loaded; an `emacs --batch' CLI would pay cold start, reload the
+# extension, contend with the live WAL and duplicate the retrieval code. The
+# cost of that choice is this script's one real failure mode, which is why it
+# gets its own exit status rather than a cryptic emacsclient message.
+set -uo pipefail
+
+die()  { printf 'Error: %s\n' "$1" >&2; exit 1; }
+dead() { printf 'Error: ordo: emacs daemon not running\n' >&2; exit 2; }
+busy() {
+  printf 'Error: ordo: emacs daemon busy: no answer within %ss (it is running, not dead; raise ORDO_TIMEOUT to wait longer)\n' "$ordo_timeout" >&2
+  exit 3
+}
+
+# Elisp string literal: escape backslashes first, then quotes.
+elisp_string() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# The crew's MCP server: one JSON-RPC message per line, each answered by
+# `ordo-crew-mcp-dispatch' in the Emacs that runs the crew.  That is the
+# interactive Emacs, not the `ordo' daemon, so this never reads ORDO_SOCKET:
+# CREW_EMACS_SOCKET names the socket, and unset or empty means emacsclient's
+# default.  The member and project come from CREW_AGENT and CREW_PROJECT,
+# never from a message.
+crew_mcp() {
+  local client=("${CREW_EMACSCLIENT:-emacsclient}") limit="${CREW_RPC_TIMEOUT:-30}"
+  local line verb form out status tries id hex
+  [ -n "${CREW_EMACS_SOCKET:-}" ] && client+=(-s "$CREW_EMACS_SOCKET")
+  [[ $limit =~ ^[0-9]+(\.[0-9]+)?$ && $limit =~ [1-9] ]] ||
+    die "CREW_RPC_TIMEOUT must be a positive number of seconds, got: $limit"
+  command -v jq >/dev/null 2>&1 || die "ordo crew-mcp needs jq"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    verb=$(printf '%s' "$line" | jq -r 'if type == "object" and .method == "tools/call" then (.params.name // "" | tostring) else "" end' 2>/dev/null)
+    tries=1
+    case "$verb" in
+      # Safe to send twice: reads, and the two creating verbs, whose
+      # request_id makes a second send find the first one's item.  So the
+      # id is set here, before the first send, for the retry to carry.
+      crew_create|crew_handoff)
+        hex=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        out=$(printf '%s' "$line" | jq -c --arg id "${hex:0:8}-${hex:8:4}-4${hex:13:3}-$(printf %x $(( 0x${hex:16:1} & 3 | 8 )))${hex:17:3}-${hex:20:12}" \
+                 'if (.params.arguments | type) == "object" and (.params.arguments.request_id // "") == "" then .params.arguments.request_id = $id else . end' 2>/dev/null) && line=$out
+        tries=2 ;;
+      crew_mine|crew_list|crew_show) tries=2 ;;
+    esac
+    form="(let ((response (progn (require 'ordo-crew-rpc) (ordo-crew-mcp-dispatch $(elisp_string "$line") $(elisp_string "${CREW_AGENT:-}") $(elisp_string "${CREW_PROJECT:-}"))))) (if response (decode-coding-string response 'utf-8) \"\"))"
+    # A timeout may come after Emacs did the work, as on 2026-10-07, so
+    # only the verbs above are sent again, once, with the same line.
+    while :; do
+      if command -v timeout >/dev/null 2>&1; then
+        out=$(timeout "$limit" "${client[@]}" -e "$form" 2>&1); status=$?
+      else
+        out=$("${client[@]}" -e "$form" 2>&1); status=$?
+      fi
+      tries=$((tries - 1))
+      [ $status -eq 124 ] && [ $tries -gt 0 ] || break
+    done
+    if [ $status -eq 0 ]; then
+      out=$(printf '%s' "$out" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\\\/\\/g')
+      [ -n "$out" ] && printf '%s\n' "$out"
+      continue
+    fi
+    # Emacs gave no answer: fail this request, not the server.  A
+    # notification gets no reply.
+    id=$(printf '%s' "$line" | jq -r 'if type == "object" and has("id") then (.id | tojson) else "absent" end' 2>/dev/null) || id=null
+    [ -n "$id" ] || id=null
+    [ "$id" = absent ] && continue
+    [ $status -eq 124 ] && out="no answer within ${limit}s"
+    jq -cn --argjson id "$id" --arg message "Could not reach Emacs: ${out%%$'\n'*}" \
+       '{jsonrpc: "2.0", id: $id, error: {code: -32603, message: $message}}'
+  done
+  exit 0
+}
+
+if [ "${1-}" = crew-mcp ]; then
+  [ $# -eq 1 ] || die "crew-mcp takes no options"
+  crew_mcp
+fi
+
+# A daemon that is reindexing, sitting at a minibuffer prompt or in the
+# debugger answers nothing, and without a limit every CLI call and the MCP
+# handshake hang with it. `emacsclient --timeout' does not help: the server
+# acknowledges the connection before it evaluates, so a busy daemon never
+# trips it (measured against Emacs 31). coreutils `timeout' does; where it is
+# missing the call runs without a limit, as it did before.
+ordo_timeout="${ORDO_TIMEOUT:-30}"
+case "$ordo_timeout" in
+  ''|*[!0-9]*|0) die "ORDO_TIMEOUT must be a positive integer number of seconds, got: $ordo_timeout" ;;
+esac
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: ordo <command> [options]
+
+  ordo search [--] QUERY [--scope NAME] [--collection NAME ...] [--kind KIND ...]
+             [--tag TAG ...] [--path-prefix ABSOLUTE-PATH] [--limit N]
+             [--arm keyword|fused|exact] [--json]
+  ordo preview SOURCE_ID [--limit N] [--json]
+  ordo scopes [--json]
+  ordo stats  [--json]
+  ordo lifecycle [--limit N] [--json]
+  ordo mcp                         # newline-delimited JSON-RPC over stdio
+  ordo crew-mcp                    # the crew's tools, as MCP over stdio
+
+Options must come before `--'; everything after it is the query, so a
+query may start with `-'.  ORDO_TIMEOUT (default 30) is the seconds to
+wait for the daemon.  ORDO_SOCKET names the daemon's server socket
+(passed as `emacsclient -s'); unset, it is `ordo', the serving daemon
+(ordo-serve.el).  Set it empty to use emacsclient's default socket.
+
+crew-mcp ignores ORDO_*: it talks to CREW_EMACS_SOCKET (unset, emacsclient's
+default) as member CREW_AGENT of CREW_PROJECT, waiting CREW_RPC_TIMEOUT
+(default 30) seconds.
+
+Exit: 0 ok, 1 error, 2 emacs daemon not running, 3 emacs daemon busy.
+USAGE
+  exit 1
+}
+
+# Evaluate an elisp form in the daemon. Distinguishes "no daemon" from "the
+# form signalled": emacsclient exits non-zero for the former and prints a
+# *ERROR* line for the latter.
+#
+# `ordo-tool-*' returns the result of `json-serialize', which Emacs documents
+# as a *unibyte* UTF-8-encoded string. Handed straight to emacsclient's
+# printer, every byte >= 128 (an em dash, a curly quote, any accented
+# letter -- all routine in real notes) comes back octal-escaped, e.g.
+# \342\200\224, which the quote/backslash unescape below cannot undo and
+# which breaks JSON parsing outright. `decode-coding-string' turns the
+# unibyte JSON bytes back into a proper multibyte Lisp string first, so the
+# characters print as themselves.
+evaluate() {
+  local out status
+  if command -v timeout >/dev/null 2>&1; then
+    out=$(timeout "$ordo_timeout" "${client[@]}" -e "$1" 2>&1); status=$?
+  else
+    out=$("${client[@]}" -e "$1" 2>&1); status=$?
+  fi
+  # 124 is `timeout' giving up. emacsclient itself never exits 124.
+  [ $status -eq 124 ] && busy
+  if [ $status -ne 0 ]; then
+    case "$out" in
+      # emacsclient exits non-zero for a signalled Lisp error too, with the
+      # error text prefixed "*ERROR*: ". This branch must come first: a
+      # signalled error's own text is free-form -- `ordo-index.el' and
+      # `ordo-watch.el' both emit messages like "ordo: could not reindex
+      # ..." -- and an unanchored *later* pattern below matching on
+      # "could not" would shadow a real Lisp error and misreport it as a
+      # dead daemon, sending a caller off to start a daemon that is
+      # already running while discarding the actual failure.
+      \*ERROR\**) die "${out#\*ERROR\*: }" ;;
+      # These are emacsclient's own transport failures, not anything the
+      # daemon's Lisp said, so they are anchored on "emacsclient:" (the
+      # prefix emacsclient puts on every line it prints itself) rather
+      # than matched on bare substrings that a signalled error could also
+      # contain.
+      *emacsclient:*"can't find socket"*|*emacsclient:*"No socket"*|*emacsclient:*"Connection refused"*|*emacsclient:*"could not"*) dead ;;
+      *) die "${out:-emacsclient failed}" ;;
+    esac
+  fi
+  # emacsclient renders a string result as a quoted elisp literal; unwrap it.
+  printf '%s' "$out" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\\\/\\/g'
+  printf '\n'
+}
+
+command -v emacsclient >/dev/null 2>&1 || die "emacsclient not found on PATH"
+
+# Retrieval goes to the serving daemon (`ordo', started by ordo-serve.el) unless
+# ORDO_SOCKET says otherwise.  Defaulting to emacsclient's own socket reached the
+# operator's interactive Emacs, which may hold an older ordo than the config file
+# expects; every harness whose MCP entry forgot ORDO_SOCKET then failed on load.
+# ORDO_SOCKET= (set, empty) restores emacsclient's default; a test sets a
+# scratch socket so it never touches the operator's daemons.
+client=(emacsclient)
+socket="${ORDO_SOCKET-ordo}"
+[ -n "$socket" ] && client+=(-s "$socket")
+
+[ $# -ge 1 ] || usage
+cmd="$1"; shift
+
+query=""; scope=""; limit=""; arm="nil"; json=0
+scope_set=0
+collections=(); kinds=(); tags=(); path_prefix=""; path_prefix_set=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scope)
+      # A trailing `--scope' with nothing after it must not become a
+      # `shift 2' with only one argument left: that shifts NOTHING (no
+      # `set -e' is in effect to catch the failing shift), so `$#' never
+      # decreases and the `while [ $# -gt 0 ]' loop above spins forever.
+      [ $# -ge 2 ] || die "--scope needs a value"
+      [ "$scope_set" -eq 0 ] || die "--scope may be specified only once"
+      scope="$2"; scope_set=1; shift 2 ;;
+    --collection|--kind|--tag|--path-prefix)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case "$2" in
+        ''|*$'\n'*|*$'\r'*) die "$1 needs a non-empty single-line value" ;;
+      esac
+      case "$1" in
+        --collection) collections+=("$2") ;;
+        --kind)
+          case "$2" in
+            file|info|org-node|nix-option|hm-option) kinds+=("$2") ;;
+            *) die "--kind must be file, info, org-node, nix-option, or hm-option" ;;
+          esac ;;
+        --tag) tags+=("$2") ;;
+        --path-prefix)
+          [ "$path_prefix_set" -eq 0 ] || die "--path-prefix may be specified only once"
+          # Stored paths are absolute, and the filter is a LIKE on that
+          # column, so a relative prefix matches NOTHING -- silently, and
+          # indistinguishably from a prefix whose documents genuinely do
+          # not exist. Refuse it here, where the mistake is still visible,
+          # rather than return an empty result set that reads as "no such
+          # document".
+          case "$2" in
+            /*) ;;
+            *) die "--path-prefix must be an absolute path, got: $2 (stored paths are absolute; a relative prefix matches nothing)" ;;
+          esac
+          path_prefix="$2"; path_prefix_set=1 ;;
+      esac
+      shift 2 ;;
+    --limit)
+      [ $# -ge 2 ] || die "--limit needs a value"
+      case "$2" in
+        ''|*[!0-9]*) die "--limit must be a positive integer, got: $2" ;;
+      esac
+      [ "$2" -gt 0 ] || die "--limit must be a positive integer, got: $2"
+      limit="$2"; shift 2 ;;
+    --arm)
+      [ $# -ge 2 ] || die "--arm needs a value"
+      case "$2" in
+        keyword|fused|exact) arm="(quote $2)" ;;
+        *) die "--arm must be 'keyword', 'fused' or 'exact', got: $2" ;;
+      esac
+      shift 2 ;;
+    --json)  json=1; shift ;;
+    --help|-h) usage ;;
+    --)
+      shift
+      for word in "$@"; do
+        if [ -z "$query" ]; then query="$word"; else query="$query $word"; fi
+      done
+      break ;;
+    -*) die "unknown option: $1" ;;
+    *) if [ -z "$query" ]; then query="$1"; else query="$query $1"; fi; shift ;;
+  esac
+done
+
+elisp_list() {
+  local item out="("
+  for item in "$@"; do
+    out+=" $(elisp_string "$item")"
+  done
+  out+=")"
+  printf '%s' "$out"
+}
+
+filter_form="nil"
+filter_parts=()
+if [ "${#collections[@]}" -gt 0 ]; then
+  filter_parts+=(":collections $(elisp_list "${collections[@]}")")
+fi
+if [ "${#kinds[@]}" -gt 0 ]; then
+  filter_parts+=(":kinds $(elisp_list "${kinds[@]}")")
+fi
+if [ "${#tags[@]}" -gt 0 ]; then
+  filter_parts+=(":tags $(elisp_list "${tags[@]}")")
+fi
+if [ "$path_prefix_set" -eq 1 ]; then
+  filter_parts+=(":path-prefix $(elisp_string "$path_prefix")")
+fi
+if [ "${#filter_parts[@]}" -gt 0 ]; then
+  # `quote` is load-bearing: this form goes to `emacsclient --eval', which
+  # EVALUATES it.  Unquoted, the plist's leading keyword lands in function
+  # position and every typed filter dies with
+  # "Symbol's function definition is void: :tags".
+  filter_form="(quote (${filter_parts[*]}))"
+fi
+
+case "$cmd" in
+  search)
+    [ -n "$query" ] || die "search needs a query"
+    form="(decode-coding-string (progn (require 'ordo-tool) (ordo-tool-search-filtered $(elisp_string "$query") $( [ -n "$scope" ] && elisp_string "$scope" || printf nil ) ${limit:-nil} $arm $filter_form)) 'utf-8)"
+    ;;
+  scopes) form="(decode-coding-string (progn (require 'ordo-tool) (ordo-tool-scopes)) 'utf-8)" ;;
+  preview)
+    case "$query" in
+      ''|*[!0-9]*) die "preview needs a positive integer SOURCE_ID" ;;
+    esac
+    [ "$query" -gt 0 ] || die "preview needs a positive integer SOURCE_ID"
+    form="(decode-coding-string (progn (require 'ordo-tool) (ordo-tool-preview $query ${limit:-nil})) 'utf-8)"
+    ;;
+  stats)  form="(decode-coding-string (progn (require 'ordo-tool) (ordo-tool-stats)) 'utf-8)" ;;
+  lifecycle) form="(decode-coding-string (progn (require 'ordo-tool) (ordo-tool-lifecycle ${limit:-nil})) 'utf-8)" ;;
+  mcp)
+    # MCP stdio is one JSON-RPC object per line. The Emacs dispatcher returns
+    # nil for notifications, so those produce no stdout line as required.
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      # A notification makes the Lisp dispatcher return nil. Wrap that as an
+      # empty string before emacsclient prints it, because printing Emacs's
+      # literal `nil' would put a non-JSON line on stdout and desynchronise
+      # every subsequent MCP message in this persistent loop.
+      # The form must be a COMPLETE elisp form: `emacsclient -e` reads it, and
+      # an unbalanced one answers `End of file during parsing`, which reaches
+      # the MCP client as a transport failure naming none of that.  The literal
+      # parens after the substitution must therefore count four -- dispatch,
+      # progn, the `response` binding, the binding list -- because the
+      # substitution closes itself with its own `)` instead of closing a Lisp
+      # form.  The first version of this line counted three and shipped
+      # unreadable; ash-shim-mcp-hands-emacsclient-a-readable-elisp-form is the
+      # check that keeps the count honest.
+      form="(let ((response (progn (require 'ordo-tool) (ordo-tool-mcp-dispatch $(elisp_string "$line"))))) (if response (decode-coding-string response 'utf-8) \"\"))"
+      out=$(evaluate "$form"); status=$?
+      if [ $status -eq 3 ]; then
+        # A busy daemon fails this request, not the server: exiting here would
+        # end a persistent MCP session over one slow call. The id is read with
+        # jq when it is installed; without it the error carries id null rather
+        # than an id cut out of JSON by a shell pattern. A notification (no id)
+        # gets no response, as JSON-RPC requires.
+        id=null
+        if command -v jq >/dev/null 2>&1; then
+          id=$(printf '%s' "$line" | jq -r 'if type == "object" and has("id") then (.id | tojson) else "absent" end' 2>/dev/null) || id=null
+          [ -n "$id" ] || id=null
+        fi
+        [ "$id" = absent ] && continue
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"ordo daemon busy; retry"}}\n' "$id"
+        continue
+      fi
+      [ $status -eq 0 ] || exit $status
+      [ -n "$out" ] && printf '%s\n' "$out"
+    done
+    exit 0 ;;
+  --help|-h) usage ;;
+  *) die "unknown command: $cmd" ;;
+esac
+
+out=$(evaluate "$form") || exit $?
+
+if [ "$json" -eq 1 ]; then
+  printf '%s\n' "$out"
+else
+  # Plain text by default. jq is optional: fall back to the raw JSON.
+  if command -v jq >/dev/null 2>&1; then
+    case "$cmd" in
+      # Header once per document, then its passages. The passage list must be
+      # a SEPARATE jq output (comma), not interpolated into the header string:
+      # `\(.passages[] | ...)` inside one string makes jq emit the whole string
+      # once per passage, repeating the header for every matched line.
+      search) printf '%s' "$out" | jq -r '.results[] | "\(.path // .option_name // .info_node)  [\(.chunks) match(es), score \(.score|.*1000|round/1000)]", (.passages[] | "    \(.line_start // "-"): \(.text | gsub("[ \t\n]+"; " ") | .[0:160])")' ;;
+      scopes) printf '%s' "$out" | jq -r '.scopes[] | "\(.name)  (\(.chunks) chunks)"' ;;
+      preview) printf '%s' "$out" | jq -r '"source \(.source_id)  \(.kind)  \(.source_link)", (.passages[] | "    \(.line_start // "-"): \(.text | gsub("[ \\t\\n]+"; " ") | .[0:160])")' ;;
+      stats)  printf '%s' "$out" | jq -r '"chunks: \(.chunks)  sources: \(.sources)", (.kinds[] | "  \(.kind): \(.chunks)"), (.collections[] | "  \(.collection)  \(.provenance // "")  (\(.sources) source(s), \(.chunks) chunk(s), last indexed \(if .last_indexed_at then (.last_indexed_at|strflocaltime("%Y-%m-%d %H:%M")) else "never" end))"), (.freshness[] | "  \(.collection): \(.state)")' ;;
+      lifecycle) printf '%s' "$out" | jq -r '"read-only: \(.read_only)  limit: \(.limit)", "missing file sources: \(.missing_file_sources.count)", "stale/absent freshness: \(.freshness.count)", "phantom sources: \(.phantom_sources.count)", "orphan data rows: \(.orphan_data.count)"' ;;
+    esac
+  else
+    printf '%s\n' "$out"
+  fi
+fi

@@ -1,0 +1,830 @@
+;;; ordo-session.el --- what an agent session is, independent of its backend -*- lexical-binding: t; -*-
+;; Copyright (C) 2026 Scott Whitson
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;;; Commentary:
+
+;; A session is one conversation with one coding agent.  This file holds
+;; everything about a session that does not depend on how the agent is
+;; reached: its entries (what the chat buffer shows), its status, the queue
+;; of prompts waiting for the agent to be free, steering with its fallback,
+;; and permission requests.  The ACP backend (ordo-acp.el) and any later
+;; native agent loop implement the `ordo-backend-*' generics below and call
+;; back into the functions here; nothing in this file knows about ACP.
+;;
+;; The hook is the only window.  `ordo-session-events-functions' is called
+;; with (SESSION EVENT ENTRY) for every change, and it is the one way the
+;; chat buffer, the sessions pane and the crew learn what happened.  They
+;; may read a session's public slots, but they never reach into `state'.
+;; That slot belongs to the backend alone: agent-shell-crew read
+;; `agent-shell--state' directly, and every change to agent-shell's
+;; internals broke it.  Keeping the window narrow keeps both sides free
+;; to change.
+;;
+;; Prompts that arrive while the agent is busy are queued, not sent,
+;; because the agent takes one prompt per turn.  When a turn finishes, every
+;; queued prompt goes out as one, joined by blank lines; as in agent-shell,
+;; a turn stopped short (max_tokens, refusal, an error) keeps the queue
+;; until it is resumed (`ordo-session-send-queue') or emptied.  Steering ("do
+;; this instead") uses the backend's own steer when it has one.  When it
+;; does not, the text goes to the front of the queue and the turn is
+;; cancelled, so the steer text opens the next prompt, before the agent
+;; acts again.
+;;
+;; A session outlives Emacs in two forms.  A row in the `sessions' table
+;; is what Emacs lists and resumes from.  A markdown transcript, one file
+;; per session in `ordo-session-directory', is what the indexer reads, so
+;; past conversations are searchable like any other collection.  Both are
+;; written when a turn ends or the session does, never while it streams,
+;; and both writes are idempotent, so saving twice is harmless.
+;;
+;; Entries are plists, and every backend writes the same shapes, a future
+;; native one included.  The shapes are ACP's own wire payloads, kept
+;; as they arrive (JSON arrays are vectors) so nothing is translated twice.
+;; Every entry has `:id' and `:type', both set here and never by a backend:
+;;
+;;   user, agent, thought, notice   :text
+;;                A notice for a failed prompt also has :error, the
+;;                JSON-RPC error (:code :message).
+;;                A user entry replayed by `session/load' has :replayed t,
+;;                one sent from the queue :queued t.
+;;                A chunked entry (user, agent, thought) also has :messageId
+;;                when the agent sends one, and :content once a block that
+;;                is not text arrives: every block in arrival order, text
+;;                chunks joined, so an image keeps its place in the text.
+;;   tool         :toolCallId :title :kind :status :locations :content :rawInput
+;;                :locations is a sequence of (:path PATH).  :content items
+;;                are (:type "content" :content (:type "text" :text TEXT))
+;;                or (:type "diff" :path PATH :oldText OLD :newText NEW).
+;;   plan         :entries, a sequence of (:content TEXT :status STATUS)
+;;   permission   :request :title :options :answer :toolCall
+;;                :toolCall is the request's whole `toolCall' plist.
+;;   elicitation  :message :schema :toolCallId :request :answer :content
+;;                :schema is the ACP form schema, :request opaque.
+;;   conflict     :path :incoming :answer :resolve
+;;   proposal     :diff :files :verdict :approved :applied :superseded :act
+;;
+;; Only the head of `permissions' is shown, so the person answers one
+;; question at a time and the oldest first.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'ordo-config)
+(require 'ordo-db)
+(require 'subr-x)
+
+;; STALE is non-nil while ENTRIES do not hold the whole conversation: a
+;; session registered from the store has none, and one being replayed has
+;; had them cleared.  Saving then would overwrite the transcript with less
+;; than it holds, so `ordo-session-save' leaves the file alone.
+;;
+;; While STALE, `ordo-session-save' appends instead: APPENDED is how many
+;; of ENTRIES are already in the file, so each is written once.  It is nil
+;; while ENTRIES are a replay in progress, which are not the session's own
+;; and must not be appended.
+(cl-defstruct (ordo-session (:constructor ordo-session--make))
+  ;; MCP-SERVERS is a list of plists in the `ordo-session-mcp-servers'
+  ;; format, nil meaning that defcustom.  MODEL is the agent's model id
+  ;; or nil, and USAGE the `usage_update' payloads merged, newest field
+  ;; winning.  MODES is the agent's `modes' object (:currentModeId
+  ;; :availableModes), CONFIG-OPTIONS its list of `configOptions',
+  ;; MODELS its legacy `models' object (:currentModelId :availableModels)
+  ;; and COMMANDS its slash commands, the `availableCommands' array.
+  ;; STOP-REASON is the `stopReason' the last turn ended with, nil while
+  ;; a turn runs or when the turn ended without one.  STARTUP is what the
+  ;; backend did to start the session, a list of steps in order, for a
+  ;; display to show: see `ordo-session-startup-step'.  HOLD-QUEUE is
+  ;; non-nil from a person's cancel that keeps the queue unsent until the
+  ;; turn is over (see `ordo-session-cancel').  UPDATED is the time of the
+  ;; last change, nil until the first one; `ordo-session-modified' reads
+  ;; it or `created'.
+  id backend backend-id project title status entries queue permissions elicitations
+  state created updated
+  stale appended
+  mcp-servers model usage modes config-options models commands stop-reason
+  startup hold-queue)
+
+(defun ordo-session-modified (session)
+  "Return when SESSION last changed, for ordering.
+That is its `updated' stamp, or its `created' time while the stamp is
+still nil, so a caller need not know which of the two is set."
+  (or (ordo-session-updated session) (ordo-session-created session)))
+
+(defvar ordo-session-events-functions nil
+  "Abnormal hook run as (SESSION EVENT ENTRY) when a session changes.
+EVENT is `created', `entry-added', `entry-updated', `status-changed',
+`info-changed' or `ended'.  `info-changed' means a session's mode, commands,
+model, usage or other display information changed, and its status did not.
+ENTRY is the entry for the two entry events.  For `info-changed' it is
+`mode' when the agent switched mode (see `ordo-session-info-changed'),
+and nil otherwise.  For the other events it is nil.
+This is the only way other code learns of session changes.")
+
+(defvar ordo-session--registry (make-hash-table :test #'equal)
+  "All sessions of this Emacs, keyed by id.")
+
+(defvar ordo-session--counter 0
+  "Count of sessions made, to keep ids unique within one millisecond.")
+
+;;;; Choosing a backend
+;;
+;; Which agents exist and which one a project uses are settings, not code,
+;; so they are defcustoms the config file can set.  They live here, after
+;; `(require 'ordo-config)', because the file only supplies a variable that
+;; is still unbound when its `defcustom' is evaluated.
+
+(defcustom ordo-session-backends
+  '(("pi" "pi-bolt" "--acp") ("claude" "claude-agent-acp"))
+  "Agents a session can run, as an alist of NAME to the command that starts it.
+The command is a list: the program, then its arguments.  Each agent must
+speak ACP on its standard input and output."
+  :type '(alist :key-type string :value-type (repeat string))
+  :group 'ordo)
+
+(defcustom ordo-session-default-backend "pi"
+  "Name, in `ordo-session-backends', of the agent a new session uses.
+`ordo-session-project-backends' overrides it per project."
+  :type 'string
+  :group 'ordo)
+
+(defcustom ordo-session-default-modes nil
+  "Alist of backend name to the mode id a new session of it starts in.
+The mode is asked for once the agent has opened the session, before the
+first prompt.  Resuming applies it again, over the mode the agent stored."
+  :type '(alist :key-type string :value-type string)
+  :group 'ordo)
+
+(declare-function make-ordo-acp-backend "ordo-acp")
+
+(defun ordo-session-make-backend (name)
+  "Return the `ordo-acp-backend' that `ordo-session-backends' calls NAME."
+  (let ((cell (assoc name ordo-session-backends)))
+    (unless cell
+      (user-error "No session backend named %s (see `ordo-session-backends')" name))
+    (make-ordo-acp-backend :name name :command (cdr cell))))
+
+(defvar ordo-session-backend-resolver nil
+  "Function from a backend name to a backend, used for stored sessions.
+`ordo-session-load-stored' has only the name the row kept.  The file that
+knows how to build a backend sets this, so this file need not know ACP.")
+
+(defcustom ordo-session-project-backends nil
+  "Alist of project root to the backend name that project's sessions use.
+A root matches however it is written (`~/x', `/home/me/x/'): both sides are
+expanded and given a trailing slash before they are compared."
+  :type '(alist :key-type directory :value-type string)
+  :group 'ordo)
+
+;;;; Backend interface
+
+(cl-defgeneric ordo-backend-name (backend)
+  "Return BACKEND's display name as a string.")
+(cl-defgeneric ordo-backend-start (backend session)
+  "Start the agent for SESSION.")
+(cl-defgeneric ordo-backend-prompt (backend session text)
+  "Send TEXT to the agent as the next prompt of SESSION.")
+(cl-defgeneric ordo-backend-cancel (backend session)
+  "Cancel SESSION's running turn, and any permission request in it.")
+(cl-defgeneric ordo-backend-answer (backend session request choice)
+  "Answer REQUEST, opaque to the model, with CHOICE: allow, always or deny.")
+(cl-defgeneric ordo-backend-answer-elicitation (backend session request action content)
+  "Answer SESSION's elicitation REQUEST with ACTION and CONTENT.
+REQUEST is opaque to the model.  ACTION is \"accept\", \"decline\" or
+\"cancel\", and CONTENT is the accepted answers, a plist keyed by field
+name, or nil.")
+(cl-defgeneric ordo-backend-stop (backend session)
+  "Shut down SESSION's agent.")
+(cl-defgeneric ordo-backend-mode (backend session)
+  "Return SESSION's current agent mode as a string, or nil when it has none."
+  (ignore backend session)
+  nil)
+(cl-defgeneric ordo-backend-resume (backend session)
+  "Reattach SESSION to an agent that already ran it."
+  (ignore session)
+  (user-error "%s cannot resume sessions" (ordo-backend-name backend)))
+(cl-defgeneric ordo-backend-set-mode (backend session mode-id &optional then)
+  "Ask SESSION's agent to switch to MODE-ID.
+THEN, when non-nil, is called with no argument once the agent answers,
+whether it agreed or not."
+  (ignore session mode-id then)
+  (user-error "%s cannot set modes" (ordo-backend-name backend)))
+(cl-defgeneric ordo-backend-set-model (backend session model-id &optional then)
+  "Ask SESSION's agent to switch to MODEL-ID.
+THEN is as for `ordo-backend-set-mode'."
+  (ignore session model-id then)
+  (user-error "%s cannot set models" (ordo-backend-name backend)))
+(cl-defgeneric ordo-backend-set-config-option (backend session id value &optional then)
+  "Ask SESSION's agent to set its config option ID to VALUE.
+THEN is as for `ordo-backend-set-mode'."
+  (ignore session id value then)
+  (user-error "%s cannot set config options" (ordo-backend-name backend)))
+(cl-defgeneric ordo-backend-steer (backend session text)
+  "Redirect SESSION's running turn with TEXT and return non-nil.
+Return nil when BACKEND cannot, so the session cancels and requeues."
+  (ignore backend session text)
+  nil)
+
+;;;; Registry and events
+
+(defun ordo-session--run (session event &optional entry)
+  "Run `ordo-session-events-functions' for SESSION, EVENT and ENTRY.
+Every event but `created' is a change, so it moves SESSION's `updated'
+stamp to now; a session keeps its `created' until its first change."
+  (unless (eq event 'created)
+    (setf (ordo-session-updated session) (float-time)))
+  (run-hook-with-args 'ordo-session-events-functions session event entry))
+
+(defun ordo-session-create (backend project title)
+  "Make, register and announce a session on BACKEND for PROJECT named TITLE.
+PROJECT is made absolute here, once: it goes to the agent as its working
+directory, which ACP requires to be an absolute path."
+  (let* ((now (float-time))
+         (session (ordo-session--make
+                   :id (format "s%d%d" (floor (* now 1000))
+                               (cl-incf ordo-session--counter))
+                   :backend backend :project (expand-file-name project) :title title
+                   :status 'starting :created now)))
+    (puthash (ordo-session-id session) session ordo-session--registry)
+    (ordo-session--run session 'created)
+    session))
+
+(defun ordo-session-get (id)
+  "Return the session with ID, or nil."
+  (gethash id ordo-session--registry))
+
+(defun ordo-session-all ()
+  "Return every session, in no particular order."
+  (hash-table-values ordo-session--registry))
+
+;;;; Entries and status
+
+(defun ordo-session-add-entry (session plist)
+  "Append PLIST to SESSION's entries with a fresh `:id', and return it."
+  (let ((entry (plist-put (copy-sequence plist) :id
+                          (1+ (length (ordo-session-entries session))))))
+    (setf (ordo-session-entries session)
+          (append (ordo-session-entries session) (list entry)))
+    (ordo-session--run session 'entry-added entry)
+    entry))
+
+(defun ordo-session--entry (session id)
+  "Return SESSION's entry with ID."
+  (cl-find id (ordo-session-entries session)
+           :key (lambda (e) (plist-get e :id))))
+
+(defun ordo-session-update-entry (session id plist)
+  "Merge PLIST into SESSION's entry ID, and return the entry.
+The entry is changed in place, so a reader holding it sees the update."
+  (let ((entry (ordo-session--entry session id)))
+    (cl-loop for (key value) on plist by #'cddr
+             do (plist-put entry key value))
+    (ordo-session--run session 'entry-updated entry)
+    entry))
+
+(defun ordo-session-last-entry (session type)
+  "Return the newest entry of TYPE in SESSION, or nil."
+  (cl-find type (reverse (ordo-session-entries session))
+           :key (lambda (e) (plist-get e :type))))
+
+(defun ordo-session-startup-step (session step)
+  "Add STEP to what SESSION's backend did to start it, and say so.
+STEP is a plist, one of
+  (:step TEXT)                    a startup step, such as \"Initializing...\"
+  (:capabilities PLIST)           the agent's `agentCapabilities'
+  (:resumed ID)                   a stored session ID was loaded
+  (:ready t)                      the session is ready
+  (:setting WHAT :value V)        a default WHAT, \"model\" or \"session
+                                  mode\", is being set to V
+  (:set WHAT)                     ... and the agent applied it
+  (:unapplied WHAT :value V :message M)  ... or refused it with M.
+A backend that reports no steps is shown as one that started at once."
+  (setf (ordo-session-startup session)
+        (append (ordo-session-startup session) (list step)))
+  (ordo-session-info-changed session))
+
+(defun ordo-session-info-changed (session &optional what)
+  "Run `info-changed' for SESSION: its display information changed.
+The status did not, so nothing is saved.  WHAT, passed as the event's
+ENTRY, is `mode' when the agent switched mode, by itself or because it
+was asked, and nil otherwise."
+  (ordo-session--run session 'info-changed what))
+
+(defun ordo-session-set-status (session status)
+  "Set SESSION's STATUS, and run `status-changed' only if it differs."
+  (unless (eq status (ordo-session-status session))
+    (setf (ordo-session-status session) status)
+    (ordo-session--run session 'status-changed)))
+
+;;;; Prompts
+
+(defun ordo-session-send (session text)
+  "Prompt SESSION with TEXT, or queue it while the agent is not free."
+  (if (memq (ordo-session-status session) '(starting working needs-you))
+      (setf (ordo-session-queue session)
+            (append (ordo-session-queue session) (list text)))
+    (ordo-session--prompt session text nil)))
+
+(defun ordo-session--prompt (session text props)
+  "Prompt SESSION with TEXT now; PROPS go on its user entry."
+  (setf (ordo-session-stop-reason session) nil)
+  (ordo-session-add-entry session (append (list :type 'user :text text) props))
+  (ordo-session-set-status session 'working)
+  (ordo-backend-prompt (ordo-session-backend session) session text))
+
+(defun ordo-session-send-queue (session &optional count)
+  "Send the first COUNT of SESSION's queued prompts, or all, as one prompt.
+They are joined by blank lines, and the user entry has :queued t.  Does
+nothing unless SESSION is `idle' and has a queue."
+  (when-let* ((queue (ordo-session-queue session))
+              ((eq (ordo-session-status session) 'idle)))
+    (let ((n (min (or count (length queue)) (length queue))))
+      (setf (ordo-session-queue session) (nthcdr n queue))
+      (ordo-session--prompt session (string-join (take n queue) "\n\n")
+                           '(:queued t)))))
+
+(defun ordo-session-steer (session text)
+  "Redirect SESSION's running turn with TEXT.
+Without backend support the turn is cancelled and TEXT is queued first,
+ahead of the prompts already queued, which are kept."
+  (cond
+   ((not (memq (ordo-session-status session) '(working needs-you)))
+    (ordo-session-send session text))
+   ((ordo-backend-steer (ordo-session-backend session) session text)
+    (ordo-session-add-entry session (list :type 'user :text text)))
+   (t
+    (push text (ordo-session-queue session))
+    (ordo-session--cancel-turn session))))
+
+(defun ordo-session-turn-ended (session stop-reason)
+  "Record that SESSION's turn ended with STOP-REASON, then run the queue.
+Does nothing once the session is `done' or `failed': a backend's late
+callback, such as a prompt reply arriving after `ordo-session-end', must
+not bring a finished session back to `idle' or send its queue.
+STOP-REASON is kept as the session's `stop-reason'.  Permission
+requests still pending are marked `cancelled' and dropped.  Every
+queued prompt is sent, as one prompt joined by blank lines, when the
+turn finished (`end_turn'), when there was no turn (nil: the session
+became ready) or when it was cancelled (a person's cancel empties the
+queue, so only a steer's fallback leaves one).  As in agent-shell, any
+other stop reason keeps the queue for the person to resume or remove."
+  (unless (memq (ordo-session-status session) '(done failed))
+    (setf (ordo-session-stop-reason session) stop-reason)
+    ;; A request still pending when the turn is over cannot be answered
+    ;; any more, so it must not outlive the turn.
+    (dolist (request (ordo-session-permissions session))
+      (when-let* ((id (plist-get request :entry-id)))
+        (ordo-session-update-entry session id '(:answer cancelled))))
+    (setf (ordo-session-permissions session) nil)
+    (dolist (request (ordo-session-elicitations session))
+      (when-let* ((id (plist-get request :entry-id)))
+        (ordo-session-update-entry session id '(:answer cancelled))))
+    (setf (ordo-session-elicitations session) nil)
+    (ordo-session-set-status session 'idle)
+    (unless (ordo-session-queue-held-p session)
+      (ordo-session-send-queue session))
+    ;; Held once, for this turn end: the next turn that finishes sends it.
+    (setf (ordo-session-hold-queue session) nil)))
+
+(defun ordo-session-queue-held-p (session)
+  "Return non-nil when SESSION's queue waits for the person to resume it.
+That is when it is `idle' with prompts queued and its last turn stopped
+short, as `ordo-session-turn-ended' describes, or while the turn end a
+person's cancel asked to hold the queue for is being handled."
+  (and (ordo-session-queue session)
+       (eq (ordo-session-status session) 'idle)
+       (or (ordo-session-hold-queue session)
+           (not (member (ordo-session-stop-reason session)
+                        '(nil "end_turn" "cancelled"))))))
+
+(defun ordo-session--cancel-turn (session)
+  "Cancel SESSION's turn, settling every pending request.
+A permission request is denied and an elicitation cancelled.  The
+backend's cancel covers the requests, so none is answered one by one.
+The queue is kept: steering uses this, and its text is the queue's head."
+  (dolist (request (ordo-session-permissions session))
+    (when-let* ((id (plist-get request :entry-id)))
+      (ordo-session-update-entry session id '(:answer deny))))
+  (setf (ordo-session-permissions session) nil)
+  (dolist (request (ordo-session-elicitations session))
+    (when-let* ((id (plist-get request :entry-id)))
+      (ordo-session-update-entry session id '(:answer cancel))))
+  (setf (ordo-session-elicitations session) nil)
+  (when (eq (ordo-session-status session) 'needs-you)
+    (ordo-session-set-status session 'working))
+  (ordo-backend-cancel (ordo-session-backend session) session))
+
+(defun ordo-session-cancel (session &optional queue)
+  "Cancel SESSION's turn on the person's say-so; QUEUE says what of its queue.
+Nil drops the queued prompts: someone who cancels does not want what was
+waiting behind the turn sent next.  `continue' keeps them, sent as one
+prompt when the turn ends.  `hold' keeps them unsent at the turn end,
+for the next turn that finishes or a resume.  Steering keeps the queue:
+see `ordo-session--cancel-turn'."
+  (pcase queue
+    ('nil (setf (ordo-session-queue session) nil))
+    ('hold (setf (ordo-session-hold-queue session) t)))
+  (ordo-session--cancel-turn session))
+
+(defun ordo-session-end (session)
+  "End SESSION: stop its backend, mark it done and announce `ended'.
+A pending elicitation is dropped; the `ended' event drops the rest."
+  (ordo-backend-stop (ordo-session-backend session) session)
+  (setf (ordo-session-elicitations session) nil)
+  (ordo-session-set-status session 'done)
+  (ordo-session--run session 'ended))
+
+;;;; Modes, models and usage
+
+(defun ordo-session-set-mode (session mode-id &optional then)
+  "Ask SESSION's agent to switch to MODE-ID.
+THEN, when non-nil, is called with no argument once the agent answers,
+whether it agreed or not."
+  (ordo-backend-set-mode (ordo-session-backend session) session mode-id then))
+
+(defun ordo-session-set-model (session model-id &optional then)
+  "Ask SESSION's agent to switch to MODEL-ID.
+THEN is as for `ordo-session-set-mode'."
+  (ordo-backend-set-model (ordo-session-backend session) session model-id then))
+
+(defun ordo-session-set-config-option (session id value &optional then)
+  "Ask SESSION's agent to set its config option ID to VALUE.
+THEN is as for `ordo-session-set-mode'."
+  (ordo-backend-set-config-option (ordo-session-backend session) session id value then))
+
+(defun ordo-session-set-thought-level (session value)
+  "Ask SESSION's agent to set its thought level to VALUE.
+The thought level is the config option whose category is `thought_level'."
+  (let ((option (cl-find "thought_level" (ordo-session-config-options session)
+                         :key (lambda (o) (plist-get o :category)) :test #'equal)))
+    (unless option
+      (user-error "This agent has no thought level"))
+    (ordo-session-set-config-option session (plist-get option :id) value)))
+
+(defun ordo-session-usage-summary (session)
+  "Return SESSION's usage as (:used N :size N :cost FLOAT-OR-NIL :currency C).
+By agent-shell-usage's rules: `used' is the context tokens in use and
+`size' the context window, each 0 when the agent sent none.  The cost is
+the `amount' of the payload's `cost' object and C its `currency', a
+string or nil.  This is the one
+place ordo reads a usage payload."
+  (let ((usage (ordo-session-usage session)))
+    (list :used (or (plist-get usage :used) 0)
+          :size (or (plist-get usage :size) 0)
+          :cost (plist-get (plist-get usage :cost) :amount)
+          :currency (plist-get (plist-get usage :cost) :currency))))
+
+;;;; Permissions
+
+(defun ordo-session--show-permission (session request)
+  "Add the entry for REQUEST, the head of SESSION's permissions."
+  (let ((entry (ordo-session-add-entry
+                session (list :type 'permission
+                              :request (plist-get request :request)
+                              :title (plist-get request :title)
+                              :options (plist-get request :options)
+                              :toolCall (plist-get request :toolCall)))))
+    (plist-put request :entry-id (plist-get entry :id))))
+
+(defun ordo-session-request-permission (session plist)
+  "Queue the permission request PLIST on SESSION, and set `needs-you'.
+PLIST has `:request' (opaque, handed back to the backend), `:title',
+`:options' and `:toolCall', the tool call asking.  Only the head is
+shown; later requests wait their turn."
+  (let ((request (copy-sequence plist)))
+    (setf (ordo-session-permissions session)
+          (append (ordo-session-permissions session) (list request)))
+    (when (eq request (car (ordo-session-permissions session)))
+      (ordo-session--show-permission session request))
+    (ordo-session-set-status session 'needs-you)))
+
+(defun ordo-session-answer (session choice)
+  "Answer SESSION's head permission request with CHOICE.
+CHOICE is `allow', `always' or `deny'.  The next request is then shown,
+or the session goes back to `working'.  With no request pending, as when
+a cancel already cleared them, this does nothing."
+  (when-let* ((request (pop (ordo-session-permissions session))))
+    (ordo-session-update-entry session (plist-get request :entry-id)
+                              (list :answer choice))
+    (ordo-backend-answer (ordo-session-backend session) session
+                        (plist-get request :request) choice)
+    (if-let* ((next (car (ordo-session-permissions session))))
+        (ordo-session--show-permission session next)
+      (ordo-session--settle session))))
+
+;;;; Elicitations
+
+;; An elicitation is an agent's structured question, asked mid-turn, that
+;; the person answers in the minibuffer rather than from a menu.  It is
+;; held like a permission request -- one shown at a time, oldest first,
+;; the head of `elicitations' -- so both make the session `needs-you' and
+;; `ordo-session--settle' counts both before going back to `working'.
+
+(defun ordo-session--show-elicitation (session request)
+  "Add the entry for REQUEST, the head of SESSION's elicitations."
+  (let ((entry (ordo-session-add-entry
+                session (list :type 'elicitation
+                              :message (plist-get request :message)
+                              :schema (plist-get request :schema)
+                              :toolCallId (plist-get request :toolCallId)))))
+    (plist-put request :entry-id (plist-get entry :id))))
+
+(defun ordo-session-request-elicitation (session plist)
+  "Queue the elicitation request PLIST on SESSION, and set `needs-you'.
+PLIST has `:request' (opaque, handed back to the backend), `:message',
+`:schema', the ACP form schema, and `:toolCallId', the tool call asking.
+Only the head is shown; later requests wait their turn."
+  (let ((request (copy-sequence plist)))
+    (setf (ordo-session-elicitations session)
+          (append (ordo-session-elicitations session) (list request)))
+    (when (eq request (car (ordo-session-elicitations session)))
+      (ordo-session--show-elicitation session request))
+    (ordo-session-set-status session 'needs-you)))
+
+(defun ordo-session-answer-elicitation (session action content)
+  "Answer SESSION's head elicitation with ACTION and CONTENT.
+ACTION is \"accept\", \"decline\" or \"cancel\".  CONTENT is the
+accepted answers, a plist keyed by field name, or nil.  The next request
+is then shown, or the session goes back to `working'.  With no request
+pending, as when a cancel already cleared them, this does nothing."
+  (when-let* ((request (pop (ordo-session-elicitations session))))
+    (ordo-session-update-entry session (plist-get request :entry-id)
+                              (list :answer action :content content))
+    (ordo-backend-answer-elicitation (ordo-session-backend session) session
+                                     (plist-get request :request) action content)
+    (if-let* ((next (car (ordo-session-elicitations session))))
+        (ordo-session--show-elicitation session next)
+      (ordo-session--settle session))))
+
+;;;; Conflicts
+
+;; A conflict is an agent's write to a file whose buffer has unsaved
+;; edits.  Its entry (:type conflict :path :incoming :answer :resolve) is
+;; kept here only as far as the backend needs: the person picks, and the
+;; entry's own `:resolve' function, set by whoever raised it, does the
+;; rest.  A conflict makes the session `needs-you' just as a permission
+;; does, so both are counted before the session goes back to `working'.
+
+(defun ordo-session-pending-conflicts (session)
+  "Return SESSION's `conflict' entries nobody has answered yet."
+  (cl-remove-if-not (lambda (e) (and (eq (plist-get e :type) 'conflict)
+                                     (null (plist-get e :answer))))
+                    (ordo-session-entries session)))
+
+(defun ordo-session--settle (session)
+  "Set SESSION `working' unless a permission, elicitation or conflict waits."
+  (unless (or (ordo-session-permissions session)
+              (ordo-session-elicitations session)
+              (ordo-session-pending-conflicts session))
+    (ordo-session-set-status session 'working)))
+
+(defun ordo-session-resolve-conflict (session entry-id choice)
+  "Resolve SESSION's conflict ENTRY-ID with CHOICE: `keep', `take' or `diff'.
+Does nothing for an entry already answered, as when a cancel got there
+first.  `diff' leaves the conflict pending."
+  (when-let* ((entry (ordo-session--entry session entry-id))
+              ((eq (plist-get entry :type) 'conflict))
+              ((null (plist-get entry :answer))))
+    (funcall (plist-get entry :resolve) choice)
+    (unless (eq choice 'diff)
+      (ordo-session--settle session))))
+
+;;;; Persistence
+
+(defun ordo-session-file (session)
+  "Return the path of SESSION's transcript."
+  (expand-file-name (concat (ordo-session-id session) ".md") ordo-session-directory))
+
+(defun ordo-session--entry-text (entry)
+  "Return ENTRY as transcript markdown, or the empty string if it has none."
+  (or (pcase (plist-get entry :type)
+        ('user (format "## You\n\n%s\n\n" (plist-get entry :text)))
+        ('agent (format "## Agent\n\n%s\n\n" (plist-get entry :text)))
+        ('tool (format "- Tool: %s\n\n" (or (plist-get entry :title) "untitled"))))
+      ""))
+
+(defun ordo-session--transcript (session)
+  "Return SESSION's transcript as markdown.
+Thoughts are left out: they are the agent's scratch work, and would
+drown the answers in search results.  A tool call is listed by title."
+  (concat
+   (format "# %s\n\n%s, %s, started %s\n\n"
+           (ordo-session-title session) (ordo-session-project session)
+           (ordo-backend-name (ordo-session-backend session))
+           (format-time-string "%F %R" (ordo-session-created session)))
+   (mapconcat #'ordo-session--entry-text (ordo-session-entries session) "")))
+
+(defun ordo-session--append-transcript (session)
+  "Append SESSION's entries not yet in its transcript file to it.
+Used while the session is stale: the file holds the earlier conversation,
+which memory does not, so it is added to and never rewritten."
+  (let* ((entries (ordo-session-entries session))
+         (new (nthcdr (ordo-session-appended session) entries))
+         (coding-system-for-write 'utf-8-unix))
+    (when new
+      (write-region (mapconcat #'ordo-session--entry-text new "") nil
+                    (ordo-session-file session) t 'silent)
+      (setf (ordo-session-appended session) (length entries)))))
+
+(defun ordo-session--write-transcript (session)
+  "Write SESSION's transcript whole, so a crash never leaves half of one.
+The text goes to a dotted temporary file in the same directory, which the
+indexer ignores, and is then renamed over the target: a rename within one
+directory is atomic."
+  (let ((file (ordo-session-file session))
+        (coding-system-for-write 'utf-8-unix))
+    (make-directory ordo-session-directory t)
+    (let ((tmp (make-temp-file (expand-file-name ".transcript-" ordo-session-directory)
+                               nil ".tmp")))
+      (condition-case err
+          (progn (write-region (ordo-session--transcript session) nil tmp nil 'silent)
+                 (rename-file tmp file t))
+        (error (ignore-errors (delete-file tmp)) (signal (car err) (cdr err)))))))
+
+(defun ordo-session-save (session)
+  "Upsert SESSION's row and rewrite its transcript.
+`created' is kept on an update; everything else is current.  The
+transcript is not rewritten while the session is `stale': the file then
+holds more than memory does, so only the session's new entries are added."
+  (sqlite-execute
+   (ordo-db)
+   (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
+                               backend_id = excluded.backend_id,
+                               project = excluded.project,
+                               title = excluded.title,
+                               status = excluded.status,
+                               updated = excluded.updated;"
+           (ordo--sql-quote (ordo-session-id session))
+           (ordo--sql-quote (ordo-backend-name (ordo-session-backend session)))
+           (ordo--sql-quote (ordo-session-backend-id session))
+           (ordo--sql-quote (ordo-session-project session))
+           (ordo--sql-quote (ordo-session-title session))
+           (ordo--sql-quote (ordo-session-status session))
+           (ordo-session-created session) (ordo-session-modified session)))
+  (cond ((not (ordo-session-stale session))
+         (ordo-session--write-transcript session))
+        ((and (ordo-session-appended session)
+              (file-exists-p (ordo-session-file session)))
+         (ordo-session--append-transcript session))))
+
+(defun ordo-session--persist (session event _entry)
+  "Hook function: save SESSION when EVENT leaves it at rest.
+A failed save is reported and swallowed, so a full disk cannot break the
+session itself."
+  (when (and (eq event 'status-changed)
+             (memq (ordo-session-status session) '(idle done failed)))
+    (condition-case err
+        (ordo-session-save session)
+      (error (message "ordo-session: could not save %s: %s"
+                      (ordo-session-id session) (error-message-string err))))))
+
+(add-hook 'ordo-session-events-functions #'ordo-session--persist)
+
+;;;; The agent cache
+;;
+;; An agent names its models only once a session of it has started, so
+;; every session that reports them, crew and self ones too, adds them to a
+;; cache that `ordo-session-new''s C-u picker offers.  The cache also holds
+;; the agent and model used last, which a plain `ordo-session-new' repeats.
+;; It lives here, not in ordo-sessions.el, so that an Emacs running only
+;; the crew still feeds it.  It is one plist in `ordo-session--agents-file':
+;;
+;;   (:models ((AGENT MODEL ...) ...) :last (AGENT . MODEL-OR-NIL))
+;;
+;; Two Emacs processes (a desktop and the ordo daemon) share the file, so
+;; nothing is kept in memory: each read goes to the file, and each write
+;; re-reads it and changes one key.  The cache is a convenience, so a bad
+;; file reads as empty and a failed write is only a message.
+
+(defvar ordo-session--started (make-hash-table :test #'eq :weakness 'key)
+  "Sessions `ordo-session-new' started, each to the model it last had.
+Only these set the last-used agent: crew and resumed sessions do not.")
+
+(defvar ordo-session--agents-warned nil
+  "Non-nil once a malformed agent cache has been reported.")
+
+(defun ordo-session--agents-file ()
+  "Return the agent cache's file.
+It is dotted, so the indexer of `ordo-session-directory' skips it."
+  (expand-file-name ".agents.eld" ordo-session-directory))
+
+(defun ordo-session--strings-p (x)
+  "Return non-nil when X is a proper list of strings."
+  (and (proper-list-p x) (cl-every #'stringp x)))
+
+(defun ordo-session--agents-valid-p (agents)
+  "Return non-nil when AGENTS has the agent cache's shape."
+  (and (proper-list-p agents)
+       (cl-evenp (length agents))
+       (cl-loop for (key value) on agents by #'cddr
+                always (pcase key
+                         (:last (and (consp value) (stringp (car value))
+                                     (or (null (cdr value)) (stringp (cdr value)))))
+                         (:models (and (proper-list-p value)
+                                       (cl-every (lambda (cell)
+                                                   (and (consp cell) (stringp (car cell))
+                                                        (ordo-session--strings-p (cdr cell))))
+                                                 value)))
+                         (_ t)))))
+
+(defun ordo-session--agents ()
+  "Return the agent cache, read from its file.
+A missing, unreadable or malformed file is an empty cache; a malformed
+one is reported once."
+  (let ((agents (ignore-errors
+                  (with-temp-buffer
+                    (insert-file-contents (ordo-session--agents-file))
+                    (read (current-buffer))))))
+    (if (ordo-session--agents-valid-p agents)
+        agents
+      (unless ordo-session--agents-warned
+        (setq ordo-session--agents-warned t)
+        (message "ordo-session: ignoring malformed %s" (ordo-session--agents-file)))
+      nil)))
+
+(defun ordo-session--agents-put (key value)
+  "Set KEY of the agent cache's file to VALUE, keeping its other keys.
+The file is read afresh, so another Emacs's keys survive, and written to
+a temporary file renamed over it, so a crash never leaves half of one.
+A failed write is reported and swallowed."
+  (with-demoted-errors "ordo-session: could not write the agent cache: %S"
+    (let ((agents (ordo-session--agents)))
+      (unless (equal (plist-get agents key) value)
+        (make-directory ordo-session-directory t)
+        (let ((tmp (make-temp-file (expand-file-name ".agents-" ordo-session-directory)
+                                   nil ".tmp"))
+              (print-length nil) (print-level nil))
+          (condition-case err
+              (progn (with-temp-file tmp
+                       (prin1 (plist-put (copy-sequence agents) key value) (current-buffer)))
+                     (rename-file tmp (ordo-session--agents-file) t))
+            (error (ignore-errors (delete-file tmp)) (signal (car err) (cdr err)))))))))
+
+(defun ordo-session--model-values (session)
+  "Return the model ids SESSION's agent offers.
+They come from the config option whose category is \"model\", else whose
+id is \"model\", with groups flattened; an agent without one may send the
+legacy `models' object instead."
+  (let* ((options (ordo-session-config-options session))
+         (option (or (cl-find "model" options :key (lambda (o) (plist-get o :category))
+                              :test #'equal)
+                     (cl-find "model" options :key (lambda (o) (plist-get o :id))
+                              :test #'equal))))
+    (delq nil
+          (if option
+              (apply #'append
+                     (mapcar (lambda (entry)
+                               (if (plist-get entry :group)
+                                   (mapcar (lambda (v) (plist-get v :value))
+                                           (plist-get entry :options))
+                                 (list (plist-get entry :value))))
+                             (plist-get option :options)))
+            (mapcar (lambda (m) (plist-get m :modelId))
+                    (plist-get (ordo-session-models session) :availableModels))))))
+
+(defun ordo-session--note-agent (session event _entry)
+  "Cache the models SESSION's agent offers, on its `info-changed' EVENT.
+When `ordo-session-new' started SESSION and its model changed, that agent
+and model become the last used."
+  (when (eq event 'info-changed)
+    (with-demoted-errors "ordo-session: agent cache: %S"
+      (let ((name (ordo-backend-name (ordo-session-backend session)))
+            (models (ordo-session--model-values session))
+            (model (ordo-session-model session)))
+        (when (and models (cl-every #'stringp models))
+          (let ((cache (plist-get (ordo-session--agents) :models)))
+            (unless (equal (cdr (assoc name cache)) models)
+              (ordo-session--agents-put
+               :models (cons (cons name models)
+                             (cl-remove name cache :key #'car :test #'equal))))))
+        (let ((seen (gethash session ordo-session--started :absent)))
+          (unless (or (eq seen :absent) (equal seen model))
+            (puthash session model ordo-session--started)
+            (when (or (null model) (stringp model))
+              (ordo-session--agents-put :last (cons name model)))))))))
+
+(add-hook 'ordo-session-events-functions #'ordo-session--note-agent)
+
+(defun ordo-session-load-stored ()
+  "Register every stored session that is not registered yet.
+Each is `done' and has no process: it is a record until it is resumed
+with `ordo-backend-resume'.  A row whose backend is no longer configured
+is skipped."
+  (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated)
+                 (sqlite-select (ordo-db) "SELECT id, backend, backend_id, project, title, created, updated
+FROM sessions;"))
+    (unless (ordo-session-get id)
+      (condition-case err
+          (let ((session (ordo-session--make
+                          :id id :backend (funcall ordo-session-backend-resolver backend)
+                          :backend-id backend-id :project project :title title
+                          :status 'done :created created :updated updated
+                          :stale t :appended 0)))
+            (puthash id session ordo-session--registry)
+            (ordo-session--run session 'created))
+        (error (message "ordo-session: skipping stored session %s: %s"
+                        id (error-message-string err)))))))
+
+(provide 'ordo-session)
+;;; ordo-session.el ends here
