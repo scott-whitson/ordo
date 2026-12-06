@@ -497,4 +497,66 @@
                     :type 'ordo-crew-error)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
 
+;;; Inherited base, and the check-role carve-out
+
+(ert-deftest crew-queue-handoff-child-inherits-the-base ()
+  (crew-test--with-project root
+    (let* ((base (crew-test--repo root))
+           (id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "work")
+      (let* ((tip (crew-test--git-out root "rev-parse" "HEAD"))
+             (child (ordo-crew-queue-handoff
+                     root "owner@x" id "check@x"
+                     (format "ITEM %s | DONE | branch main | sha %s | tests 1p/0f" id tip)))
+             (item (ordo-crew-queue-get root child)))
+        (should (equal (plist-get item :base) base))
+        (should (equal (plist-get item :base-branch) "main"))
+        (should-not (equal (plist-get item :base) tip))))))
+
+(ert-deftest crew-queue-a-check-claims-over-dirt-but-an-owner-does-not ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((owner-id (ordo-crew-queue-create root "human" :title "A" :owner "owner@x"))
+          (check-id (ordo-crew-queue-create root "human" :title "B" :owner "check@x")))
+      (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
+      (should-error (ordo-crew-queue-claim root "owner@x" owner-id)
+                    :type 'ordo-crew-error)
+      (ordo-crew-queue-claim root "check@x" check-id)
+      (should (equal (plist-get (ordo-crew-queue-get root check-id) :state) "ACTIVE")))))
+
+(ert-deftest crew-queue-a-check-is-still-refused-when-head-moved ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "later")
+      (should-error (ordo-crew-queue-claim root "check@x" id) :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
+
+(ert-deftest crew-queue-a-check-is-still-refused-when-the-branch-is-gone ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
+      (crew-test--git root "switch" "-q" "-c" "elsewhere")
+      (crew-test--git root "branch" "-q" "-D" "main")
+      (should-error (ordo-crew-queue-claim root "check@x" id) :type 'ordo-crew-error))))
+
+(ert-deftest crew-queue-a-check-claims-in-a-non-git-root ()
+  (crew-test--with-project root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
+      (should-not (plist-get (ordo-crew-queue-get root id) :base))
+      (ordo-crew-queue-claim root "check@x" id)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
+
+(ert-deftest crew-queue-clean-claim-roles-default-is-check ()
+  (should (equal ordo-crew-clean-claim-roles '("check"))))
+
+(ert-deftest crew-queue-clean-claim-roles-nil-exempts-nobody ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((ordo-crew-clean-claim-roles nil)
+          (id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
+      (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
+      (should-error (ordo-crew-queue-claim root "check@x" id) :type 'ordo-crew-error))))
+
 ;;; ordo-crew-queue-test.el ends here

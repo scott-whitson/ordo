@@ -116,15 +116,23 @@ Rules:
 - **An item records its exact base.** `:BASE:` is the commit and
   `:BASE_BRANCH:` the branch the work must start from, both read from the
   project root when the item is created. An item whose root is not a
-  repository records neither and behaves as before. `crew_claim` is refused
-  when the root's tree is dirty, its HEAD is not `:BASE:`, or
-  `:BASE_BRANCH:` is gone: each of those would start the work somewhere
-  other than where its brief says. The refusal names what disagreed and
-  leaves the item `PENDING`, so it can be claimed once the workspace is back
-  on that base.
-- **A done has to descend from that base.** `crew_done` takes its commit
-  from the `sha` field of the hand-off line in its reason, or from the branch
-  it names, and refuses the close when that commit does not descend from
+  repository records neither and behaves as before. A hand-off child
+  inherits its parent's base instead of reading HEAD afresh, so the checker
+  is held to the same commit the owner was. `crew_claim` is refused when the
+  root's tree is dirty, its HEAD is not `:BASE:`, or `:BASE_BRANCH:` is
+  gone: each of those would start the work somewhere other than where its
+  brief says. The refusal names what disagreed and leaves the item
+  `PENDING`, so it can be claimed once the workspace is back on that base. A
+  member whose role is in `ordo-crew-clean-claim-roles` (default
+  `("check")`) is exempt from the dirty case alone: a checker verifying
+  somebody else's uncommitted work finds dirt by design, while a moved HEAD
+  or a missing branch still refuses it.
+- **A done has to descend from that base.** The owner commits its work on a
+  branch and hands off that commit's sha, so the sha in the hand-off line is
+  a real commit and the base has something to descend from; an item that
+  produces no commit says `sha none` rather than inventing a value.
+  `crew_done` takes its commit from that `sha` field, or from the branch it
+  names, and refuses the close when the commit does not descend from
   `:BASE:` (`git merge-base --is-ancestor`). A sha the repository does not
   have is refused for the same reason. This is what turns the hand-off's
   `sha` from a claim into a promise; nothing is closed when it fails.

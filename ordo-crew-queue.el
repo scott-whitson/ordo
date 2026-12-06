@@ -246,30 +246,55 @@ member that claims an item must find."
   (let ((branch (org-entry-get nil "BASE_BRANCH")))
     (unless (ordo-crew--blank-p branch) branch)))
 
-(defun ordo-crew--put-base (root)
-  "Record ROOT's exact base on the item at point.
-An item whose root is not a repository records no base, and behaves
-exactly as it did before this property existed."
-  (when-let* ((base (ordo-crew-queue-base root)))
-    (org-entry-put nil "BASE" (cdr base))
-    (when (car base) (org-entry-put nil "BASE_BRANCH" (car base)))))
+(defun ordo-crew--put-base (root &optional base branch)
+  "Record an exact base on the item at point: commit BASE, on BRANCH.
+Without BASE both are read from ROOT, and a root that is not a
+repository records neither.  A hand-off child passes its parent's BASE
+and BRANCH, so it inherits the base its parent's work must descend from
+rather than whatever HEAD happens to be."
+  (let* ((own (unless (ordo-crew--blank-p base) base))
+         (here (unless own (ordo-crew-queue-base root)))
+         (sha (or own (cdr here)))
+         (name (if own branch (car here))))
+    (when sha
+      (org-entry-put nil "BASE" sha)
+      (unless (ordo-crew--blank-p name) (org-entry-put nil "BASE_BRANCH" name)))))
 
 (defun ordo-crew--dirty (root)
   "Non-nil when git reports changes in ROOT's working tree."
   (ordo-crew--git-out root "status" "--porcelain"))
 
-(defun ordo-crew--base-disagreement (root)
+(defcustom ordo-crew-clean-claim-roles '("check")
+  "Member roles whose claim is not refused for a dirty working tree.
+A checker verifies somebody else's uncommitted work, so it finds dirt by
+design.  Only the dirty case is exempt: a claim is still refused when
+HEAD is not the recorded base, or the recorded branch is gone.  A
+member's role is the part of its name before the `@', so `check@my-app'
+has the role `check'.  nil exempts nobody."
+  :type '(repeat string)
+  :group 'ordo-crew)
+
+(defun ordo-crew--clean-claim-p (actor)
+  "Non-nil when ACTOR's role may claim over a dirty tree.
+See `ordo-crew-clean-claim-roles'."
+  (and (stringp actor)
+       (member (car (split-string actor "@")) ordo-crew-clean-claim-roles)))
+
+(defun ordo-crew--base-disagreement (root actor)
   "Why ROOT does not match the base recorded on the item at point, or nil.
 nil when the item records no base, and when ROOT has the base commit
-checked out on the base branch with a clean tree.  The three cases are
-what a claim must refuse: each one would start the work somewhere other
-than where the brief says it goes."
+checked out on the base branch with a clean tree.  The cases are what a
+claim must refuse: each one would start the work somewhere other than
+where the brief says it goes.  A dirty tree is not refused to ACTOR
+when its role is in `ordo-crew-clean-claim-roles' -- a checker verifies
+somebody else's working tree, and finds dirt there by design."
   (when-let* ((base (ordo-crew--base-sha)))
     (let ((head (ordo-crew--head root))
           (branch (ordo-crew--base-branch)))
       (cond
        ((null head) "the project root is not a git repository")
-       ((ordo-crew--dirty root) "the working tree has uncommitted changes")
+       ((and (ordo-crew--dirty root) (not (ordo-crew--clean-claim-p actor)))
+        "the working tree has uncommitted changes")
        ((not (equal head base))
         (format "HEAD is %s, not the recorded base %s"
                 (substring head 0 7) (substring base 0 7)))
@@ -305,11 +330,13 @@ nil when the item records no base, or the done names no commit at all."
                     ref (substring base 0 7)))))))))
 
 (cl-defun ordo-crew-queue-create (root actor &key title brief owner evidence ref parent
-                                              status branch request)
+                                              status branch base base-branch request)
   "Create an item in ROOT's queue on behalf of ACTOR and return its id.
 TITLE and OWNER are required.  BRIEF, EVIDENCE, REF, PARENT, STATUS,
-BRANCH and REQUEST are optional strings.  REQUEST is the caller's id for
-this call; see `ordo-crew-queue-find-request'."
+BRANCH, BASE, BASE-BRANCH and REQUEST are optional strings.  REQUEST is
+the caller's id for this call; see `ordo-crew-queue-find-request'.  BASE
+is the recorded base commit, read from ROOT when nil; a hand-off passes
+its parent's, so the child inherits it."
   (when (ordo-crew--blank-p title) (ordo-crew--fail "An item needs a title"))
   (when (ordo-crew--blank-p owner) (ordo-crew--fail "An item needs an owner"))
   (let (id)
@@ -326,7 +353,7 @@ this call; see `ordo-crew-queue-find-request'."
       (org-entry-put nil "CREW_ID" id)
       (org-entry-put nil "OWNER" owner)
       (org-entry-put nil "FROM" actor)
-      (ordo-crew--put-base root)
+      (ordo-crew--put-base root base base-branch)
       (unless (ordo-crew--blank-p parent) (org-entry-put nil "PARENT" parent))
       (unless (ordo-crew--blank-p request)
         (org-entry-put nil "REQUEST" (ordo-crew--clean-line request)))
@@ -444,11 +471,13 @@ this call; see `ordo-crew-queue-find-request'."
   "ACTOR claims item ID in ROOT's queue: PENDING to ACTIVE.
 Refused when ROOT disagrees with the item's recorded base, so the work
 starts exactly where its brief says it does.  The item is left PENDING,
-so it can be claimed once the workspace is back on that base."
+so it can be claimed once the workspace is back on that base.  A claim
+by a role in `ordo-crew-clean-claim-roles' is exempt from the dirty
+case alone; see `ordo-crew--base-disagreement'."
   (ordo-crew--mutate root id 'claim
     (ordo-crew--require-owner actor)
     (ordo-crew--require-state "PENDING")
-    (when-let* ((why (ordo-crew--base-disagreement root)))
+    (when-let* ((why (ordo-crew--base-disagreement root actor)))
       (ordo-crew--fail
        "Claim refused: %s.  Item %s is still PENDING, not ACTIVE; put the \
 workspace back on its base %s%s and claim again"
@@ -646,7 +675,9 @@ the work back on the base and hand off again"
                                             request)
   "ACTOR hands item ID in ROOT's queue to TO with SUMMARY and BRIEF.
 Closes ID as HANDED and returns the id of the new item TO owns, which
-inherits the ref, the branch and the status.  STATUS and BRANCH are as
+inherits the ref, the branch, the base and the status.  The base is
+inherited rather than read afresh, so the checker is held to the commit
+the owner was held to.  STATUS and BRANCH are as
 for `ordo-crew--put-outcome'.  REQUEST is stored on the new item;
 see `ordo-crew-queue-find-request'."
   (when (ordo-crew--blank-p to) (ordo-crew--fail "A hand-off needs a recipient"))
@@ -668,6 +699,8 @@ see `ordo-crew-queue-find-request'."
      :ref (plist-get source :ref)
      :status (plist-get source :status)
      :branch (plist-get source :branch)
+     :base (plist-get source :base)
+     :base-branch (plist-get source :base-branch)
      :request request
      :brief (concat "Handed off by " actor ": " summary
                     (if (ordo-crew--blank-p brief) "" (concat "\n\n" brief))))))

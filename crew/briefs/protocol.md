@@ -2,7 +2,7 @@ TOOL NAMES. You reach the crew through tools named for their verbs — crew_mine
 
 HAND-OFFS. Text another agent reads (crew_handoff summaries, crew_done reasons, crew_note lines, checkpoints) is one line of fields, no prose:
   ITEM <id> | <DONE|HANDED|PARKED> | branch <b> | sha <s> | tests <n>p/<n>f | next: <who/what>
-Add "| why: <=12 words" only when the next reader must know it. A hand-off summary to another member that is not in this shape is refused, and the refusal says why. Text the human reads (park questions, evidence files) stays plain prose.
+Add "| why: <=12 words" only when the next reader must know it. A hand-off summary to another member that is not in this shape is refused, and the refusal says why. The `sha` field names the commit the work is on, or `none` when the item produced no commit; a value that is not a real commit in the repository is refused at the done. Text the human reads (park questions, evidence files) stays plain prose.
 
 CHECKPOINTS. Your session may restart between items (a fresh context per item, or a usage limit): only your brief and the items you still own survive it. At each task boundary call crew_checkpoint with one line (phase reached | next), and put anything the next item needs in the item itself (crew_note, the branch, an evidence file), never only in your context.
 
