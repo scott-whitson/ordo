@@ -586,11 +586,169 @@ ARGS is the prefix argument, or nothing.  Return the new session."
       (when (get-buffer ordo-sessions--buffer-name)
         (kill-buffer ordo-sessions--buffer-name)))))
 
-(ert-deftest asp-the-columns-fit-the-pane ()
-  (should (<= (+ 1 (apply #'+ (mapcar (lambda (c) (1+ (nth 1 c)))
-                                      (with-temp-buffer (ordo-sessions-mode)
-                                                        tabulated-list-format))))
-              30)))
+;;; Renaming, deleting and the activity column
+
+(defmacro asp-with-pane (session &rest body)
+  "Run BODY in the pane with point on SESSION's row.
+The pane is shown for the duration and killed afterwards, so a test can
+type at the row the way a person would."
+  (declare (indent 1))
+  `(unwind-protect
+       (save-window-excursion
+         (delete-other-windows)
+         (ordo-sessions)
+         (with-current-buffer ordo-sessions--buffer-name
+           (goto-char (point-min))
+           (while (and (not (eq (tabulated-list-get-id) ,session)) (not (eobp)))
+             (forward-line 1))
+           (should (eq (tabulated-list-get-id) ,session))
+           ,@body))
+     (when (get-buffer ordo-sessions--buffer-name)
+       (kill-buffer ordo-sessions--buffer-name))))
+
+(ert-deftest asp-rename-reaches-the-row-the-transcript-and-the-pane ()
+  (ordo-test-with-temp-db
+   (asp-with-sessions ((a "/p/" done 1.0))
+     (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+       (unwind-protect
+           ;; Loaded from storage, so it has no agent and no entries.
+           (let ((session (asp--save-and-reload a)))
+             (should (equal (ordo-session-title session) "a"))
+             (asp-with-pane session
+               (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+                 (call-interactively #'ordo-sessions-rename))
+               (should (equal (ordo-session-title session) "Renamed"))
+               (ordo-sessions--refresh)
+               (should (string-match-p "Renamed" (buffer-string))))
+             (should (equal "Renamed"
+                            (caar (sqlite-select
+                                   (ordo-db)
+                                   (format "SELECT title FROM sessions WHERE id = %s;"
+                                           (ordo--sql-quote (ordo-session-id session)))))))
+             (should (string-match-p
+                      "\\`# Renamed$"
+                      (with-temp-buffer
+                        (insert-file-contents (ordo-session-file session))
+                        (buffer-string)))))
+         (delete-directory ordo-session-directory t))))))
+
+(ert-deftest asp-delete-trashes-the-transcript-and-drops-its-rows ()
+  (ordo-test-with-temp-db
+   (asp-with-sessions ((a "/p/" done 1.0))
+     (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+       (unwind-protect
+           (let* ((id (ordo-session-id a))
+                  (file (ordo-session-file a)))
+             (ordo-session-add-entry a (list :type 'agent :text "hello"))
+             (ordo-session-save a)
+             (should (file-exists-p file))
+             (let ((sid (ordo-source-upsert (list :kind "file" :path file))))
+               (sqlite-execute (ordo-db)
+                               (format "INSERT INTO data (source_id, chunk) VALUES (%d, 'x');"
+                                       sid)))
+             (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))
+             (asp-with-pane a
+               (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                 (call-interactively #'ordo-sessions-delete)))
+             (should-not (ordo-session-get id))
+             (should-not (file-exists-p file))
+             (should (= 0 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sessions;"))))
+             (should (= 0 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))
+             (should (= 0 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data;"))))
+             (should (file-exists-p
+                      (expand-file-name (format "%s/%s/%s.md"
+                                               ordo-session-trash-directory
+                                               (format-time-string "%F") id)
+                                        ordo-session-directory))))
+         (delete-directory ordo-session-directory t))))))
+
+(ert-deftest asp-delete-is-refused-while-the-agent-runs ()
+  (ordo-test-with-temp-db
+   (asp-with-sessions ((a "/p/" idle 1.0))
+     (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+       (unwind-protect
+           (let ((file (ordo-session-file a)))
+             (ordo-session-save a)
+             (should (ordo-session-running-p a))
+             (asp-with-pane a
+               (cl-letf (((symbol-function 'yes-or-no-p)
+                          (lambda (&rest _) (ert-fail "asked to confirm"))))
+                 (should-error (call-interactively #'ordo-sessions-delete)
+                               :type 'user-error)))
+             ;; Everything is left alone.
+             (should (file-exists-p file))
+             (should (eq (ordo-session-get (ordo-session-id a)) a))
+             (should (= 1 (caar (sqlite-select (ordo-db)
+                                               "SELECT count(*) FROM sessions;")))))
+         (delete-directory ordo-session-directory t))))))
+
+(ert-deftest asp-the-activity-cell-says-what-a-session-is-doing ()
+  (asp-with-sessions ((busy "/p/" idle 1.0) (fresh "/p/" done 0.5))
+    (setf (ordo-session-model busy) "opus")
+    (ordo-session-add-entry busy (list :type 'tool :title "Bash" :kind "execute"))
+    (setf (ordo-session-updated busy) (- (float-time) 125)
+          (ordo-session-updated fresh) (- (float-time) 5))
+    (let ((cells (delq nil (mapcar (lambda (row)
+                                     (and (ordo-session-p (car row)) (aref (cadr row) 3)))
+                                   (ordo-sessions--rows)))))
+      (should (equal (length cells) 2))
+      ;; The freshly changed session sorts first; the backend stands in
+      ;; when a session names no model.
+      (should (equal (nth 0 cells) "test · no entries · 5s"))
+      (should (equal (nth 1 cells) "opus · Tool: Bash · 2m")))))
+
+(ert-deftest asp-the-activity-cuts-a-long-entry-with-an-ellipsis ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (ordo-session-add-entry a (list :type 'agent :text (make-string 300 ?x)))
+    (let ((cell (ordo-sessions--activity a)))
+      (should (string-match-p "…" cell))
+      (should (< (length cell) 60)))))
+
+(defun asp--activity-cells ()
+  "Return the activity cell of every session row the pane would draw."
+  (mapcar (lambda (row) (aref (cadr row) 3))
+          (seq-filter (lambda (row) (ordo-session-p (car row)))
+                      (ordo-sessions--rows))))
+
+(ert-deftest asp-crew-work-shows-on-the-row-and-the-queue-is-read-once ()
+  (require 'ordo-crew)
+  (asp-with-sessions ((a "/p/" idle 3.0) (b "/p/" idle 2.0) (c "/q/" idle 1.0))
+    (let ((ordo-crew-directory (file-name-as-directory (make-temp-file "asp-crew" t)))
+          (calls 0))
+      ;; A queue file on disk: the pane reads a queue, never makes one.
+      (with-temp-file (ordo-crew-queue-file "/p/"))
+      (unwind-protect
+          (cl-letf (((symbol-function 'ordo-crew-session-member)
+                     (lambda (session)
+                       (when (memq session (list a b))
+                         (format "owner@%s"
+                                 (file-name-nondirectory
+                                  (directory-file-name
+                                   (ordo-session-project session)))))))
+                    ((symbol-function 'ordo-crew-queue-list)
+                     (lambda (_root)
+                       (cl-incf calls)
+                       (list (list :id "c-1" :owner "owner@p" :state "ACTIVE")))))
+            (let ((cells (asp--activity-cells)))
+              ;; Two members in one project, so one queue read for the
+              ;; redraw; the third is nobody's member and shows no crew.
+              (should (= calls 1))
+              (should (= 3 (length cells)))
+              (should (= 2 (seq-count (lambda (cell)
+                                        (string-match-p "owner@p c-1" cell))
+                                      cells)))
+              (should (= 1 (seq-count (lambda (cell)
+                                        (not (string-match-p "owner@" cell)))
+                                      cells)))))
+        (delete-directory ordo-crew-directory t)))))
+
+(ert-deftest asp-the-row-leaves-room-for-the-activity ()
+  "The activity column needs about 100 columns, not the pane's 30.
+The pane opens narrow, so widen it to read the whole row."
+  (let ((width (+ 1 (apply #'+ (mapcar (lambda (c) (1+ (nth 1 c)))
+                                       (with-temp-buffer (ordo-sessions-mode)
+                                                         tabulated-list-format))))))
+    (should (<= 90 width 110))))
 
 (provide 'test-ordo-sessions)
 ;;; test-ordo-sessions.el ends here

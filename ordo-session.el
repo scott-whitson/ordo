@@ -433,6 +433,13 @@ A pending elicitation is dropped; the `ended' event drops the rest."
   (ordo-session-set-status session 'done)
   (ordo-session--run session 'ended))
 
+(defun ordo-session-running-p (session)
+  "Non-nil while SESSION's agent has not ended or failed.
+`idle' counts: the agent is there, only between turns.  The pane uses
+it to refuse a delete that would leave a process running with no session
+to reach it."
+  (not (memq (ordo-session-status session) '(done failed))))
+
 ;;;; Modes, models and usage
 
 (defun ordo-session-set-mode (session mode-id &optional then)
@@ -625,20 +632,25 @@ which memory does not, so it is added to and never rewritten."
                     (ordo-session-file session) t 'silent)
       (setf (ordo-session-appended session) (length entries)))))
 
+(defun ordo-session--write-file (file text)
+  "Write TEXT to FILE whole, so a crash never leaves half of one.
+The text goes to a dotted temporary file in FILE's directory, which the
+indexer ignores, and is then renamed over FILE: a rename within one
+directory is atomic."
+  (make-directory (file-name-directory file) t)
+  (let ((coding-system-for-write 'utf-8-unix)
+        (tmp (make-temp-file
+              (expand-file-name ".transcript-" (file-name-directory file)) nil ".tmp")))
+    (condition-case err
+        (progn (write-region text nil tmp nil 'silent)
+               (rename-file tmp file t))
+      (error (ignore-errors (delete-file tmp)) (signal (car err) (cdr err))))))
+
 (defun ordo-session--write-transcript (session)
   "Write SESSION's transcript whole, so a crash never leaves half of one.
-The text goes to a dotted temporary file in the same directory, which the
-indexer ignores, and is then renamed over the target: a rename within one
-directory is atomic."
-  (let ((file (ordo-session-file session))
-        (coding-system-for-write 'utf-8-unix))
-    (make-directory ordo-session-directory t)
-    (let ((tmp (make-temp-file (expand-file-name ".transcript-" ordo-session-directory)
-                               nil ".tmp")))
-      (condition-case err
-          (progn (write-region (ordo-session--transcript session) nil tmp nil 'silent)
-                 (rename-file tmp file t))
-        (error (ignore-errors (delete-file tmp)) (signal (car err) (cdr err)))))))
+See `ordo-session--write-file' for how."
+  (ordo-session--write-file (ordo-session-file session)
+                            (ordo-session--transcript session)))
 
 (defun ordo-session-save (session)
   "Upsert SESSION's row and rewrite its transcript.
@@ -667,6 +679,71 @@ ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
         ((and (ordo-session-appended session)
               (file-exists-p (ordo-session-file session)))
          (ordo-session--append-transcript session))))
+
+(defun ordo-session--retitle-transcript (session)
+  "Rewrite the first line of SESSION's transcript with its current title.
+`ordo-session-save' rewrites a live session's transcript whole, so only
+a `stale' one -- loaded from storage and appended to instead -- needs
+this; its title line would otherwise be stale."
+  (when (ordo-session-stale session)
+    (let ((file (ordo-session-file session)))
+      (when (file-readable-p file)
+        (with-temp-buffer
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (when (looking-at "^# .*$")
+            (replace-match (concat "# " (ordo-session-title session)) t t)
+            (ordo-session--write-file file (buffer-string))))))))
+
+(defun ordo-session-rename (session title)
+  "Rename SESSION to TITLE, in its row, its transcript and its viewers.
+Returns TITLE.  Both the stored row and the transcript's first line
+carry the title, so both are written here; a session loaded from
+storage is appended to, and so has that line rewritten in place."
+  (unless (equal title (ordo-session-title session))
+    (setf (ordo-session-title session) title)
+    (ordo-session--retitle-transcript session)
+    (ordo-session-save session)
+    (ordo-session-info-changed session))
+  title)
+
+(defconst ordo-session-trash-directory ".trash"
+  "Dotted directory under `ordo-session-directory' holding deleted transcripts.
+Dotted, so the walker that indexes the `sessions' collection never sees
+what was deleted, and dated beneath, so a wrong delete is recoverable
+by hand.")
+
+(defun ordo-session--trash-file (file)
+  "Move FILE into today's trash under `ordo-session-directory'.
+Returns where it landed."
+  (let ((dir (expand-file-name
+              (format "%s/%s/" ordo-session-trash-directory
+                      (format-time-string "%F"))
+              ordo-session-directory)))
+    (make-directory dir t)
+    (let ((target (expand-file-name (file-name-nondirectory file) dir)))
+      (rename-file file target t)
+      target)))
+
+(defun ordo-session-delete (session)
+  "Delete SESSION: its transcript to the trash, then its rows and record.
+The corpus rows for the transcript's old path go too, so the `sessions'
+collection does not keep reporting a file that is no longer there.  The
+caller asks the person first, and never calls this while the agent still
+runs: see `ordo-session-running-p'."
+  (let ((file (ordo-session-file session))
+        (id (ordo-session-id session)))
+    (when (file-exists-p file)
+      (ordo-session--trash-file file))
+    (when-let* ((source (ordo-source-by-path file)))
+      (ordo-source-delete (plist-get source :id))
+      ;; This Emacs changed the corpus, so a cached count is stale.
+      (when (fboundp 'ordo-index--bump-write-generation)
+        (ordo-index--bump-write-generation)))
+    (remhash id ordo-session--registry)
+    (sqlite-execute (ordo-db) (format "DELETE FROM sessions WHERE id = %s;"
+                                      (ordo--sql-quote id)))
+    nil))
 
 (defun ordo-session--persist (session event _entry)
   "Hook function: save SESSION when EVENT leaves it at rest.

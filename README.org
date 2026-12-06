@@ -146,7 +146,11 @@ again while the pane is selected to hide it. Sessions are ordered by when they
 last changed, newest first, both inside a project and for the projects
 themselves. Asking a question is itself a change, so a session waiting for your
 answer is normally newest and sits at the top; a session being worked on
-elsewhere can outrank a parked one. The first mark on each row is the status:
+elsewhere can outrank a parked one. After its backend, each row says what the
+session is doing now: its model, its last entry (a tool call or a message, cut
+short with an ellipsis), how long since it last changed, and, for a crew
+member, its role and the item it is on. The first mark on each row is the
+status:
 
 | Mark | Status    | Meaning                                              |
 |------+-----------+------------------------------------------------------|
@@ -163,6 +167,12 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 - ~RET~ opens the session at point in the main window. On a ~done~ session it
   resumes the agent first. On a start row it starts a session; with ~C-u~ it asks
   for the agent and model first.
+- ~R~ renames the session at point; the prompt offers the current title, and
+  the row, its transcript and its open chat buffer all follow.
+- ~d~ deletes the session at point, after you confirm. Its transcript moves to
+  a dated ~.trash~ directory under ~ordo-session-directory~, and its row and
+  its ~sessions~ index entries go with it. A session whose agent is still
+  running is refused: press ~k~ first.
 - ~k~ ends the session at point, after you confirm.
 - ~g~ redraws the pane.
 
