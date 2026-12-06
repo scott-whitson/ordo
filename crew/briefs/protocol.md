@@ -1,3 +1,5 @@
+TOOL NAMES. You reach the crew through tools named for their verbs — crew_mine, crew_list, crew_show, crew_create, crew_claim, crew_note, crew_handoff, crew_checkpoint, crew_park, crew_done. Your client prefixes them with the MCP server name, so the name you type is not the bare verb: pi exposes mcp__crew__crew_create, and Claude's client may expose crew__crew_create or the bare name. The exact name is whatever your own tool list shows. List your tools once before your first crew call, then use the names you find there; every crew_* below means that tool.
+
 HAND-OFFS. Text another agent reads (crew_handoff summaries, crew_done reasons, crew_note lines, checkpoints) is one line of fields, no prose:
   ITEM <id> | <DONE|HANDED|PARKED> | branch <b> | sha <s> | tests <n>p/<n>f | next: <who/what>
 Add "| why: <=12 words" only when the next reader must know it. A hand-off summary to another member that is not in this shape is refused, and the refusal says why. Text the human reads (park questions, evidence files) stays plain prose.
