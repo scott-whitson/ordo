@@ -201,6 +201,109 @@ it finds that item instead of making a second one."
          "LEVEL=1")
         found))))
 
+;;; The exact base
+
+;; An item records the checkout its work starts from, so a member that
+;; would build on the wrong commit is refused at the claim rather than
+;; found out at the hand-off.  The plumbing is the board's: git in the
+;; project root, `rev-parse' to resolve, `merge-base --is-ancestor' to
+;; compare.  An item whose root is not a repository records no base, and
+;; every check below then does nothing.
+
+(defun ordo-crew--git (root &rest args)
+  "Run git ARGS in ROOT; return its exit status, or nil without git."
+  (let ((default-directory root))
+    (condition-case nil (apply #'process-file "git" nil nil nil args) (error nil))))
+
+(defun ordo-crew--git-out (root &rest args)
+  "Run git ARGS in ROOT; return its trimmed output, or nil on failure."
+  (let ((default-directory root))
+    (ignore-errors
+      (with-temp-buffer
+        (when (eql 0 (apply #'process-file "git" nil t nil args))
+          (let ((out (string-trim (buffer-string))))
+            (unless (string-empty-p out) out)))))))
+
+(defun ordo-crew--head (root)
+  "The commit ROOT has checked out, or nil when ROOT is not a repository."
+  (ordo-crew--git-out root "rev-parse" "--verify" "HEAD^{commit}"))
+
+(defun ordo-crew-queue-base (root)
+  "Return ROOT's exact base as (BRANCH . SHA), or nil outside a repository.
+BRANCH is nil on a detached HEAD.  SHA is HEAD's commit: the checkout a
+member that claims an item must find."
+  (when-let* ((sha (ordo-crew--head root)))
+    (let ((branch (ordo-crew--git-out root "rev-parse" "--abbrev-ref" "HEAD")))
+      (cons (unless (equal branch "HEAD") branch) sha))))
+
+(defun ordo-crew--base-sha ()
+  "The base commit recorded on the item at point, or nil."
+  (let ((sha (org-entry-get nil "BASE")))
+    (unless (ordo-crew--blank-p sha) sha)))
+
+(defun ordo-crew--base-branch ()
+  "The base branch recorded on the item at point, or nil."
+  (let ((branch (org-entry-get nil "BASE_BRANCH")))
+    (unless (ordo-crew--blank-p branch) branch)))
+
+(defun ordo-crew--put-base (root)
+  "Record ROOT's exact base on the item at point.
+An item whose root is not a repository records no base, and behaves
+exactly as it did before this property existed."
+  (when-let* ((base (ordo-crew-queue-base root)))
+    (org-entry-put nil "BASE" (cdr base))
+    (when (car base) (org-entry-put nil "BASE_BRANCH" (car base)))))
+
+(defun ordo-crew--dirty (root)
+  "Non-nil when git reports changes in ROOT's working tree."
+  (ordo-crew--git-out root "status" "--porcelain"))
+
+(defun ordo-crew--base-disagreement (root)
+  "Why ROOT does not match the base recorded on the item at point, or nil.
+nil when the item records no base, and when ROOT has the base commit
+checked out on the base branch with a clean tree.  The three cases are
+what a claim must refuse: each one would start the work somewhere other
+than where the brief says it goes."
+  (when-let* ((base (ordo-crew--base-sha)))
+    (let ((head (ordo-crew--head root))
+          (branch (ordo-crew--base-branch)))
+      (cond
+       ((null head) "the project root is not a git repository")
+       ((ordo-crew--dirty root) "the working tree has uncommitted changes")
+       ((not (equal head base))
+        (format "HEAD is %s, not the recorded base %s"
+                (substring head 0 7) (substring base 0 7)))
+       ((and branch
+             (not (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
+                                            (concat branch "^{commit}"))))
+        (format "the recorded branch %s is gone" branch))))))
+
+(defun ordo-crew--reason-sha (reason)
+  "The commit REASON names in its sha field, or nil.
+A done reports itself in the hand-off's line of fields, so that is where
+its own sha is written down."
+  (when (and (stringp reason)
+             (string-match "sha[ \t]+\\([0-9a-fA-F]\\{4,\\}\\)" reason))
+    (match-string 1 reason)))
+
+(defun ordo-crew--done-disagreement (root reason branch)
+  "Why a done in ROOT with REASON and BRANCH breaks the base at point, or nil.
+The commit the done names -- the sha in REASON, else BRANCH -- must
+descend from the recorded base.  A named commit the repository does not
+have is refused too: nothing descends from a commit that is not there.
+nil when the item records no base, or the done names no commit at all."
+  (when-let* ((base (ordo-crew--base-sha)))
+    (let ((ref (or (ordo-crew--reason-sha reason)
+                   (unless (ordo-crew--blank-p branch) branch))))
+      (when ref
+        (let ((sha (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
+                                            (concat ref "^{commit}"))))
+          (cond
+           ((null sha) (format "%s is not a commit in this repository" ref))
+           ((not (eql 0 (ordo-crew--git root "merge-base" "--is-ancestor" base sha)))
+            (format "%s does not descend from the base %s"
+                    ref (substring base 0 7)))))))))
+
 (cl-defun ordo-crew-queue-create (root actor &key title brief owner evidence ref parent
                                               status branch request)
   "Create an item in ROOT's queue on behalf of ACTOR and return its id.
@@ -223,6 +326,7 @@ this call; see `ordo-crew-queue-find-request'."
       (org-entry-put nil "CREW_ID" id)
       (org-entry-put nil "OWNER" owner)
       (org-entry-put nil "FROM" actor)
+      (ordo-crew--put-base root)
       (unless (ordo-crew--blank-p parent) (org-entry-put nil "PARENT" parent))
       (unless (ordo-crew--blank-p request)
         (org-entry-put nil "REQUEST" (ordo-crew--clean-line request)))
@@ -268,6 +372,8 @@ this call; see `ordo-crew-queue-find-request'."
           :ref (org-entry-get nil "REF")
           :status (org-entry-get nil "STATUS")
           :branch (org-entry-get nil "BRANCH")
+          :base (org-entry-get nil "BASE")
+          :base-branch (org-entry-get nil "BASE_BRANCH")
           :checkpoint (org-entry-get nil "CHECKPOINT")
           :cost (when-let* ((c (org-entry-get nil "COST"))) (string-to-number c))
           :brief-version (org-entry-get nil "BRIEF_VERSION")
@@ -335,10 +441,20 @@ this call; see `ordo-crew-queue-find-request'."
     (org-todo state)))
 
 (defun ordo-crew-queue-claim (root actor id)
-  "ACTOR claims item ID in ROOT's queue: PENDING to ACTIVE."
+  "ACTOR claims item ID in ROOT's queue: PENDING to ACTIVE.
+Refused when ROOT disagrees with the item's recorded base, so the work
+starts exactly where its brief says it does.  The item is left PENDING,
+so it can be claimed once the workspace is back on that base."
   (ordo-crew--mutate root id 'claim
     (ordo-crew--require-owner actor)
     (ordo-crew--require-state "PENDING")
+    (when-let* ((why (ordo-crew--base-disagreement root)))
+      (ordo-crew--fail
+       "Claim refused: %s.  Item %s is still PENDING, not ACTIVE; put the \
+workspace back on its base %s%s and claim again"
+       why id (substring (ordo-crew--base-sha) 0 7)
+       (if (ordo-crew--base-branch)
+           (format " on %s" (ordo-crew--base-branch)) "")))
     (ordo-crew--set-state "ACTIVE")
     (ordo-crew--log "claimed by %s" actor)))
 
@@ -488,6 +604,11 @@ Read from the current queue buffer."
 The item becomes CANCELED when CANCELED is non-nil, DONE otherwise.
 STATUS and BRANCH are as for `ordo-crew--put-outcome'.
 
+A done is refused when the commit it names -- the sha in REASON, else
+BRANCH -- does not descend from the item's recorded base: that is what
+turns the hand-off's sha from a claim into a promise, and nothing is
+closed when it fails.
+
 Closing as DONE is the owner's alone.  Cancelling is also allowed to the
 item's creator (its FROM) and the human, so a lead can withdraw work it
 slated, and it reaches a PARKED item too.  A cancel cascades: every open
@@ -500,6 +621,12 @@ logged.  Returns those as (ID . OWNER), so their owners can be told."
           (ordo-crew--require-state "PENDING" "ACTIVE" "PARKED")
         (ordo-crew--require-owner actor)
         (ordo-crew--require-state "PENDING" "ACTIVE"))
+      (unless canceled
+        (when-let* ((why (ordo-crew--done-disagreement root reason branch)))
+          (ordo-crew--fail
+           "Done refused: %s.  Item %s was not closed and is still %s; put \
+the work back on the base and hand off again"
+           why id (org-get-todo-state))))
       (when canceled
         (setq cascaded (ordo-crew--open-descendants id))
         (dolist (child cascaded)

@@ -393,4 +393,108 @@
       (with-current-buffer (find-file-noselect (ordo-crew-archive-file root))
         (should-not org-element-use-cache)))))
 
+;;; The exact base
+
+(defun crew-test--git (root &rest args)
+  "Run git ARGS in ROOT, failing the test on error."
+  (let ((default-directory root))
+    (should (eql 0 (apply #'call-process "git" nil nil nil
+                          "-c" "user.name=t" "-c" "user.email=t@t" args)))))
+
+(defun crew-test--git-out (root &rest args)
+  "Run git ARGS in ROOT; return its trimmed output."
+  (with-temp-buffer
+    (let ((default-directory root))
+      (should (eql 0 (apply #'call-process "git" nil t nil args))))
+    (string-trim (buffer-string))))
+
+(defun crew-test--repo (root)
+  "Make ROOT a repository on main with one commit, and return its sha."
+  (crew-test--git root "init" "-q" "-b" "main")
+  (crew-test--git root "commit" "-q" "--allow-empty" "-m" "start")
+  (crew-test--git-out root "rev-parse" "HEAD"))
+
+(ert-deftest crew-queue-records-the-base-at-creation ()
+  (crew-test--with-project root
+    (let ((sha (crew-test--repo root)))
+      (let* ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x"))
+             (item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :base) sha))
+        (should (equal (plist-get item :base-branch) "main"))))))
+
+(ert-deftest crew-queue-claim-refused-when-the-tree-is-dirty ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
+      (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING"))
+      (delete-file (expand-file-name "scratch.txt" root))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
+
+(ert-deftest crew-queue-claim-refused-when-head-moved-off-the-base ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "later")
+      (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
+
+(ert-deftest crew-queue-claim-refused-when-the-base-branch-is-gone ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (crew-test--git root "switch" "-q" "-c" "elsewhere")
+      (crew-test--git root "branch" "-q" "-D" "main")
+      (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error))))
+
+(ert-deftest crew-queue-a-non-git-root-still-works ()
+  (crew-test--with-project root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (should-not (plist-get (ordo-crew-queue-get root id) :base))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (ordo-crew-queue-done root "owner@x" id
+                                   "ITEM x | DONE | branch main | sha 1234567 | tests 0p/0f")
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "DONE")))))
+
+(ert-deftest crew-queue-done-refused-when-the-sha-does-not-descend-from-the-base ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--git root "switch" "-q" "--orphan" "side")
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "unrelated")
+      (let ((sha (crew-test--git-out root "rev-parse" "HEAD")))
+        (should-error (ordo-crew-queue-done
+                       root "owner@x" id
+                       (format "ITEM %s | DONE | branch side | sha %s | tests 1p/0f" id sha))
+                      :type 'ordo-crew-error)
+        (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE"))))))
+
+(ert-deftest crew-queue-done-accepts-a-sha-descending-from-the-base ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "work")
+      (let ((sha (crew-test--git-out root "rev-parse" "HEAD")))
+        (ordo-crew-queue-done root "owner@x" id
+                                     (format "ITEM %s | DONE | branch main | sha %s | tests 1p/0f"
+                                             id sha))
+        (should (equal (plist-get (ordo-crew-queue-get root id) :state) "DONE"))))))
+
+(ert-deftest crew-queue-done-refused-when-the-named-branch-is-not-on-the-base ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--git root "switch" "-q" "--orphan" "side")
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "unrelated")
+      (should-error (ordo-crew-queue-done root "owner@x" id
+                                                 "ITEM x | DONE | branch side | next: check"
+                                                 nil nil "side")
+                    :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
+
 ;;; ordo-crew-queue-test.el ends here
