@@ -351,7 +351,9 @@ decision is parked for you with the evidence attached. Each piece of work has
 one owner, and hand-offs are recorded in an Org file per project under
 ~ordo-crew-directory~, so they show up in your agenda. Members reach the queue
 through ~ordo crew-mcp~, which knows which session is calling (see
-[[file:docs/mcp.md][docs/mcp.md]]).
+[[file:docs/mcp.md][docs/mcp.md]]). An item that hands off, is done or is cancelled closes the
+ancestors it leaves with no open child of their own, so a chain of items does
+not leave finished work sitting in an owner's pending list to be redone.
 
 It is optional and needs no agent-shell: ordo's core loads without it. Load it
 with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick

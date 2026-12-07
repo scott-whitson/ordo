@@ -643,9 +643,10 @@ Returns the item's owner, who should be told."
 (defconst ordo-crew--open-states '("PENDING" "ACTIVE" "PARKED")
   "The states of an item that is not closed.")
 
-(defun ordo-crew--open-descendants (id)
-  "The open items below ID by `:PARENT:', deepest first, as (ID . OWNER).
-Read from the current queue buffer."
+(defun ordo-crew--queue-links ()
+  "Return this queue's parent links, as (PARENT CHILD STATE OWNER).
+Read from the current queue buffer, which is where every walk over the
+queue's shape starts."
   (let (links)
     (org-map-entries
      (lambda ()
@@ -654,18 +655,78 @@ Read from the current queue buffer."
                      (org-entry-get nil "OWNER"))
                links)))
      "LEVEL=1")
-    (let ((frontier (list id)) (seen (list id)) (found nil))
-      (while frontier
-        (let ((next nil))
-          (dolist (link links)
-            (when (and (member (nth 0 link) frontier) (not (member (nth 1 link) seen)))
-              (push (nth 1 link) seen)
-              (push (nth 1 link) next)
-              (when (member (nth 2 link) ordo-crew--open-states)
-                (push (cons (nth 1 link) (nth 3 link)) found))))
-          (setq frontier next)))
-      ;; `found' was pushed shallowest first, so it already reads deepest first.
-      found)))
+    links))
+
+(defun ordo-crew--link-to (links id)
+  "Return the link in LINKS whose child is ID, or nil."
+  (seq-find (lambda (link) (equal (nth 1 link) id)) links))
+
+(defun ordo-crew--state-of (id)
+  "Return the TODO state of item ID in the current queue buffer.
+A link carries the state of its child, so an item with no parent of its
+own -- the top of a chain -- has to be read rather than looked up."
+  (save-excursion
+    (ordo-crew--goto id)
+    (org-get-todo-state)))
+
+(defun ordo-crew--open-child-p (links parent)
+  "Return non-nil when LINKS show an open child of PARENT."
+  (seq-some (lambda (link)
+              (and (equal (nth 0 link) parent)
+                   (member (nth 2 link) ordo-crew--open-states)))
+            links))
+
+(defun ordo-crew--open-descendants (id)
+  "The open items below ID by `:PARENT:', deepest first, as (ID . OWNER).
+Read from the current queue buffer."
+  (let ((links (ordo-crew--queue-links))
+        (frontier (list id)) (seen (list id)) (found nil))
+    (while frontier
+      (let ((next nil))
+        (dolist (link links)
+          (when (and (member (nth 0 link) frontier) (not (member (nth 1 link) seen)))
+            (push (nth 1 link) seen)
+            (push (nth 1 link) next)
+            (when (member (nth 2 link) ordo-crew--open-states)
+              (push (cons (nth 1 link) (nth 3 link)) found))))
+        (setq frontier next)))
+    ;; `found' was pushed shallowest first, so it already reads deepest first.
+    found))
+
+(defun ordo-crew--close-finished-ancestors (id actor)
+  "Close the ancestors of ID whose work is finished, and return their ids.
+ID has just closed, so an ancestor with no open child left has nothing
+left to do: it closes as HANDED, with one log line, and the walk goes on
+above it, because a closed ancestor does not hold its own parent open.
+
+An ancestor with an open child is left alone, and so is a parked one,
+whose question is still the human's to answer: neither has finished its
+work.  Nothing above either of them can be finished while they are open,
+so the walk stops there.  A cycle in the parent links, which nothing
+should be able to make, is bounded rather than followed for ever."
+  (let ((current id) (closed nil) (guard 0) (walking t))
+    (while (and walking (< (setq guard (1+ guard)) 100))
+      ;; Read afresh: closing an ancestor changes what the next step of
+      ;; the walk sees, and a link carries its child's state.
+      (let* ((links (ordo-crew--queue-links))
+             (link (ordo-crew--link-to links current)))
+        (if (null link)
+            (setq walking nil)
+          (setq current (nth 0 link))
+          (let ((state (ordo-crew--state-of current)))
+            (cond
+             ;; Already closed: leave it alone, and go on above it.
+             ((not (member state ordo-crew--open-states)) nil)
+             ;; Waiting on the human, or still holding open work: stop.
+             ((or (equal state "PARKED")
+                  (ordo-crew--open-child-p links current))
+              (setq walking nil))
+             (t
+              (ordo-crew--goto current)
+              (ordo-crew--set-state "HANDED")
+              (ordo-crew--log "closed with its descendants by %s" actor)
+              (push current closed)))))))
+    (nreverse closed)))
 
 (defun ordo-crew-queue-done (root actor id reason &optional canceled status branch)
   "ACTOR closes item ID in ROOT's queue for REASON.
@@ -681,8 +742,11 @@ Closing as DONE is the owner's alone.  Cancelling is also allowed to the
 item's creator (its FROM) and the human, so a lead can withdraw work it
 slated, and it reaches a PARKED item too.  A cancel cascades: every open
 item below ID by `:PARENT:' is cancelled first, deepest first, each
-logged.  Returns those as (ID . OWNER), so their owners can be told."
-  (let (cascaded)
+logged.  Returns those as (ID . OWNER), so their owners can be told.
+
+An ancestor whose last open child ID was closes with it, as HANDED; see
+`ordo-crew--close-finished-ancestors'."
+  (let (cascaded ancestors)
     (ordo-crew--mutate root id 'done
       (if (and canceled
                (or (equal actor "human") (equal actor (org-entry-get nil "FROM"))))
@@ -706,8 +770,10 @@ the work back on the base and hand off again"
       (ordo-crew--put-outcome status branch)
       (ordo-crew--log "%s by %s: %s" (if canceled "canceled" "done") actor
                              (if (ordo-crew--blank-p reason) "-"
-                               (ordo-crew--clean-line reason))))
+                               (ordo-crew--clean-line reason)))
+      (setq ancestors (ordo-crew--close-finished-ancestors id actor)))
     (dolist (child cascaded) (ordo-crew--changed root (car child) 'done))
+    (dolist (ancestor ancestors) (ordo-crew--changed root ancestor 'done))
     cascaded))
 
 (defun ordo-crew-queue-handoff (root actor id to summary &optional brief status branch
@@ -718,17 +784,26 @@ inherits the ref, the branch, the base and the status.  The base is
 inherited rather than read afresh, so the checker is held to the commit
 the owner was held to.  STATUS and BRANCH are as
 for `ordo-crew--put-outcome'.  REQUEST is stored on the new item;
-see `ordo-crew-queue-find-request'."
+see `ordo-crew-queue-find-request'.
+
+An ancestor whose last open child ID was closes with it, as HANDED; see
+`ordo-crew--close-finished-ancestors'."
   (when (ordo-crew--blank-p to) (ordo-crew--fail "A hand-off needs a recipient"))
   (when (equal to actor) (ordo-crew--fail "%s cannot hand off to itself" actor))
   (when (ordo-crew--blank-p summary) (ordo-crew--fail "A hand-off needs a summary"))
-  (let ((source (ordo-crew--mutate root id 'handoff
+  ;; `let*', so the walk inside the mutate body sets the binding here
+  ;; rather than a free variable of the same name.
+  (let* (ancestors
+         (source (ordo-crew--mutate root id 'handoff
                   (ordo-crew--require-owner actor)
                   (ordo-crew--require-state "ACTIVE")
                   (ordo-crew--set-state "HANDED")
                   (ordo-crew--put-outcome status branch)
                   (ordo-crew--log "handed to %s: %s" to (ordo-crew--clean-line summary))
-                  (ordo-crew--read-item))))
+                  (let ((item (ordo-crew--read-item)))
+                    (setq ancestors (ordo-crew--close-finished-ancestors id actor))
+                    item))))
+    (dolist (ancestor ancestors) (ordo-crew--changed root ancestor 'done))
     (ordo-crew-queue-create
      root actor
      :title (plist-get source :title)

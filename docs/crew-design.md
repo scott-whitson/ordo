@@ -107,6 +107,18 @@ Rules:
   are the ones waiting on a human.
 - **One owner per item.** A hand-off closes the item as `HANDED` and creates a
   new item for the recipient, linked by `:PARENT:`. History stays linear.
+- **A close closes the ancestors whose work is finished.** When an item closes
+  -- `DONE`, `HANDED` or `CANCELED` -- the walk goes up `:PARENT:` and closes
+  each open ancestor with no open child left, as `HANDED`, with one log line
+  (`closed with its descendants by …`). Without it a chain whose children were
+  made with `crew_create :parent`, rather than by a hand-off that closes its
+  own parent, leaves the top claimable after its work is done, and an owner
+  scanning its `PENDING` items can be handed finished work to redo. An
+  ancestor with an open child stays exactly where it is, and so does a parked
+  one, whose question is still the human's to answer; neither has finished its
+  work, and nothing above either of them can be finished while they are open,
+  so the walk stops there. A closed ancestor is left alone and the walk goes
+  on above it, since a closed child does not hold its parent open.
 - **Parking** sets `:QUESTION:` (a summary with numbered options inline, e.g.
   `Options: (1) … ; (2) …`) and `:EVIDENCE:`. The human's answer is logged and
   stored in `:DECISION:`, and the item returns to `ACTIVE`.

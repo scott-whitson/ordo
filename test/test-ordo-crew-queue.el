@@ -442,6 +442,108 @@
       (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
 
+(defun crew-test--child (root parent &optional owner)
+  "Create a PENDING item in ROOT under PARENT for OWNER, and return its id."
+  (ordo-crew-queue-create root "human" :title "Child" :owner (or owner "owner@x")
+                                 :parent parent))
+
+(defun crew-test--finish (root id)
+  "Claim and close ID in ROOT as its owner."
+  (ordo-crew-queue-claim root "owner@x" id)
+  (ordo-crew-queue-done root "owner@x" id "shipped"))
+
+(defun crew-test--state (root id)
+  "Return the TODO state of item ID in ROOT's queue."
+  (plist-get (ordo-crew-queue-get root id) :state))
+
+(defun crew-test--open-ids (root owner)
+  "The ids of OWNER's open items in ROOT.
+`ordo-crew-queue-list' returns closed items too, so this is the scan a
+member makes for work it could take."
+  (delq nil
+        (mapcar (lambda (item)
+                  (when (member (plist-get item :state) ordo-crew--open-states)
+                    (plist-get item :id)))
+                (ordo-crew-queue-list root owner))))
+
+(ert-deftest crew-queue-a-close-closes-an-ancestor-with-nothing-left ()
+  ;; Two steps: once the only child is done the parent has no work of its
+  ;; own, and it must not stay claimable for an owner to redo.
+  (crew-test--with-project root
+    (let* ((parent (crew-test--new root))
+           (child (crew-test--child root parent)))
+      (crew-test--finish root child)
+      (should (equal (crew-test--state root child) "DONE"))
+      (should (equal (crew-test--state root parent) "HANDED"))
+      (should (string-match-p
+               "closed with its descendants by owner@x"
+               (car (last (plist-get (ordo-crew-queue-get root parent) :log)))))
+      ;; And the queue no longer offers it.
+      (should (null (crew-test--open-ids root "owner@x"))))))
+
+(ert-deftest crew-queue-an-ancestor-with-an-open-child-stays-open ()
+  (crew-test--with-project root
+    (let* ((parent (crew-test--new root))
+           (first (crew-test--child root parent))
+           (second (crew-test--child root parent)))
+      (crew-test--finish root first)
+      (should (equal (crew-test--state root parent) "PENDING"))
+      (should (member parent (crew-test--open-ids root "owner@x")))
+      ;; The last child closes it.
+      (crew-test--finish root second)
+      (should (equal (crew-test--state root parent) "HANDED")))))
+
+(ert-deftest crew-queue-a-chain-closes-when-its-last-child-closes ()
+  ;; Three steps, each with one child: the whole chain is finished at once.
+  (crew-test--with-project root
+    (let* ((top (crew-test--new root))
+           (middle (crew-test--child root top))
+           (bottom (crew-test--child root middle)))
+      (crew-test--finish root bottom)
+      (should (equal (crew-test--state root bottom) "DONE"))
+      (should (equal (crew-test--state root middle) "HANDED"))
+      (should (equal (crew-test--state root top) "HANDED"))
+      (should (null (crew-test--open-ids root "owner@x"))))))
+
+(ert-deftest crew-queue-a-chain-closes-one-step-at-a-time ()
+  ;; The top holds a second child, so it waits: each close moves the
+  ;; closure one step up, as far as the open children allow.
+  (crew-test--with-project root
+    (let* ((top (crew-test--new root))
+           (middle (crew-test--child root top))
+           (bottom (crew-test--child root middle))
+           (other (crew-test--child root top)))
+      (crew-test--finish root bottom)
+      (should (equal (crew-test--state root middle) "HANDED"))
+      (should (equal (crew-test--state root top) "PENDING"))
+      (crew-test--finish root other)
+      (should (equal (crew-test--state root top) "HANDED")))))
+
+(ert-deftest crew-queue-an-already-closed-ancestor-is-untouched ()
+  (crew-test--with-project root
+    (let* ((top (crew-test--new root))
+           (middle (crew-test--child root top))
+           (bottom (crew-test--child root middle)))
+      (crew-test--finish root middle)
+      (let ((before (ordo-crew-queue-get root middle)))
+        (crew-test--finish root bottom)
+        (let ((after (ordo-crew-queue-get root middle)))
+          (should (equal (plist-get after :state) "DONE"))
+          (should (equal (plist-get after :log) (plist-get before :log))))))))
+
+(ert-deftest crew-queue-cancelling-a-child-keeps-an-open-sibling ()
+  (crew-test--with-project root
+    (let* ((parent (crew-test--new root))
+           (first (crew-test--child root parent))
+           (second (crew-test--child root parent)))
+      ;; Cancelling is the creator's or the human's; it cascades down, and
+      ;; an ancestor that still holds open work stays exactly where it is.
+      (ordo-crew-queue-done root "human" first "not needed" t)
+      (should (equal (crew-test--state root first) "CANCELED"))
+      (should (equal (crew-test--state root parent) "PENDING"))
+      (crew-test--finish root second)
+      (should (equal (crew-test--state root parent) "HANDED")))))
+
 (defun crew-test--refusal (root actor id)
   "Return the message a claim of ID by ACTOR was refused with, or nil.
 The error's own data, which is what the crew MCP tool result carries to
