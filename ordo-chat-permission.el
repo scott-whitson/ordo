@@ -9,7 +9,12 @@
 ;;
 ;; With `ordo-chat-permission-mode' on, the permission requests of every
 ;; session join one queue, oldest first, and a chat buffer draws its
-;; permission card without buttons.  When the selected window shows a
+;; permission card without buttons.  A request whose options are all the
+;; same allow-once kind is a question with choices, not a permission:
+;; pi's `select' arrives this way, and `ordo-chat-elicit-mode' asks
+;; those in its numbered prompt.  They never reach this queue, because
+;; the menu's answer -- by kind -- could only ever pick the first choice.
+;; When the selected window shows a
 ;; requesting session's chat buffer, `ordo-chat-permission-menu' opens for
 ;; that request: y allows once, ! always, n rejects and cancels the turn,
 ;; v shows the diff and q defers.  The menu never opens for, nor selects,
@@ -44,6 +49,7 @@
 (declare-function ordo-chat--diff-infos "ordo-chat")
 (declare-function ordo-chat--raw-input-command "ordo-chat")
 (declare-function ordo-chat--raw-input-file-path "ordo-chat")
+(declare-function ordo-chat-elicit--choices-p "ordo-chat-elicit")
 (defvar ordo-chat--session)
 (defvar ordo-chat-mode-map)
 
@@ -77,10 +83,13 @@ OVERLAY is the reminder of a deferred request."
   (setq ordo-chat-permission--queue (seq-remove pred ordo-chat-permission--queue)))
 
 (defun ordo-chat-permission--on-event (session event entry)
-  "Keep the queue in step with SESSION's EVENT on ENTRY."
+  "Keep the queue in step with SESSION's EVENT on ENTRY.
+A question with choices is left to `ordo-chat-elicit': answering it by
+kind would pick its first option whatever the person chose."
   (pcase event
     ((or 'entry-added 'entry-updated)
-     (when (eq (plist-get entry :type) 'permission)
+     (when (and (eq (plist-get entry :type) 'permission)
+                (not (ordo-chat-elicit--choices-p (plist-get entry :options))))
        (if (plist-get entry :answer)
            (ordo-chat-permission--drop
             (lambda (item) (eq (ordo-chat-permission--item-entry item) entry)))
@@ -270,7 +279,9 @@ it does not reopen at once."
   "Answer permission requests from `ordo-chat-permission-menu'.
 While on, requests from every session queue globally, permission cards
 are drawn without buttons, and the menu opens for a request when the
-selected window shows its session's chat buffer."
+selected window shows its session's chat buffer.  A question with
+choices is not a permission request: `ordo-chat-elicit-mode' asks it in
+the numbered prompt instead."
   :global t
   :group 'ordo
   (ordo-chat-permission--drop #'always)

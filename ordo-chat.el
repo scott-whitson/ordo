@@ -1095,17 +1095,32 @@ As `agent-shell--permission-title'."
                                  actions " "))))))
 
 (defun ordo-chat--draw-permission-card (id)
-  "Draw or redraw the permission card of tool call ID."
-  (ordo-chat--update-fragment :block-id (format "permission-%s" id)
-                             :body (ordo-chat--permission-text (ordo-chat--tool-call id))
-                             :expanded t
-                             :navigation 'never))
+  "Draw or redraw the permission card of tool call ID.
+A request whose options are a question's choices is drawn as the
+question card the numbered prompt answers; see
+`ordo-chat-elicit--choices-p'.  It keeps the card slot, so an answer
+deletes it the way it deletes a permission card."
+  (let ((call (ordo-chat--tool-call id)))
+    (ordo-chat--update-fragment
+     :block-id (format "permission-%s" id)
+     :body (if-let* ((question (map-elt call :question)))
+               (ordo-chat--card "Question" question "")
+             (ordo-chat--permission-text call))
+     :expanded t
+     :navigation 'never)))
 
 (defun ordo-chat--draw-permission (entry)
   "Draw permission ENTRY: its card while it is unanswered.
 As agent-shell's `session/request_permission'.  The answered card is
-deleted, as agent-shell deletes it."
+deleted, as agent-shell deletes it.
+
+A request whose options are all the same allow-once kind is a question
+with choices, not a permission to decide: pi's `select' travels this
+channel.  It is drawn as a question, with no allow/reject buttons, and
+the numbered prompt answers it; see `ordo-chat-elicit'."
   (let* ((tool (plist-get entry :toolCall))
+         (question (when (ordo-chat-elicit--choices-p (plist-get entry :options))
+                     (ordo-chat-elicit--permission-question entry)))
          (id (or (plist-get tool :toolCallId) (format "entry-%s" (plist-get entry :id)))))
     (if (plist-get entry :answer)
         (progn
@@ -1124,7 +1139,10 @@ deleted, as agent-shell deletes it."
                         (cons :kind (plist-get tool :kind))
                         (cons :permission (plist-get entry :id))
                         (cons :permission-actions
-                              (ordo-chat--permission-actions (plist-get entry :options))))
+                              (unless question
+                                (ordo-chat--permission-actions (plist-get entry :options)))))
+                  (when question
+                    (list (cons :question (ordo-chat-elicit--render-question question))))
                   (when-let* ((raw (plist-get tool :rawInput))) (list (cons :raw-input raw)))
                   (when-let* ((content (plist-get tool :content))) (list (cons :content content)))
                   (when-let* ((locations (plist-get tool :locations)))

@@ -375,5 +375,117 @@
     (should (= 1 (length ordo-chat-elicit--queue)))
     (should (= 1 (length ordo-chat-permission--queue)))))
 
+;;;; A question that travels as a permission request
+
+(defconst ael--choices
+  [(:optionId "0" :name "1. Fast -- quickest" :kind "allow_once")
+   (:optionId "1" :name "2. Balanced" :kind "allow_once")
+   (:optionId "2" :name "3. Thorough" :kind "allow_once")
+   (:optionId "3" :name "4. Type something." :kind "allow_once")]
+  "pi's `select' as it reaches ordo: one allow-once option per choice.")
+
+(defun ael--permission (session options)
+  "Request a permission on SESSION with OPTIONS and return its entry.
+Its request is a plist holding the options, as the ACP layer builds it."
+  (ordo-session-request-permission
+   session (list :request (list :id 1 :options options)
+                 :title "[Approach] Which approach?"
+                 :options options
+                 :toolCall '(:toolCallId "t1" :title "[Approach] Which approach?")))
+  (car (last (ordo-session-entries session))))
+
+(defmacro ael--with-question (&rest body)
+  "Run BODY with a session and a question-shaped permission on it."
+  (declare (indent 0))
+  `(let* ((backend (make-ordo-test-backend))
+          (session (ordo-session-create backend "/proj" "t"))
+          (ordo-session-events-functions (list #'ordo-chat-elicit--on-event))
+          (ordo-chat-elicit--queue nil)
+          (ordo-chat-elicit--timer t)
+          (entry (ael--permission session ael--choices)))
+     ,@body))
+
+(ert-deftest ael-a-question-with-choices-is-a-question ()
+  ;; Every option one allow-once kind, and nothing to reject: pi's select.
+  (should (ordo-chat-elicit--choices-p ael--choices))
+  ;; A permission offers a reject variant, because there is something to
+  ;; refuse; it keeps its own decisions.
+  (should-not (ordo-chat-elicit--choices-p
+               [(:optionId "ok" :name "Allow" :kind "allow_once")
+                (:optionId "no" :name "Deny" :kind "reject_once")]))
+  (should-not (ordo-chat-elicit--choices-p [])))
+
+(ert-deftest ael-a-question-shaped-permission-is-held-and-asked ()
+  (ael--with-question
+    (should (eq (plist-get entry :type) 'permission))
+    (should (= 1 (length ordo-chat-elicit--queue)))
+    (should (eq (ordo-session-status session) 'needs-you))
+    (let* ((question (ordo-chat-elicit--permission-question entry))
+           (rows (ordo-chat-elicit--render-question question)))
+      (should (equal (plist-get question :title) "[Approach] Which approach?"))
+      ;; pi's own option names, which pi already numbers.
+      (should (string-match-p "1. Fast -- quickest" rows))
+      (should (string-match-p "4. Type something." rows))
+      (should (= 4 (length (plist-get question :options)))))))
+
+(ert-deftest ael-a-question-shaped-permission-answers-the-picked-row ()
+  (ael--with-question
+    (let ((answers nil))
+      (cl-letf (((symbol-function 'completing-read) (ael--reader "2"))
+                ((symbol-function 'ordo-backend-answer)
+                 (lambda (_b _s request choice) (push (list request choice) answers))))
+        (ordo-chat-elicit--prompt (car ordo-chat-elicit--queue)))
+      ;; Row 2 is optionId "1", and the reply names it, not the first of
+      ;; the kind: the request handed to the answer path holds that one.
+      (should (equal (mapcar (lambda (o) (plist-get o :optionId))
+                             (append (plist-get (car (car answers)) :options) nil))
+                     '("1")))
+      (should (equal (plist-get (car (car answers)) :id) 1))
+      (should (eq (cadr (car answers)) 'allow))
+      (should-not ordo-chat-elicit--queue)
+      (should-not (ordo-session-permissions session))
+      (should (eq (ordo-session-status session) 'working)))))
+
+(ert-deftest ael-a-question-shaped-permission-with-no-pick-cancels ()
+  ;; pi's own dismissal is `cancelled': the request the answer path gets
+  ;; holds no option at all, which is what it sends that for.
+  (ael--with-question
+    (let ((answers nil))
+      (cl-letf (((symbol-function 'completing-read) (ael--reader ""))
+                ((symbol-function 'ordo-backend-answer)
+                 (lambda (_b _s request choice) (push (list request choice) answers))))
+        (ordo-chat-elicit--prompt (car ordo-chat-elicit--queue)))
+      (should-not (plist-get (car (car answers)) :options))
+      (should-not (ordo-session-permissions session)))))
+
+(ert-deftest ael-a-permission-with-a-reject-keeps-its-decisions ()
+  (let* ((backend (make-ordo-test-backend))
+         (session (ordo-session-create backend "/proj" "t"))
+         (options [(:optionId "ok" :name "Allow" :kind "allow_once")
+                   (:optionId "no" :name "Deny" :kind "reject_once")])
+         (ordo-session-events-functions (list #'ordo-chat-elicit--on-event))
+         (ordo-chat-elicit--queue nil)
+         (ordo-chat-elicit--timer t))
+    (ael--permission session options)
+    ;; The question prompt leaves it alone, and the card keeps its own
+    ;; decisions: allow once and reject.
+    (should-not ordo-chat-elicit--queue)
+    (should (equal (mapcar (lambda (a) (map-elt a :kind))
+                           (ordo-chat--permission-actions options))
+                   '("allow_once" "reject_once")))))
+
+(ert-deftest ael-the-same-question-twice-asks-once ()
+  (ael--with-question
+    (let ((ordo-session-events-functions (list #'ordo-chat-elicit--on-event))
+          (ordo-chat-elicit--queue nil)
+          (ordo-chat-elicit--timer t))
+      ;; A redraw, or a second `entry-added' for the same entry.
+      (ordo-chat-elicit--on-event session 'entry-added entry)
+      (should (= 1 (length ordo-chat-elicit--queue)))
+      ;; A second question waits its turn in the session, so only the one
+      ;; the session shows is queued.
+      (ael--permission session ael--choices)
+      (should (= 1 (length ordo-chat-elicit--queue))))))
+
 (provide 'test-ordo-elicit)
 ;;; test-ordo-elicit.el ends here

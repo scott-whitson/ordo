@@ -194,6 +194,10 @@ of the buffer:
   numbered choices in the minibuffer once its chat buffer is selected: type a
   number to pick one, or type your own answer instead. ~C-c C-e~ answers a
   deferred question, ~C-g~ cancels it, and ~C-c C-d~ defers it with a reminder.
+  An agent that asks a question with choices over the permission channel (pi
+  does) gets the same numbered prompt: its options are that question's answers,
+  so they are never offered as Allow and Reject, and the answer names the row
+  you picked.
 - ~k~, ~t~ and ~d~ on a file conflict (below) keep your edits, take the agent's
   text, or show a diff.
 

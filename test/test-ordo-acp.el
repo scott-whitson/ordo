@@ -386,6 +386,44 @@ SCHEMA is the `requestedSchema', a single string question by default."
                            (aac--replies))
                    '("first" "no" "only")))))
 
+(defconst aac--question-scenario
+  `(:turns (((:request "session/request_permission"
+                       (:sessionId "fake-1"
+                        :toolCall (:toolCallId "t1" :title "[Approach] Which approach?")
+                        :options [(:optionId "0" :name "1. Fast" :kind "allow_once")
+                                  (:optionId "1" :name "2. Balanced" :kind "allow_once")
+                                  (:optionId "2" :name "3. Thorough" :kind "allow_once")
+                                  (:optionId "3" :name "4. Type something." :kind "allow_once")])))))
+  "pi's select, as the fake agent sends it: one allow-once option each.")
+
+(defun aac--answer-the-question (session typed)
+  "Ask SESSION's question, answering TYPED at the numbered prompt."
+  (let ((ordo-session-events-functions (list #'ordo-chat-elicit--on-event))
+        (ordo-chat-elicit--queue nil)
+        (ordo-chat-elicit--timer t))
+    (aac--prompt session)
+    (aac--wait-status session 'needs-you)
+    (should (= 1 (length ordo-chat-elicit--queue)))
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) typed)))
+      (ordo-chat-elicit--prompt (car ordo-chat-elicit--queue)))))
+
+(ert-deftest aac-a-question-shaped-permission-replies-with-the-picked-option ()
+  "A question's choices are its answers, so row 2 must reply optionId \"1\".
+The allow/reject menu would have sent the first allow-once option."
+  (aac--with-session (s aac--question-scenario)
+    (aac--answer-the-question s "2")
+    (aac--wait-status s 'idle)
+    (should (equal (plist-get (car (aac--replies)) :result)
+                   '(:outcome (:outcome "selected" :optionId "1"))))))
+
+(ert-deftest aac-a-question-shaped-permission-with-no-pick-replies-cancelled ()
+  "Choosing nothing is pi's own dismissal, not its last option."
+  (aac--with-session (s aac--question-scenario)
+    (aac--answer-the-question s "")
+    (aac--wait-status s 'idle)
+    (should (equal (plist-get (car (aac--replies)) :result)
+                   '(:outcome (:outcome "cancelled"))))))
+
 (ert-deftest aac-a-second-permission-waits-its-turn ()
   (aac--with-session (s `(:turns (((:raw ,(aac--permission-line 901 "ok" "allow_once" t))
                                    (:raw ,(aac--permission-line 902 "ok" "allow_once" t))
