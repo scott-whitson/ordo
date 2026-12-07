@@ -19,12 +19,15 @@
 ;; subscribes to `ordo-session-events-functions', and never touches a
 ;; session's private state.  A row is three cells and no more: the status
 ;; mark, the session's title, and how long ago it last changed.  Nothing
-;; in a row is a file read.  Sessions are ordered by their last change,
-;; newest first, within a project and for the projects themselves, so the
-;; one being worked on sits at the top.  Events arrive in bursts (one
-;; per streamed chunk), so the subscriber only arms a short idle timer and
-;; the redraw happens once.  An event does not say that a status changed,
-;; only that something might have, so the redraw reads every status afresh.
+;; in a row is a file read; the one read a redraw makes is the store's
+;; own directory, to pick up a transcript the database has no row for
+;; (`ordo-session-adopt-transcripts').  Sessions are ordered by their
+;; last change, newest first, within a project and for the projects
+;; themselves, so the one being worked on sits at the top.  Events arrive
+;; in bursts (one per streamed chunk), so the subscriber only arms a short
+;; idle timer and the redraw happens once.  An event does not say that a
+;; status changed, only that something might have, so the redraw reads
+;; every status afresh.
 
 ;;; Code:
 
@@ -245,7 +248,13 @@ project followed by its sessions.  A start row's id is `new' or
 the session.
 Projects come first by their newest change; inside a project, newest
 change first.  Asking a question is itself a change, so a session
-waiting on the person is normally newest and sits at the top."
+waiting on the person is normally newest and sits at the top.
+
+Every redraw passes through here, so this is where a transcript the
+database has no row for joins the registry -- once per redraw, one read
+of `ordo-session-directory', and nothing written: see
+`ordo-session-adopt-transcripts'."
+  (ordo-session-adopt-transcripts)
   (let ((groups (make-hash-table :test #'equal)) projects
         (rows (reverse ordo-sessions--actions)))
     (dolist (session (ordo-session-all))

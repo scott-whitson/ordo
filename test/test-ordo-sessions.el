@@ -228,12 +228,20 @@ ARGS is the prefix argument, or nothing.  Return the new session."
 
 ;;; The sessions pane
 
+(defconst asp--no-store "/nonexistent/ordo-test-sessions/"
+  "An `ordo-session-directory' that is not there.
+A redraw picks up the transcripts it holds, so a pane test that is not
+about that reads none of the operator's own.")
+
 (defmacro asp-with-sessions (specs &rest body)
   "Run BODY with fresh sessions made from SPECS, each (VAR PROJECT STATUS CREATED).
-`ordo-session-events-functions' is empty, so the pane is not subscribed."
+`ordo-session-events-functions' is empty, so the pane is not subscribed,
+and the store is `asp--no-store', so no transcript is picked up unless
+BODY binds one."
   (declare (indent 1))
   `(let ((ordo-session--registry (make-hash-table :test #'equal))
          (ordo-session-events-functions nil)
+         (ordo-session-directory asp--no-store)
          (backend (make-ordo-test-backend)))
      (let ,(mapcar (lambda (spec)
                      `(,(nth 0 spec)
@@ -708,6 +716,159 @@ type at the row the way a person would."
       (should-not (eq face 'bold))
       ;; The start rows keep the face they had.
       (should (eq 'link (get-text-property 0 'face (aref (cadr (car rows)) 1)))))))
+
+;;; Transcripts the database does not know
+
+(defun asp--write-transcript (name title project backend)
+  "Write a transcript NAME into `ordo-session-directory'.
+It carries TITLE, PROJECT and BACKEND, in the header the writer makes."
+  (with-temp-file (expand-file-name name ordo-session-directory)
+    (insert (format "# %s\n\n%s, %s, started 2026-12-01 10:00\n\n"
+                    title project backend))))
+
+(ert-deftest asp-the-pane-picks-up-a-transcript-the-database-does-not-know ()
+  (asp-with-sessions ((known "/p/" idle 1.0))
+    (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+      (unwind-protect
+          (progn
+            (asp--write-transcript "s999.md" "old chat" "/w/" "claude")
+            ;; The title is the row's, the project is the heading's, and
+            ;; the backend is the one the header names.
+            (should (equal (asp-ids) '(new new-home "/w/" "old chat" "/p/" "known")))
+            (let* ((rows (ordo-sessions--rows))
+                   (session (car (seq-find (lambda (row)
+                                             (and (ordo-session-p (car row))
+                                                  (equal (ordo-session-id (car row)) "s999")))
+                                           rows))))
+              (should (equal (ordo-session-title session) "old chat"))
+              (should (equal (ordo-session-project session) "/w/"))
+              (should (equal (ordo-backend-name (ordo-session-backend session)) "claude"))
+              ;; A record with no agent, as one loaded from the database is.
+              (should (eq (ordo-session-status session) 'done))
+              (should (ordo-session-stale session))
+              (should-not (ordo-session-entries session))
+              ;; The start time the header names is what it dates from.
+              (should (equal (format-time-string "%F" (ordo-session-created session))
+                             "2026-12-01"))))
+        (delete-directory ordo-session-directory t)))))
+
+(ert-deftest asp-a-second-pass-over-the-store-adds-nothing ()
+  (asp-with-sessions ((known "/p/" idle 1.0))
+    (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+      (unwind-protect
+          (progn
+            ;; The store holds a transcript of a session the registry
+            ;; already has, and one it does not.
+            (ordo-session--write-transcript known)
+            (asp--write-transcript "s999.md" "old chat" "/w/" "claude")
+            (should (equal (asp-ids) '(new new-home "/w/" "old chat" "/p/" "known")))
+            (should (equal (asp-ids) '(new new-home "/w/" "old chat" "/p/" "known")))
+            (should (= 2 (length (ordo-session-all))))
+            (should (= 1 (length (seq-filter (lambda (s) (equal (ordo-session-id s) "s999"))
+                                             (ordo-session-all))))))
+        (delete-directory ordo-session-directory t)))))
+
+(ert-deftest asp-the-pickup-reads-no-subdirectory ()
+  (asp-with-sessions ((known "/p/" idle 1.0))
+    (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+      (unwind-protect
+          (progn
+            (asp--write-transcript "s1.md" "kept" "/w/" "claude")
+            ;; The trash the pane's delete makes, an images directory,
+            ;; and any other directory: none of them holds a session.
+            (make-directory (expand-file-name ".trash/2026-12-06"
+                                              ordo-session-directory) t)
+            (asp--write-transcript ".trash/2026-12-06/s2.md" "trashed" "/w/" "claude")
+            (make-directory (expand-file-name "images" ordo-session-directory) t)
+            (asp--write-transcript "images/s3.md" "an image" "/w/" "claude")
+            (make-directory (expand-file-name ".hidden" ordo-session-directory) t)
+            (asp--write-transcript ".hidden/s4.md" "hidden" "/w/" "claude")
+            (should (equal (asp-ids) '(new new-home "/w/" "kept" "/p/" "known"))))
+        (delete-directory ordo-session-directory t)))))
+
+(ert-deftest asp-a-file-that-is-not-a-transcript-is-skipped ()
+  (asp-with-sessions ((known "/p/" idle 1.0))
+    (let ((ordo-session-directory (make-temp-file "asp-store" t)))
+      (unwind-protect
+          (progn
+            ;; Empty, half written, and a start time that is not one.
+            (with-temp-file (expand-file-name "empty.md" ordo-session-directory))
+            (with-temp-file (expand-file-name "half.md" ordo-session-directory)
+              (insert "# a title\n"))
+            (with-temp-file (expand-file-name "bad-time.md" ordo-session-directory)
+              (insert "# a title\n\n/p/, claude, started whenever\n\n"))
+            ;; Not a transcript at all: the wrong name, and dotted.
+            (with-temp-file (expand-file-name "notes.txt" ordo-session-directory)
+              (insert "# a title\n\n/p/, claude, started 2026-12-01 10:00\n\n"))
+            (with-temp-file (expand-file-name ".hidden.md" ordo-session-directory)
+              (insert "# a title\n\n/p/, claude, started 2026-12-01 10:00\n\n"))
+            (should (equal (asp-ids) '(new new-home "/p/" "known"))))
+        (delete-directory ordo-session-directory t)))))
+
+(defun asp--pickup-cost ()
+  "Return (READS . MESSAGES) for one `ordo-session-adopt-transcripts' call.
+READS counts the transcript headers read; MESSAGES counts the lines the
+pickup printed about a transcript it would not take."
+  (let ((reads 0) (messages 0)
+        (header (symbol-function 'ordo-session--transcript-header))
+        (report (symbol-function 'message)))
+    (cl-letf (((symbol-function 'ordo-session--transcript-header)
+               (lambda (file) (cl-incf reads) (funcall header file)))
+              ((symbol-function 'message)
+               (lambda (&rest args)
+                 (if (and (stringp (car args))
+                          (string-prefix-p "ordo-session: skipping transcript"
+                                           (car args)))
+                     (cl-incf messages)
+                   (apply report args)))))
+      (ordo-session-adopt-transcripts))
+    (cons reads messages)))
+
+(ert-deftest asp-a-refused-transcript-is-not-read-or-reported-again ()
+  ;; A redraw happens on an idle timer after every event burst, so a file
+  ;; that is not a transcript must cost nothing after the first look.
+  (asp-with-sessions ((known "/p/" idle 1.0))
+    (let ((ordo-session-directory (make-temp-file "asp-store" t))
+          (ordo-session--refused (make-hash-table :test #'equal)))
+      (unwind-protect
+          (progn
+            ;; One header naming a backend that is not configured, which
+            ;; is reported, and one that is not a header at all.
+            (asp--write-transcript "s1.md" "gone" "/w/" "none")
+            (with-temp-file (expand-file-name "half.md" ordo-session-directory)
+              (insert "# half written\n"))
+            (should (equal (asp--pickup-cost) '(2 . 1)))
+            (should (equal (asp--pickup-cost) '(0 . 0)))
+            (should-not (ordo-session-get "s1"))
+            (should-not (ordo-session-get "half"))
+            ;; An edit that makes one a transcript still brings it in, and
+            ;; leaves the other refused and unread.  The longer title moves
+            ;; the file's size, so its stamp changes whatever the clock's
+            ;; resolution is.
+            (asp--write-transcript "s1.md" "back for good" "/w/" "claude")
+            (should (equal (asp--pickup-cost) '(1 . 0)))
+            (should (equal (ordo-session-title (ordo-session-get "s1"))
+                           "back for good"))
+            (should (equal (asp--pickup-cost) '(0 . 0))))
+        (delete-directory ordo-session-directory t)))))
+
+(ert-deftest asp-the-pickup-writes-nothing-to-the-database ()
+  ;; The real `ordo-session-events-functions' are in place, so a save of
+  ;; any kind would show here.
+  (ordo-test-with-temp-db
+    (let ((ordo-session-directory (make-temp-file "asp-store" t))
+          (ordo-session--registry (make-hash-table :test #'equal)))
+      (unwind-protect
+          (progn
+            (asp--write-transcript "s999.md" "old chat" "/w/" "claude")
+            (should (= 1 (ordo-session-adopt-transcripts)))
+            (should (= 0 (caar (sqlite-select (ordo-db)
+                                              "SELECT count(*) FROM sessions;"))))
+            ;; A redraw reads the store again, and still writes nothing.
+            (ordo-sessions--rows)
+            (should (= 0 (caar (sqlite-select (ordo-db)
+                                              "SELECT count(*) FROM sessions;")))))
+        (delete-directory ordo-session-directory t)))))
 
 (provide 'test-ordo-sessions)
 ;;; test-ordo-sessions.el ends here

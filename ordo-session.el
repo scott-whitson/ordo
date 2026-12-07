@@ -975,5 +975,106 @@ FROM sessions;"))
         (error (message "ordo-session: skipping stored session %s: %s"
                         id (error-message-string err)))))))
 
+;;;; Transcripts the database does not know
+;;
+;; A transcript is a session even when no row points at it: one written
+;; by an older ordo, or copied into the directory by hand.  Its header
+;; carries everything a record needs, so the pane can show it, and the
+;; shape it is registered in is the one `ordo-session-load-stored' gives
+;; a session the database does know -- `done', stale, no entries.  The
+;; directory is read, never written: picking a transcript up must not
+;; change the database, so a rename or an end is what adopts it.
+;;
+;; A redraw happens on an idle timer after every event burst, so a file
+;; that is not a transcript must cost nothing after the first look at
+;; it: what was refused is remembered with the stamp it was refused at,
+;; and a file whose stamp has not moved is neither read nor reported
+;; again.  One that has moved is read afresh, so a rename or an edit
+;; that makes it a transcript still brings it in.
+
+(defconst ordo-session--transcript-header-regexp
+  "\\`# \\(.*\\)\n\n\\(.*\\), \\([^,]*\\), started \\(.*\\)\n"
+  "Regexp matching the header `ordo-session--transcript' writes.
+Group 1 is the title, 2 the project, 3 the backend, 4 the start time.")
+
+(defconst ordo-session--transcript-header-length 512
+  "How many bytes of a transcript `ordo-session--transcript-header' reads.
+The header is the file's first two lines, so a long conversation costs
+no more to read than a short one.")
+
+(defun ordo-session--transcript-header (file)
+  "Return FILE's header as (TITLE PROJECT BACKEND CREATED), or nil.
+CREATED is the start time the header names, as `float-time'.  A file
+that does not begin with the header `ordo-session--transcript' writes,
+whose start time is not a time, or that is empty or written half way,
+gives nil: it is not a transcript."
+  (with-temp-buffer
+    (insert-file-contents file nil 0 ordo-session--transcript-header-length)
+    (goto-char (point-min))
+    (when (looking-at ordo-session--transcript-header-regexp)
+      (when-let* ((time (ignore-errors
+                          (encode-time
+                           (parse-time-string (match-string 4))))))
+        (list (match-string 1) (match-string 2) (match-string 3)
+              (float-time time))))))
+
+(defun ordo-session--adopt-transcript (file)
+  "Register transcript FILE as a session, or return nil.
+FILE is a file in `ordo-session-directory' whose session is not
+registered; see `ordo-session-adopt-transcripts'."
+  (when-let* ((header (ordo-session--transcript-header file)))
+    (condition-case err
+        (let ((session (ordo-session--make
+                        :id (file-name-base file)
+                        :backend (funcall ordo-session-backend-resolver (nth 2 header))
+                        :project (nth 1 header) :title (nth 0 header)
+                        :status 'done :created (nth 3 header)
+                        :stale t :appended 0)))
+          (puthash (ordo-session-id session) session ordo-session--registry)
+          (ordo-session--run session 'created)
+          session)
+      (error (message "ordo-session: skipping transcript %s: %s"
+                      file (error-message-string err))
+             nil))))
+
+(defvar ordo-session--refused (make-hash-table :test #'equal)
+  "Files `ordo-session-adopt-transcripts' read and would not take, by path.
+Each value is the `ordo-session--stamp' the file had when it was
+refused.  It is what keeps a redraw from reading, and reporting, a file
+that is not a transcript over and over; it is memory only, never
+written anywhere.")
+
+(defun ordo-session--stamp (file)
+  "Return FILE's modification time and size, or nil when it is gone.
+They are what tell a file from the same file before it changed, without
+reading it."
+  (when-let* ((attributes (file-attributes file)))
+    (cons (file-attribute-modification-time attributes)
+          (file-attribute-size attributes))))
+
+(defun ordo-session-adopt-transcripts ()
+  "Register every transcript of `ordo-session-directory' with no record.
+Returns how many were adopted.  Only the directory's own `*.md' files
+are read, and never a subdirectory: the dotted trash, an images
+directory and anything else below the store hold no session.  A file
+already registered is left alone, and one this refused is left alone
+until it changes, so a redraw costs a listing and a stamp per file and
+reads nothing again; see `ordo-session--refused'.  Nothing is written
+to the database at all."
+  (let ((files (ignore-errors (directory-files ordo-session-directory t)))
+        (adopted 0))
+    (dolist (file files)
+      (when (and (string-suffix-p ".md" file)
+                 (not (string-prefix-p "." (file-name-nondirectory file)))
+                 (file-regular-p file)
+                 (not (ordo-session-get (file-name-base file))))
+        (let ((stamp (ordo-session--stamp file)))
+          (unless (equal (gethash file ordo-session--refused) stamp)
+            (if (ordo-session--adopt-transcript file)
+                (progn (remhash file ordo-session--refused)
+                       (cl-incf adopted))
+              (puthash file stamp ordo-session--refused))))))
+    adopted))
+
 (provide 'ordo-session)
 ;;; ordo-session.el ends here

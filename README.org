@@ -255,6 +255,16 @@ ordo writes each session as a markdown transcript, one file per session, in
 ~~/.local/share/ordo/sessions~). It saves when a turn ends and when the session
 ends, together with a row in the database that the pane lists from.
 
+A transcript is a session even when the database has no row for it: one written
+by an older ordo, or copied into the directory. Each time the pane is drawn it
+reads the directory's own ~*.md~ files, once, and registers any it does not
+know, taking the title, the project, the backend and the start time from the
+transcript's own header. Such a session shows in the pane like any other, and
+renaming it or ending it writes the row it was missing. Nothing below the
+directory is read, so the ~images~ directory, the dotted ~.trash~ and any other
+subdirectory hold no session, and a file whose header does not parse is left
+alone rather than shown as a broken session.
+
 The ~sessions~ collection indexes that directory, so past conversations can be
 searched like any other source. It is not in ~ordo-enabled-collections~ by
 default; add ~"sessions"~ to ~:enabled-collections~ to search it without naming
