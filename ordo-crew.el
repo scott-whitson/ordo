@@ -256,7 +256,11 @@ the Lisp that answers it."
   (cdr (assoc role ordo-crew-roles)))
 
 (defun ordo-crew--text (text)
-  "Return TEXT, or the contents of the file it names when it is one."
+  "Return TEXT, or the contents of the file it names when it is one.
+TEXT that is an absolute file name and cannot be read is returned as it
+is: this function does not refuse it, because a caller that is not
+starting a member has nothing better to do with it.  A start does
+refuse it; see `ordo-crew--start-refusal'."
   (let ((file (and (file-name-absolute-p text) (expand-file-name text))))
     (if (and file (file-readable-p file))
         (with-temp-buffer (insert-file-contents file) (string-trim (buffer-string)))
@@ -267,6 +271,31 @@ the Lisp that answers it."
 Either may be an absolute file name or the text itself; no brief at
 all is the empty string."
   (ordo-crew--text (or override (plist-get (ordo-crew--role role) :brief) "")))
+
+(defun ordo-crew--unreadable (text)
+  "Return TEXT when it is a file name that cannot be read, else nil.
+Plain text is not an absolute file name, so a brief written out in the
+config is left alone."
+  (when (and (stringp text)
+             (file-name-absolute-p text)
+             (not (file-readable-p (expand-file-name text))))
+    text))
+
+(defun ordo-crew--start-refusal (member role brief)
+  "Return why MEMBER with ROLE cannot start, or nil when it can.
+A brief or protocol written as an absolute file name that cannot be
+read would reach the member as the path itself, because
+`ordo-crew--text' hands back what it could not read: the member would
+have a file name where its instructions should be, and would either
+stop and guess or work with none.  So the start is refused, and nothing
+is started.  A brief that is plain text is not a path, and starts as it
+always did."
+  (cl-loop for (what . text) in (list (cons "brief" brief)
+                                      (cons "protocol" ordo-crew-protocol))
+           for path = (ordo-crew--unreadable text)
+           when path
+           return (format "Crew not started: %s (%s) has no readable %s file at %s"
+                          member role what path)))
 
 (defun ordo-crew--intro (role member root &optional brief)
   "Return the first prompt for MEMBER, who has ROLE in ROOT's crew.
@@ -757,11 +786,18 @@ BRIEF overrides ROLE's brief.  SOCKET is the Emacs server to reach.
 FRESH non-nil gives the member a new session after each item it closes;
 see `ordo-crew--maybe-refresh'.  Nudges a failed session of the member
 was holding go to the new one.  Returns nil when the member is already
-running."
+running, and signals `user-error' when its brief or the protocol cannot
+be read; see `ordo-crew--start-refusal'."
   (let* ((root (ordo-crew--normal-root root))
          (member (ordo-crew-member-name (or name role) root)))
     (if (ordo-crew-member-session member root)
         (progn (message "%s is already running" member) nil)
+      ;; Nothing is made for a member that would be handed a path where
+      ;; its brief should be.  A member that is already running is left
+      ;; alone: it was started when the brief could still be read.
+      (when-let* ((refusal (ordo-crew--start-refusal
+                            member role (or brief (plist-get (ordo-crew--role role) :brief)))))
+        (user-error "%s" refusal))
       (let* ((held (ordo-crew--take-dead-pending member root))
              (plist (ordo-crew--role role))
              (session (ordo-session-create
@@ -867,7 +903,9 @@ Returns the new session, or nil."
 ;;;###autoload
 (defun ordo-crew-start (root roles)
   "Start crew ROLES as ordo sessions in the directory ROOT; return the sessions.
-Interactively, read ROOT and a comma-separated list of ROLES."
+A role whose brief, or a protocol, that cannot be read stops the start;
+see `ordo-crew--start-refusal'.  Interactively, read ROOT and a
+comma-separated list of ROLES."
   (interactive
    (list (read-directory-name "Crew for directory: " (ordo-crew--default-root))
          (completing-read-multiple "Roles: " (mapcar #'car ordo-crew-roles)
@@ -875,6 +913,15 @@ Interactively, read ROOT and a comma-separated list of ROLES."
   (let ((root (ordo-crew--normal-root root)))
     (dolist (role roles)
       (unless (ordo-crew--role role) (user-error "Unknown crew role: %s" role)))
+    ;; The whole list is checked before any of it starts, so a brief that
+    ;; cannot be read leaves no half-started crew behind, and the refusal
+    ;; saying nothing started is true.  `ordo-crew-start-profile' checks
+    ;; its members the same way.
+    (dolist (role roles)
+      (when-let* ((refusal (ordo-crew--start-refusal
+                            (ordo-crew-member-name role root) role
+                            (plist-get (ordo-crew--role role) :brief))))
+        (user-error "%s" refusal)))
     (let ((socket (ordo-crew--server-socket)))
       (delq nil (mapcar (lambda (role) (ordo-crew--start-member root role :socket socket))
                         roles)))))
@@ -942,6 +989,31 @@ searchable, like any past session."
       (message "Stopped %d crew member%s" (length sessions) (if (= (length sessions) 1) "" "s")))
     (length sessions)))
 
+(defun ordo-crew-running-members (root)
+  "Return the names of the members running in ROOT's crew."
+  (mapcar (lambda (session) (ordo-crew--get session :member))
+          (ordo-crew--member-sessions root)))
+
+;;;###autoload
+(defun ordo-crew-end-member (member &optional root)
+  "End MEMBER's session in ROOT's crew; return the session.
+This is the crew's own way to end one member, so nothing has to reach
+for `ordo-session-end' and wonder afterwards whether the crew still
+thinks the member runs.  The crew forgets it, so `ordo-crew-start' can
+start it again at once, and the items it still owns are offered to it
+again.  ROOT is asked for only when it is not obvious."
+  (interactive
+   (let ((root (ordo-crew--read-root "End member of crew: ")))
+     (list (completing-read "Member: " (ordo-crew-running-members root) nil t)
+           root)))
+  (let ((session (ordo-crew-member-session member root)))
+    (unless session
+      (user-error "%s is not running" member))
+    (ordo-session-end session)
+    (when (called-interactively-p 'interactive)
+      (message "Ended %s" member))
+    session))
+
 ;;;###autoload
 (defun ordo-crew-restart-profile (name &optional force)
   "Stop the crew of profile NAME, then start it again.
@@ -962,8 +1034,8 @@ unless FORCE (the prefix argument)."
 (defun ordo-crew-start-profile (name)
   "Start every member of crew profile NAME that is not already running.
 See `ordo-crew-profiles'.  The whole profile is checked first:
-a missing directory, a missing or unreadable brief, or a member name
-used twice starts nothing.  Returns the sessions started."
+a missing directory, a missing or unreadable brief or protocol, or a
+member name used twice starts nothing.  Returns the sessions started."
   (interactive
    (list (completing-read "Crew profile: " (mapcar #'car ordo-crew-profiles) nil t)))
   (let* ((profile (or (assoc name ordo-crew-profiles)
@@ -986,9 +1058,11 @@ used twice starts nothing.  Returns the sessions started."
           (unless brief
             (user-error "Crew member %s: role %s has no brief" member (plist-get spec :role)))
           ;; A brief that looks like a file name but cannot be read would
-          ;; otherwise be sent as the brief text itself.
-          (when (and (file-name-absolute-p brief) (not (file-readable-p brief)))
-            (user-error "Crew member %s: cannot read brief file %s" member brief)))))
+          ;; otherwise be sent as the brief text itself.  The whole
+          ;; profile is checked before any member starts.
+          (when-let* ((refusal (ordo-crew--start-refusal
+                                member (plist-get spec :role) brief)))
+            (user-error "%s" refusal)))))
     (let ((socket (ordo-crew--server-socket)))
       (delq nil (mapcar (lambda (spec)
                           (ordo-crew--start-member

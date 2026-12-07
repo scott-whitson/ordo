@@ -237,15 +237,68 @@ SCHEMA is the `requestedSchema', a single string question by default."
     (should-not (ordo-session-elicitations s))
     (should-not (ordo-acp--get s :held-elicitations))))
 
+(ert-deftest aac-mcp-servers-drop-an-entry-with-no-command ()
+  ;; A half-written entry has no command, and `executable-find' signals
+  ;; on nil.  This runs while the session opens, outside the
+  ;; `condition-case' that would turn a failure into a failed session,
+  ;; so the entry is left out and said once like any other it cannot
+  ;; start.
+  (let ((ordo-acp--mcp-reported nil)
+        (reported nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) reported))))
+      (should-not (ordo-acp--usable-mcp-servers
+                   (list (list :name "nocommand")
+                         (list :name "empty" :command ""))))
+      (should (= 2 (length reported)))
+      (should (cl-every (lambda (text) (string-match-p "has no command" text))
+                        reported)))))
+
 (ert-deftest aac-passes-the-mcp-servers ()
-  (aac--with-session (s '(:turns nil))
-    (aac--wait-status s 'idle)
-    (let ((servers (plist-get (plist-get (nth 1 (ordo-test-fake-log aac--log)) :params)
-                              :mcpServers)))
-      (should (= 1 (length servers)))
-      (should (equal (aref servers 0)
-                     '(:name "ordo" :command "ordo" :args ["mcp"]
-                             :env [(:name "ORDO_SOCKET" :value "ordo")]))))))
+  ;; A server that can start here, so the list under test is the list
+  ;; sent: a server whose command is not on PATH, or whose socket is not
+  ;; there, is left out, and the default would be on a host with no ordo
+  ;; daemon.  See `ordo-acp--usable-mcp-servers'.
+  (let ((ordo-session-mcp-servers '((:name "ordo" :command "sh" :args ("mcp")
+                                           :env (("ORDO_SOCKET" . "ordo")))))
+        (server-socket-dir (make-temp-file "aac-sockets" t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "ordo" server-socket-dir))
+          (aac--with-session (s '(:turns nil))
+            (aac--wait-status s 'idle)
+            (let ((servers (plist-get (plist-get (nth 1 (ordo-test-fake-log aac--log))
+                                                :params)
+                                      :mcpServers)))
+              (should (= 1 (length servers)))
+              (should (equal (aref servers 0)
+                             '(:name "ordo" :command "sh" :args ["mcp"]
+                                     :env [(:name "ORDO_SOCKET" :value "ordo")]))))))
+      (delete-directory server-socket-dir t))))
+
+(ert-deftest aac-mcp-servers-drop-only-what-cannot-start ()
+  "A server the agent cannot start is not handed to it at all."
+  (let ((ordo-acp--mcp-reported nil)
+        (server-socket-dir (make-temp-file "aac-sockets" t))
+        (reported nil)
+        (socket (list :name "ordo" :command "sh" :args '("mcp")
+                      :env '(("ORDO_SOCKET" . "ordo"))))
+        (missing (list :name "gone" :command "no-such-program-xyz" :args nil)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) reported))))
+          ;; No daemon socket yet, and no such command.
+          (should (equal (ordo-acp--usable-mcp-servers (list socket missing)) nil))
+          (should (= 2 (length reported)))
+          (should (cl-some (lambda (text) (string-match-p "no Emacs daemon" text)) reported))
+          (should (cl-some (lambda (text) (string-match-p "not on PATH" text)) reported))
+          ;; Each is said once, however many sessions ask.
+          (ordo-acp--usable-mcp-servers (list socket missing))
+          (should (= 2 (length reported)))
+          ;; With the daemon's socket there, the server is kept.
+          (with-temp-file (expand-file-name "ordo" server-socket-dir))
+          (should (equal (ordo-acp--usable-mcp-servers (list socket)) (list socket))))
+      (delete-directory server-socket-dir t))))
 
 (ert-deftest aac-chunks-coalesce-into-one-agent-entry ()
   (aac--with-session (s `(:turns ((,(aac--chunk "agent_message_chunk" "Hel")
@@ -579,8 +632,9 @@ The allow/reject menu would have sent the first allow-once option."
              :params))
 
 (ert-deftest aacp-session-mcp-servers-override ()
+  ;; A command that is on PATH, so the list under test is the list sent.
   (let ((aac--setup (lambda (s) (setf (ordo-session-mcp-servers s)
-                                      '((:name "only" :command "x"))))))
+                                      '((:name "only" :command "sh"))))))
     (aac--with-session (s '(:turns nil))
       (aac--wait-status s 'idle)
       (let ((servers (plist-get (aac--new-params) :mcpServers)))
@@ -604,7 +658,7 @@ The allow/reject menu would have sent the first allow-once option."
     (push s aac--sessions)
     (setf (ordo-session-backend-id s) "fake-1"
           (ordo-session-status s) 'done
-          (ordo-session-mcp-servers s) '((:name "only" :command "x")))
+          (ordo-session-mcp-servers s) '((:name "only" :command "sh")))
     (unwind-protect
         (progn
           (ordo-backend-resume backend s)

@@ -153,6 +153,100 @@ The first one is the end of startup, which sends the intro."
     (ordo-crew-start root '("owner"))
     (should (= (crew-test--starts) 1))))
 
+(ert-deftest crew-start-refuses-a-brief-it-cannot-read ()
+  ;; Handed the path where its brief should be, a member either stops
+  ;; and guesses or works with none, so nothing starts.
+  (crew-main-test--with root
+    (let ((ordo-crew-roles '(("owner" :brief "/no/such/brief.md"))))
+      (let ((err (should-error (ordo-crew-start root '("owner")) :type 'user-error)))
+        (should (string-match-p "\\`Crew not started" (error-message-string err)))
+        (should (string-match-p "owner@my-app" (error-message-string err)))
+        (should (string-match-p "brief file at /no/such/brief.md"
+                                (error-message-string err))))
+      (should (= 0 (crew-test--starts)))
+      (should-not (ordo-crew-member-session "owner@my-app" root)))))
+
+(ert-deftest crew-start-checks-every-role-before-starting-any ()
+  ;; The bad brief is the second role: the first must not be left
+  ;; running, or the refusal's "nothing started" is a lie and the human
+  ;; has a half-started crew he did not ask for.
+  (crew-main-test--with root
+    (let ((ordo-crew-roles '(("owner" :brief "owner text here")
+                            ("check" :brief "/no/such/brief.md"))))
+      (let ((err (should-error (ordo-crew-start root '("owner" "check"))
+                               :type 'user-error)))
+        (should (string-match-p "check@my-app" (error-message-string err)))
+        (should (string-match-p "brief file at /no/such/brief.md"
+                                (error-message-string err))))
+      (should (= 0 (crew-test--starts)))
+      (should-not (ordo-crew-member-session "owner@my-app" root))
+      (should-not (ordo-crew-member-session "check@my-app" root)))))
+
+(ert-deftest crew-start-refuses-a-protocol-it-cannot-read ()
+  (crew-main-test--with root
+    (let ((ordo-crew-protocol "/no/such/protocol.md"))
+      (let ((err (should-error (ordo-crew-start root '("owner")) :type 'user-error)))
+        (should (string-match-p "protocol file at /no/such/protocol.md"
+                                (error-message-string err))))
+      (should (= 0 (crew-test--starts))))))
+
+(ert-deftest crew-start-takes-a-brief-that-is-text ()
+  ;; Plain text is not a path, and starts as it always did.
+  (crew-main-test--with root
+    (let ((ordo-crew-roles '(("owner" :brief "Do the thing, and stop."))))
+      (let ((s (car (ordo-crew-start root '("owner")))))
+        (should s)
+        (crew-test--ready s)
+        (should (string-match-p "Do the thing, and stop\\."
+                                (car (crew-test--prompts s))))))))
+
+(ert-deftest crew-end-member-forgets-the-member ()
+  (crew-main-test--with root
+    (let ((s (car (ordo-crew-start root '("owner")))))
+      (should (gethash (ordo-session-id s) ordo-crew--members))
+      (should (eq s (ordo-crew-end-member "owner@my-app" root)))
+      ;; Nothing of the member is left behind to make the next start a
+      ;; silent no-op.
+      (should-not (gethash (ordo-session-id s) ordo-crew--members))
+      (should-not (ordo-crew-member-session "owner@my-app" root))
+      (should (eq (ordo-session-status s) 'done)))))
+
+(ert-deftest crew-end-member-refuses-a-member-that-is-not-running ()
+  (crew-main-test--with root
+    (should-error (ordo-crew-end-member "owner@my-app" root) :type 'user-error)))
+
+(ert-deftest crew-a-member-whose-session-ended-starts-again ()
+  ;; No restart of Emacs, and the items it still owns are offered again.
+  (crew-main-test--with root
+    (let* ((first (car (ordo-crew-start root '("owner"))))
+           (id (ordo-crew-queue-create root "human" :title "Work" :brief "b"
+                                       :owner "owner@my-app")))
+      (crew-test--ready first)
+      (ordo-crew-end-member "owner@my-app" root)
+      (let ((again (car (ordo-crew-start root '("owner")))))
+        (should again)
+        (should-not (eq again first))
+        (should (= 2 (crew-test--starts)))
+        (crew-test--ready again)
+        (should (string-match-p (regexp-quote id) (car (crew-test--prompts again))))))))
+
+(ert-deftest crew-a-dead-member-is-swept-while-another-is-live ()
+  ;; The sweep is per member: a live `check' must not keep a dead
+  ;; `owner' registered.
+  (crew-main-test--with root
+    (let* ((sessions (ordo-crew-start root '("owner" "check")))
+           (owner (car sessions)))
+      (should (= 2 (crew-test--starts)))
+      ;; The agent died: `failed' is not `ended', so the crew still holds
+      ;; the entry, and only liveness tells it from a running member.
+      (ordo-session-set-status owner 'failed)
+      (should (gethash (ordo-session-id owner) ordo-crew--members))
+      (should (ordo-crew-member-session "check@my-app" root))
+      (should (car (ordo-crew-start root '("owner"))))
+      (should (= 3 (crew-test--starts)))
+      (should-not (gethash (ordo-session-id owner) ordo-crew--members))
+      (should (ordo-crew-member-session "owner@my-app" root)))))
+
 (ert-deftest crew-deliver-busy-holds-until-the-turn-ends ()
   (crew-main-test--with root
     (let ((s (ordo-crew--start-member root "owner" :socket "/s")))

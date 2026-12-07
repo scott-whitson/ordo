@@ -223,6 +223,9 @@ session uses, and ~:session-project-backends~ overrides it for a project root,
 however the path is written. ~:session-mcp-servers~ lists the MCP servers each
 new or resumed session offers its agent. The default offers ordo's own search
 tools through ~ordo mcp~, so ~ordo~ must be on ~PATH~ for the agent to use them.
+A server that cannot start here is left out and said once rather than handed
+over to fail on the agent's first turn: the command must be on ~PATH~, and an
+~ORDO_SOCKET~ entry names an Emacs daemon whose socket must be there.
 ~:session-default-modes~ is an alist of backend name to mode id, applied when a
 session starts and again when it resumes. The values above are the defaults,
 apart from the project entry.
@@ -358,6 +361,17 @@ done. A past member opened from the sessions pane resumes as an ordinary
 session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
 ~crew/briefs/~.
+
+A member does not start degraded. A role or member ~:brief~, or
+~ordo-crew-protocol~, written as an absolute file name that cannot be read
+refuses the start, naming the member, its role and the path, rather than
+handing the member a path where its instructions should be. "Already running"
+means a live session, so a member whose session ended starts again without a
+restart of Emacs and is offered the items it still owns; ~M-x
+ordo-crew-end-member~ is the crew's own way to end one member. And a session
+is not offered an MCP server that cannot start: when the ordo daemon is
+absent, or ~ordo~ is not on ~PATH~, the retrieval server is left out and said
+once, instead of every member's first turn carrying a failed server.
 
 ** Models
 

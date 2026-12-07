@@ -145,6 +145,16 @@ stdio. Each crew session starts its own instance, attached through
 agent-shell's per-session `:mcp-servers`, with its environment computed when
 the session starts:
 
+**A server that cannot start is left out, not handed over.** A member is
+offered the retrieval server (`ordo-session-mcp-servers`, the `ordo mcp`
+process) as well as this one. On a host with no ordo daemon that server
+fails on the member's first turn, which reads as the member being stuck
+with nothing to do. So each server is checked before the session is
+opened: its command must be on `PATH`, and an `ORDO_SOCKET` entry names an
+Emacs daemon whose socket must be there (`server-socket-dir`). What is
+left out is said once per Emacs, not once per session, so a crew of six
+says it once. A host that has the daemon keeps the server.
+
 - `CREW_AGENT` — this member's identity (`owner@my-app`)
 - `CREW_PROJECT` — the project root
 - the Emacs server socket to reach
@@ -242,6 +252,25 @@ prompt. Every member is a **new** session (`agent-shell-session-strategy` is
 bound to `new`), never a resumed one. Nudges that arrive while a session is
 starting wait until its brief has been sent. The package does not manage git:
 bring your own worktree.
+
+Two things are checked before a member starts, because both used to fail
+silently. **A brief or protocol written as an absolute file name that
+cannot be read refuses the start** — `ordo-crew--text` hands back what it
+could not read, so the member would be given the path where its
+instructions should be, and either stop and guess or work with none. The
+message names the member, its role and the path, and nothing is started. A
+brief that is plain text is not a path and starts as it always did.
+**"Already running" means a live session, not a registry entry** — the
+check is `ordo-crew--live-p` through `ordo-crew-member-session`, so a
+member whose session ended starts again with no restart of Emacs, and the
+items it still owns are offered to it again by the intro. A session that
+failed leaves its crew entry behind, and the dead sweep
+(`ordo-crew--take-dead-pending`) forgets it when that member is next
+started, whether or not another member of the crew is live.
+
+**`ordo-crew-end-member`** ends one member's session and forgets it, so
+nothing has to reach for `ordo-session-end` and wonder afterwards whether
+the crew still thinks the member runs. `ordo-crew-stop` ends them all.
 
 **Restart and fork.** agent-shell's restart and fork reuse a member's config.
 A restarted session — nobody else holds the identity — is adopted again. A fork

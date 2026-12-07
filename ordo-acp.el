@@ -32,6 +32,9 @@
 
 (require 'cl-lib)
 (require 'jsonrpc)
+;; For `server-socket-dir', which says where an `ORDO_SOCKET' daemon's
+;; socket is.  Loading the library starts nothing.
+(require 'server)
 (require 'ordo-config)
 (require 'ordo-session)
 (require 'ordo-acp-connection)
@@ -44,7 +47,12 @@
   "MCP servers every new ACP session offers its agent.
 Each element is a plist (:name STRING :command STRING :args (STRING...)
 :env ((NAME . VALUE)...)).  The default gives the agent ordo's own search
-tools; `ordo' must be on PATH."
+tools; `ordo' must be on PATH.
+
+A server that cannot start here is left out of the session rather than
+handed to the agent to fail on: its command must be on PATH, and an
+`ORDO_SOCKET' entry names an Emacs daemon whose socket must be there.
+See `ordo-acp--usable-mcp-servers'."
   :type '(repeat (plist :key-type symbol :value-type sexp))
   :group 'ordo)
 
@@ -93,6 +101,55 @@ connection can find it.")
         :env (vconcat (mapcar (lambda (kv) (list :name (car kv) :value (cdr kv)))
                               (plist-get server :env)))))
 
+;;;; MCP servers that cannot start
+;;
+;; A server that cannot start is not a server: the agent's first turn
+;; carries its failure, and a member starts degraded without knowing it.
+;; The two ways one fails here are knowable before the session is opened,
+;; so they are checked then, and what is left out is said once.
+
+(defvar ordo-acp--mcp-reported nil
+  "MCP servers already reported as unusable, by name.")
+
+(defun ordo-acp--mcp-unusable (server)
+  "Return why SERVER cannot start, or nil when it can.
+Its command has to be a program on PATH, and an `ORDO_SOCKET' entry
+names an Emacs daemon, whose socket lives in `server-socket-dir' and has
+to be there.  A half-written entry, with no command or a command that is
+not a string, is unusable rather than a signal: this runs while a session
+is opening, outside the `condition-case' that turns a failure into a
+failed session."
+  (let ((command (plist-get server :command))
+        (socket (cdr (assoc "ORDO_SOCKET" (plist-get server :env)))))
+    (cond ((not (and (stringp command) (not (string-empty-p command))))
+           "it has no command")
+          ((not (executable-find command))
+           (format "%s is not on PATH" command))
+          ((and (stringp socket)
+                (not (file-exists-p (expand-file-name socket server-socket-dir))))
+           (format "no Emacs daemon at %s"
+                   (expand-file-name socket server-socket-dir))))))
+
+(defun ordo-acp--usable-mcp-servers (servers)
+  "Return SERVERS without the ones that cannot start, each said once.
+One notice per server per Emacs, not one per session: a crew starts
+several members, and every one of them would otherwise repeat it."
+  (cl-loop for server in servers
+           for why = (ordo-acp--mcp-unusable server)
+           if (null why)
+           collect server
+           else do (let ((name (plist-get server :name)))
+                     (unless (member name ordo-acp--mcp-reported)
+                       (push name ordo-acp--mcp-reported)
+                       (message "ordo-acp: leaving out the MCP server %s: %s" name why)))))
+
+(defun ordo-acp--mcp-servers (session)
+  "Return the MCP servers to open SESSION with.
+That is SESSION's own list, else `ordo-session-mcp-servers', minus the
+servers that cannot start; see `ordo-acp--usable-mcp-servers'."
+  (ordo-acp--usable-mcp-servers (or (ordo-session-mcp-servers session)
+                                    ordo-session-mcp-servers)))
+
 (defun ordo-acp--fail (session reason &optional error)
   "Fail SESSION for REASON, and stop its agent.
 ERROR, the JSON-RPC error (:code :message) when there is one, goes on
@@ -130,7 +187,7 @@ A -1 code means the agent died, which `ordo-acp--shutdown' reports."
    (ordo-acp--get session :conn) "session/new"
    (list :cwd (ordo-session-project session)
          :mcpServers (vconcat (mapcar #'ordo-acp--mcp-server
-                                      (or (ordo-session-mcp-servers session) ordo-session-mcp-servers))))
+                                      (ordo-acp--mcp-servers session))))
    :timeout ordo-acp--startup-timeout
    :timeout-fn (ordo-acp--startup-timeout-fn session "session/new")
    :error-fn (ordo-acp--startup-error session "session/new")
@@ -430,7 +487,7 @@ live."
        (list :sessionId (ordo-session-backend-id session)
              :cwd (ordo-session-project session)
              :mcpServers (vconcat (mapcar #'ordo-acp--mcp-server
-					  (or (ordo-session-mcp-servers session) ordo-session-mcp-servers))))
+					  (ordo-acp--mcp-servers session))))
        :timeout ordo-acp--startup-timeout
        :timeout-fn (ordo-acp--startup-timeout-fn session "session/load")
        :error-fn (ordo-acp--startup-error session "session/load")
