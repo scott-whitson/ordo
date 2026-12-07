@@ -30,4 +30,4 @@
   (339 340 agent-shell-markdown-table-border)
   (343 349 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (186 213 t) (340 341 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

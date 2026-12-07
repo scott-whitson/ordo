@@ -7,4 +7,4 @@
   (157 163 (comint-highlight-prompt comint-highlight-prompt))
   (163 175 comint-highlight-input) (247 253 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (176 203 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

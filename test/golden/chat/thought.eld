@@ -10,4 +10,4 @@
   (229 290 agent-shell-thought-body)
   (308 314 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (176 203 t) (213 290 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

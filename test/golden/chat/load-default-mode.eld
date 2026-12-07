@@ -15,4 +15,4 @@
  :invisible
  ((2 32 t) (51 143 t) (146 156 t) (178 192 t) (416 456 t) (503 529 t)
   (543 570 t))
- :header " Fake ➤ Plan ➤ project")
+ :header " t ➤ Fake ➤ Plan ➤ project")

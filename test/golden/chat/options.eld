@@ -17,4 +17,4 @@
   (513 526 comint-highlight-input) (562 568 (comint-highlight-prompt)))
  :invisible
  ((2 32 t) (51 132 t) (160 371 t) (391 434 t) (457 505 t) (527 554 t))
- :header " Fake ➤ Sonnet ➤ High ➤ project")
+ :header " t ➤ Fake ➤ Sonnet ➤ High ➤ project")

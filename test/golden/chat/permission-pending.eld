@@ -13,4 +13,4 @@
   (333 353 (:box t)) (354 374 (:box t))
   (381 387 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (179 206 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

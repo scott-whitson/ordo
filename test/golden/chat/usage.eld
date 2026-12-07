@@ -10,4 +10,4 @@
   (243 249 (comint-highlight-prompt comint-highlight-prompt))
   (249 261 comint-highlight-input) (309 315 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (151 218 t) (262 289 t)) :header
- " Fake ➤ Plan ➤ project ➤ 12k/200k (6%)")
+ " t ➤ Fake ➤ Plan ➤ project ➤ 12k/200k (6%)")

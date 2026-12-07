@@ -296,7 +296,7 @@ ARGS is the prefix argument, or nothing.  Return the new session."
     (should (equal (asp-ids) '(new new-home "/p/" "c" "a" "/q/" "b")))
     (let ((row (nth 3 (ordo-sessions--rows))))
       (should (equal (aref (cadr row) 0) "✓"))
-      (should (equal (aref (cadr row) 2) "test")))))
+      (should (string-match-p "\\`[0-9]+d\\'" (aref (cadr row) 2))))))
 
 (defun asp--save-and-reload (session)
   "Save SESSION to a store, forget it, and return its reloaded record."
@@ -586,7 +586,7 @@ ARGS is the prefix argument, or nothing.  Return the new session."
       (when (get-buffer ordo-sessions--buffer-name)
         (kill-buffer ordo-sessions--buffer-name)))))
 
-;;; Renaming, deleting and the activity column
+;;; Renaming and deleting
 
 (defmacro asp-with-pane (session &rest body)
   "Run BODY in the pane with point on SESSION's row.
@@ -682,73 +682,32 @@ type at the row the way a person would."
                                                "SELECT count(*) FROM sessions;")))))
          (delete-directory ordo-session-directory t))))))
 
-(ert-deftest asp-the-activity-cell-says-what-a-session-is-doing ()
-  (asp-with-sessions ((busy "/p/" idle 1.0) (fresh "/p/" done 0.5))
-    (setf (ordo-session-model busy) "opus")
-    (ordo-session-add-entry busy (list :type 'tool :title "Bash" :kind "execute"))
-    (setf (ordo-session-updated busy) (- (float-time) 125)
-          (ordo-session-updated fresh) (- (float-time) 5))
-    (let ((cells (delq nil (mapcar (lambda (row)
-                                     (and (ordo-session-p (car row)) (aref (cadr row) 3)))
-                                   (ordo-sessions--rows)))))
-      (should (equal (length cells) 2))
-      ;; The freshly changed session sorts first; the backend stands in
-      ;; when a session names no model.
-      (should (equal (nth 0 cells) "test · no entries · 5s"))
-      (should (equal (nth 1 cells) "opus · Tool: Bash · 2m")))))
+(ert-deftest asp-a-row-is-the-mark-the-title-and-the-age ()
+  (asp-with-sessions ((a "/p/" needs-you 1.0))
+    (dolist (row (ordo-sessions--rows))
+      (should (= 3 (length (cadr row)))))
+    (let ((row (seq-find (lambda (row) (ordo-session-p (car row)))
+                         (ordo-sessions--rows))))
+      (should (equal (aref (cadr row) 0) "◐"))
+      (should (equal (aref (cadr row) 1) "a"))
+      (should (string-match-p "\\`[0-9]+[smhd]\\'" (aref (cadr row) 2))))))
 
-(ert-deftest asp-the-activity-cuts-a-long-entry-with-an-ellipsis ()
+(ert-deftest asp-the-age-reads-in-four-units ()
   (asp-with-sessions ((a "/p/" idle 1.0))
-    (ordo-session-add-entry a (list :type 'agent :text (make-string 300 ?x)))
-    (let ((cell (ordo-sessions--activity a)))
-      (should (string-match-p "…" cell))
-      (should (< (length cell) 60)))))
+    (dolist (spec '((9 . "9s") (750 . "12m") (10800 . "3h") (172800 . "2d")))
+      (setf (ordo-session-updated a) (- (float-time) (car spec)))
+      (should (equal (ordo-sessions--age a) (cdr spec))))))
 
-(defun asp--activity-cells ()
-  "Return the activity cell of every session row the pane would draw."
-  (mapcar (lambda (row) (aref (cadr row) 3))
-          (seq-filter (lambda (row) (ordo-session-p (car row)))
-                      (ordo-sessions--rows))))
-
-(ert-deftest asp-crew-work-shows-on-the-row-and-the-queue-is-read-once ()
-  (require 'ordo-crew)
-  (asp-with-sessions ((a "/p/" idle 3.0) (b "/p/" idle 2.0) (c "/q/" idle 1.0))
-    (let ((ordo-crew-directory (file-name-as-directory (make-temp-file "asp-crew" t)))
-          (calls 0))
-      ;; A queue file on disk: the pane reads a queue, never makes one.
-      (with-temp-file (ordo-crew-queue-file "/p/"))
-      (unwind-protect
-          (cl-letf (((symbol-function 'ordo-crew-session-member)
-                     (lambda (session)
-                       (when (memq session (list a b))
-                         (format "owner@%s"
-                                 (file-name-nondirectory
-                                  (directory-file-name
-                                   (ordo-session-project session)))))))
-                    ((symbol-function 'ordo-crew-queue-list)
-                     (lambda (_root)
-                       (cl-incf calls)
-                       (list (list :id "c-1" :owner "owner@p" :state "ACTIVE")))))
-            (let ((cells (asp--activity-cells)))
-              ;; Two members in one project, so one queue read for the
-              ;; redraw; the third is nobody's member and shows no crew.
-              (should (= calls 1))
-              (should (= 3 (length cells)))
-              (should (= 2 (seq-count (lambda (cell)
-                                        (string-match-p "owner@p c-1" cell))
-                                      cells)))
-              (should (= 1 (seq-count (lambda (cell)
-                                        (not (string-match-p "owner@" cell)))
-                                      cells)))))
-        (delete-directory ordo-crew-directory t)))))
-
-(ert-deftest asp-the-row-leaves-room-for-the-activity ()
-  "The activity column needs about 100 columns, not the pane's 30.
-The pane opens narrow, so widen it to read the whole row."
-  (let ((width (+ 1 (apply #'+ (mapcar (lambda (c) (1+ (nth 1 c)))
-                                       (with-temp-buffer (ordo-sessions-mode)
-                                                         tabulated-list-format))))))
-    (should (<= 90 width 110))))
+(ert-deftest asp-a-project-heading-is-underlined-not-bold ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (let* ((rows (ordo-sessions--rows))
+           (heading (seq-find (lambda (row) (equal (car row) "/p/")) rows))
+           (face (get-text-property 0 'face (aref (cadr heading) 1))))
+      (should (= 3 (length (cadr heading))))
+      (should (eq face 'underline))
+      (should-not (eq face 'bold))
+      ;; The start rows keep the face they had.
+      (should (eq 'link (get-text-property 0 'face (aref (cadr (car rows)) 1)))))))
 
 (provide 'test-ordo-sessions)
 ;;; test-ordo-sessions.el ends here

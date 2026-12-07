@@ -2044,6 +2044,28 @@ drawn, so nothing draws them later."
       (unless (gethash (plist-get entry :id) ordo-chat--drawn)
         (puthash (plist-get entry :id) '(:skipped t) ordo-chat--drawn)))))
 
+(defun ordo-chat--shows-conversation-p ()
+  "Return non-nil when this buffer shows the session's own conversation.
+A replayed entry the restore verbosity left out is marked as drawn and
+skipped, and does not count.  One that is not a replay is drawn after
+this, and does."
+  (cl-some (lambda (entry)
+             (and (memq (plist-get entry :type) '(user agent))
+                  (or (not (plist-get entry :replayed))
+                      (let ((drawn (gethash (plist-get entry :id) ordo-chat--drawn)))
+                        (and drawn (not (plist-get drawn :skipped)))))))
+           (ordo-session-entries ordo-chat--session)))
+
+(defun ordo-chat--draw-transcript-tail ()
+  "Draw where the conversation left off, for a buffer that shows none of it.
+A session loaded from storage holds no entries, and one whose agent
+replayed a conversation the restore verbosity leaves out draws none of
+it.  Either way the last messages come from the durable transcript, so
+opening the session shows where the conversation left off."
+  (unless (ordo-chat--shows-conversation-p)
+    (dolist (entry (ordo-session-transcript-tail ordo-chat--session))
+      (ordo-chat--render entry t))))
+
 (defun ordo-chat--bootstrap-done (status)
   "Finish the bootstrap block for STATUS, then draw the entries held back.
 A session that is `idle', `working' or `needs-you' started, so the
@@ -2056,6 +2078,7 @@ reached.  Either way, entries added meanwhile are drawn, below it."
     (setq ordo-chat--bootstrapped t)
     (let ((entries (ordo-session-entries ordo-chat--session)))
       (ordo-chat--draw-replay (seq-filter (lambda (e) (plist-get e :replayed)) entries))
+      (ordo-chat--draw-transcript-tail)
       (dolist (entry entries)
         (unless (plist-get entry :replayed)
           (ordo-chat--render entry t))))))
@@ -2557,6 +2580,11 @@ options, project, session id, context used and cost, joined by \" ➤ \"."
         (cost (ordo--cost-indicator)))
     (concat
      " "
+     ;; The session's title first, so what the pane calls this session and
+     ;; what the session calls itself are the same name.
+     (propertize (ordo-session-title ordo-chat--session)
+                 'font-lock-face 'ordo-chat-session-title)
+     " ➤ "
      (propertize (capitalize (ordo-backend-name (ordo-session-backend ordo-chat--session)))
                  'font-lock-face 'ordo-buffer-name)
      (if model
@@ -2755,7 +2783,21 @@ kept, so only `ordo-shell-finish-output-hook' runs."
      (when (or ordo-chat--ready
                (not (seq-empty-p (ordo-session-commands ordo-chat--session))))
        (ordo-chat--draw-commands))
+     (ordo-chat--follow-title)
      (ordo-chat--update-header))))
+
+(defun ordo-chat--buffer-name (session)
+  "Return the chat buffer name for SESSION: its title, as the pane shows it."
+  (format "*ordo: %s*" (ordo-session-title session)))
+
+(defun ordo-chat--follow-title ()
+  "Name this buffer after the session's title, as the pane shows it.
+The agent can retitle a session, and `ordo-sessions-rename' does, so a
+buffer opened before either would otherwise keep the name it was born
+with."
+  (let ((name (ordo-chat--buffer-name ordo-chat--session)))
+    (unless (equal name (buffer-name))
+      (ordo-shell-set-buffer-name (current-buffer) name))))
 
 (defun ordo-chat--make-subscriber (buffer session)
   "Return the hook function that feeds BUFFER with events of SESSION."
@@ -3722,7 +3764,7 @@ question."
   "Return SESSION's chat buffer, creating it and drawing its entries first."
   (or (ordo-chat-buffer session)
       (with-current-buffer
-          (generate-new-buffer (format "*ordo: %s*" (ordo-session-title session)))
+          (generate-new-buffer (ordo-chat--buffer-name session))
         (ordo-chat-mode)
         (let ((prompt (ordo-chat--prompt
                        (ordo-backend-name (ordo-session-backend session)))))

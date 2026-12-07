@@ -11,4 +11,4 @@
   (259 274 agent-shell-permission-title) (275 276 agent-shell-warning)
   (276 299 agent-shell-input) (306 312 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (179 206 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

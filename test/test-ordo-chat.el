@@ -53,12 +53,116 @@ The hook is bound to nil so no other subscriber sees the events."
       (while (search-forward string nil t) (cl-incf n)))
     n))
 
+(defun ach--message-order ()
+  "Return the `msg-N' markers in the buffer, in buffer order."
+  (let (found)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "msg-[0-9]+" nil t)
+        (push (match-string-no-properties 0) found)))
+    (nreverse found)))
+
+(defmacro ach--with-stored-chat (vars entries &rest body)
+  "Run BODY with (SESSION BUFFER) bound by VARS, the buffer current.
+The session is saved holding ENTRIES, forgotten, and loaded back from
+storage as the pane loads one, so it has no entries in memory: only its
+transcript has the conversation."
+  (declare (indent 2))
+  `(ordo-test-with-temp-db
+     (let* ((ordo-session-directory (make-temp-file "ach-store" t))
+            (ordo-session--registry (make-hash-table :test #'equal))
+            (ordo-session-events-functions nil)
+            (ordo-shell-root-path ach--shell-root)
+            (ordo-chat--stream-render-interval nil)
+            (live (ordo-session-create (make-ordo-test-backend) "/proj" "t")))
+       (unwind-protect
+           (progn
+             (dolist (entry ,entries) (ordo-session-add-entry live entry))
+             (setf (ordo-session-status live) 'idle)
+             (ordo-session-save live)
+             (clrhash ordo-session--registry)
+             (let ((ordo-session-backend-resolver
+                    (lambda (_name) (make-ordo-test-backend))))
+               (ordo-session-load-stored))
+             (let* ((,(car vars) (ordo-session-get (ordo-session-id live)))
+                    (,(cadr vars) (ordo-chat-open ,(car vars))))
+               (unwind-protect (with-current-buffer ,(cadr vars) ,@body)
+                 (when (buffer-live-p ,(cadr vars)) (kill-buffer ,(cadr vars))))))
+         (delete-directory ordo-session-directory t)))))
+
 (ert-deftest ach-an-added-entry-appears ()
   (ach--with-chat (s b buf)
     (should (eq (ordo-chat-buffer s) buf))
     (should (equal (buffer-name buf) "*ordo: t*"))
     (ordo-session-add-entry s '(:type agent :text "hello there"))
     (should (string-match-p "hello there" (ach--text)))))
+
+(ert-deftest ach-the-buffer-and-the-header-carry-the-session-title ()
+  (ordo-test-with-temp-db
+    (let ((ordo-session-directory (make-temp-file "ach-titled" t)))
+      (unwind-protect
+          (ach--with-chat (s b buf)
+            (should (equal (buffer-name buf) "*ordo: t*"))
+            (should (string-prefix-p " t ➤ Test ➤ " header-line-format))
+            (ordo-session-rename s "renamed")
+            ;; The pane, the buffer and the header agree, with no copy of
+            ;; the old name left behind.
+            (should (equal (ordo-session-title s) "renamed"))
+            (should (equal (buffer-name buf) "*ordo: renamed*"))
+            (should (string-prefix-p " renamed ➤ Test ➤ " header-line-format)))
+        (delete-directory ordo-session-directory t)))))
+
+(ert-deftest ach-a-stored-session-shows-the-last-five-messages ()
+  ;; Five messages, not five entries: the tool call between them is not
+  ;; one, and neither is the earlier conversation, a thought or a notice.
+  (ach--with-stored-chat (s buf)
+      '((:type user :text "msg-1")
+        (:type agent :text "msg-2")
+        (:type tool :title "tool-A")
+        (:type user :text "msg-3")
+        (:type agent :text "msg-4")
+        (:type user :text "msg-5")
+        (:type thought :text "msg-thought")
+        (:type tool :title "tool-B")
+        (:type notice :text "msg-notice")
+        (:type agent :text "msg-6")
+        (:type user :text "msg-7")
+        (:type agent :text "msg-8"))
+    (should (equal (ach--message-order)
+                   '("msg-4" "msg-5" "msg-6" "msg-7" "msg-8")))
+    (should-not (string-match-p "tool-" (ach--text)))
+    ;; Two of the five are prompts, echoed, and the live prompt is one more.
+    (should (= 3 (ach--count "Test> ")))))
+
+(ert-deftest ach-a-stored-session-with-fewer-messages-shows-them-all ()
+  (ach--with-stored-chat (s buf)
+      '((:type user :text "msg-1") (:type agent :text "msg-2"))
+    (should (equal (ach--message-order) '("msg-1" "msg-2")))
+    (should (= 2 (ach--count "Test> ")))))
+
+(ert-deftest ach-the-tail-stands-in-when-no-conversation-is-drawn ()
+  (ach--with-chat (s b buf)
+    ;; Nothing in memory: the buffer shows no conversation yet.
+    (should-not (ordo-chat--shows-conversation-p))
+    (let* ((entry (ordo-session-add-entry s '(:type user :text "one" :replayed t)))
+           (id (plist-get entry :id)))
+      ;; A replay the restore verbosity left out shows nothing either.
+      (puthash id '(:skipped t) ordo-chat--drawn)
+      (should-not (ordo-chat--shows-conversation-p))
+      ;; One the buffer drew is the conversation.
+      (puthash id '(:fresh t) ordo-chat--drawn)
+      (should (ordo-chat--shows-conversation-p))
+      ;; And an entry that is not a replay is drawn below, so it counts.
+      (remhash id ordo-chat--drawn)
+      (plist-put entry :replayed nil)
+      (should (ordo-chat--shows-conversation-p)))))
+
+(ert-deftest ach-a-stored-session-with-no-messages-shows-none ()
+  (ach--with-stored-chat (s buf) nil
+    (should-not (ordo-session-transcript-tail s))
+    (should (equal (ach--message-order) nil))
+    ;; The live prompt is the only one in the buffer.
+    (should (= 1 (ach--count "Test> ")))))
 
 (ert-deftest ach-an-updated-entry-redraws-only-its-node ()
   (ach--with-chat (s b buf)
@@ -930,7 +1034,7 @@ CAPABILITIES are the agent's, as its startup reported them."
           (ordo-show-cost-indicator t))
       (ordo-chat--update-header)
       (should (equal (substring-no-properties header-line-format)
-                     " Test ➤ Sonnet ➤ High ➤ Plan (+1) ➤ proj ➤ sid-1 ➤ 68k/1m (7%%) ➤ $0.43"))
+                     " t ➤ Test ➤ Sonnet ➤ High ➤ Plan (+1) ➤ proj ➤ sid-1 ➤ 68k/1m (7%%) ➤ $0.43"))
       ;; Model, thought level, mode and the count open menus on a click.
       (dolist (label '("Sonnet" "High" "Plan" "(+1)"))
         (let ((map (get-text-property (string-search label header-line-format)
@@ -1059,7 +1163,7 @@ An answer is a string prefix: the first candidate it starts is chosen."
 (ert-deftest achat-set-mode-command ()
   (require 'ordo-chat-parity)
   (achat--with-agent "usage" (s log)
-    (should (string-prefix-p " Fake ➤ Default ➤ achat-agent" (achat--header)))
+    (should (string-prefix-p " t ➤ Fake ➤ Default ➤ achat-agent" (achat--header)))
     (achat--echoes (echoes)
       (achat--answering '("Plan") (ordo-chat-set-mode))
       (ordo-test-wait-until (lambda () (equal (ordo-backend-mode (ordo-session-backend s) s) "plan")))
@@ -1068,16 +1172,16 @@ An answer is a string prefix: the first candidate it starts is chosen."
       (accept-process-output nil 0.2)
       (should (= (cl-count "Session mode: Plan" echoes :test #'equal) 1)))
     (should (equal (plist-get (achat--sent log "session/set_mode") :modeId) "plan"))
-    (should (string-prefix-p " Fake ➤ Plan ➤ " (achat--header)))
+    (should (string-prefix-p " t ➤ Fake ➤ Plan ➤ " (achat--header)))
     ;; Cycling goes on to the next mode, round to the first.
     (ordo-chat-cycle-mode)
     (ordo-test-wait-until (lambda () (equal (ordo-backend-mode (ordo-session-backend s) s) "default")))
-    (should (string-prefix-p " Fake ➤ Default ➤ " (achat--header)))))
+    (should (string-prefix-p " t ➤ Fake ➤ Default ➤ " (achat--header)))))
 
 (ert-deftest achat-set-model-command ()
   (require 'ordo-chat-parity)
   (achat--with-agent "options" (s log)
-    (should (string-prefix-p " Fake ➤ Sonnet ➤ High ➤ " (achat--header)))
+    (should (string-prefix-p " t ➤ Fake ➤ Sonnet ➤ High ➤ " (achat--header)))
     (achat--echoes (echoes)
       (achat--answering '("Opus") (ordo-chat-set-model))
       (ordo-test-wait-until (lambda () (member "Model: Opus" echoes))))
@@ -1085,16 +1189,16 @@ An answer is a string prefix: the first candidate it starts is chosen."
     (should (equal (achat--sent log "session/set_config_option")
                    '(:sessionId "fake-1" :configId "model" :value "opus")))
     ;; The agent did not echo its options, so the local option follows.
-    (should (string-prefix-p " Fake ➤ Opus ➤ High ➤ " (achat--header)))
+    (should (string-prefix-p " t ➤ Fake ➤ Opus ➤ High ➤ " (achat--header)))
     (achat--echoes (echoes)
       (achat--answering '("Low") (ordo-chat-set-thought-level))
       (ordo-test-wait-until (lambda () (member "Thought level: Low" echoes))))
-    (should (string-prefix-p " Fake ➤ Opus ➤ Low ➤ " (achat--header)))
+    (should (string-prefix-p " t ➤ Fake ➤ Opus ➤ Low ➤ " (achat--header)))
     (should (equal (plist-get (achat--sent log "session/set_config_option") :configId) "effort"))
     (achat--echoes (echoes)
       (achat--answering '("Effort" "High") (ordo-chat-set-config-option))
       (ordo-test-wait-until (lambda () (member "Effort: High" echoes))))
-    (should (string-prefix-p " Fake ➤ Opus ➤ High ➤ " (achat--header)))))
+    (should (string-prefix-p " t ➤ Fake ➤ Opus ➤ High ➤ " (achat--header)))))
 
 (ert-deftest achat-agent-mode-change-echoes ()
   ;; As agent-shell on `current_mode_update': the agent switching mode

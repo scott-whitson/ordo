@@ -620,6 +620,78 @@ drown the answers in search results.  A tool call is listed by title."
            (format-time-string "%F %R" (ordo-session-created session)))
    (mapconcat #'ordo-session--entry-text (ordo-session-entries session) "")))
 
+;; Reading a transcript back.  `ordo-session--entry-text' writes each
+;; entry as one line of markdown, so a reader splits on those lines and
+;; takes what follows.  It is the other half of that writer: change the
+;; one and the other must follow.
+;;
+;; The boundary is the writer's own opening and no looser, so a message
+;; that quotes a heading keeps its body: a `## You' or `## Agent' heading
+;; is one only as a whole line with the blank line the writer puts after
+;; it, not as a line that begins that way.  Two lines of a message can
+;; still be mistaken for an entry, and cannot be told apart from one in a
+;; format that does not escape them: a line that is exactly a heading
+;; followed by a blank line, and a line that begins "- Tool: ".  Both are
+;; ceilings of the reader, not of the writer.
+
+(defconst ordo-session--transcript-entry-regexp
+  "^## \\(?:You\\|Agent\\)\n\n\\|^- Tool: "
+  "Regexp matching the opening of a transcript entry.
+It is what `ordo-session--entry-text' writes, and no more: see the
+comment above for the body lines it still cannot tell from one.")
+
+(defconst ordo-session-transcript-tail-count 5
+  "How many messages `ordo-session-transcript-tail' returns by default.")
+
+(defun ordo-session--transcript-entry (text)
+  "Return TEXT, one whole transcript entry, as an entry plist, or nil.
+TEXT begins at the entry's first line.  A tool call is nil: it is not a
+message.  See `ordo-session--entry-text' for the format written."
+  (cond
+   ((string-prefix-p "## You\n\n" text)
+    (list :type 'user :text (string-remove-suffix
+                            "\n\n" (substring text (length "## You\n\n")))))
+   ((string-prefix-p "## Agent\n\n" text)
+    (list :type 'agent :text (string-remove-suffix
+                              "\n\n" (substring text (length "## Agent\n\n")))))
+   (t nil)))
+
+(defun ordo-session-transcript-tail (session &optional count)
+  "Return SESSION's last COUNT messages, oldest first, as entry plists.
+They come from its transcript file, which holds the conversation a
+session loaded from storage no longer has in memory.  Only user and
+agent messages are returned, so COUNT counts messages rather than
+entries: a tool call, a thought or a notice is not one of them.  A
+transcript with fewer than COUNT gives what it has, and one with none
+gives none.
+
+The entries are marked `:replayed', so a display draws them as the
+history they are rather than as input typed here, and given negative
+ids, which `ordo-session-add-entry' never hands out: a display keyed by
+id then cannot confuse one of them with an entry of the session's own."
+  (let ((file (ordo-session-file session))
+        (count (or count ordo-session-transcript-tail-count))
+        messages)
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (goto-char (point-min))
+        (let (starts)
+          (while (re-search-forward ordo-session--transcript-entry-regexp nil t)
+            ;; Where the match starts, not where it ends: a heading's
+            ;; match carries the blank line after it.
+            (push (match-beginning 0) starts))
+          (setq starts (nreverse starts))
+          (while starts
+            (when-let* ((entry (ordo-session--transcript-entry
+                                (buffer-substring-no-properties
+                                 (car starts) (or (cadr starts) (point-max))))))
+              (push (plist-put entry :replayed t) messages))
+            (setq starts (cdr starts))))))
+    (cl-loop for entry in (last (nreverse messages) count)
+             for id from 1
+             collect (plist-put entry :id (- id)))))
+
 (defun ordo-session--append-transcript (session)
   "Append SESSION's entries not yet in its transcript file to it.
 Used while the session is stale: the file holds the earlier conversation,

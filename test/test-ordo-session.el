@@ -240,4 +240,64 @@
     (should-error (ordo-session-set-mode s "auto") :type 'user-error)
     (should-error (ordo-session-set-thought-level s "high") :type 'user-error)))
 
+(defmacro ases--with-transcript (entries &rest body)
+  "Run BODY with S bound to a session whose transcript holds ENTRIES.
+The transcript is written to a scratch `ordo-session-directory', and
+nothing is read back into the session's own entries."
+  (declare (indent 1))
+  `(let ((ordo-session-directory (make-temp-file "ases-transcript" t)))
+     (unwind-protect
+         (ases--with-session (b s)
+           (dolist (entry ,entries) (ordo-session-add-entry s entry))
+           (ordo-session--write-transcript s)
+           ,@body)
+       (delete-directory ordo-session-directory t))))
+
+(defun ases--tail-texts (s)
+  "Return the texts of S's transcript tail, oldest first."
+  (mapcar (lambda (e) (plist-get e :text)) (ordo-session-transcript-tail s)))
+
+(ert-deftest ases-the-transcript-tail-reads-back-what-was-written ()
+  (ases--with-transcript
+      '((:type agent :text "first\n\nwith a blank line")
+        (:type agent :text "second")
+        (:type tool :title "Bash")
+        (:type thought :text "scratch")
+        (:type notice :text "noted")
+        (:type user :text "third\n"))
+    (should (equal (ases--tail-texts s)
+                   '("first\n\nwith a blank line" "second" "third\n")))
+    ;; Drawn as history, and never keyed as an entry of its own.
+    (let ((tail (ordo-session-transcript-tail s)))
+      (should (cl-every (lambda (e) (plist-get e :replayed)) tail))
+      (should (cl-every (lambda (e) (cl-plusp (- (plist-get e :id)))) tail)))
+    (should (= 2 (length (ordo-session-transcript-tail s 2))))
+    (should-not (ordo-session-transcript-tail s 0))))
+
+(ert-deftest ases-the-transcript-tail-keeps-a-message-that-quotes-a-heading ()
+  ;; A body line that only begins like a heading is part of the message:
+  ;; the boundary is the writer's whole opening, not a prefix of it.
+  (ases--with-transcript
+      '((:type user :text "read the brief")
+        (:type agent :text "It says:\n\n## Your Job\n\nYou verify. Nothing else.")
+        (:type user :text "and the rest?")
+        (:type agent :text "done"))
+    (should (equal (ases--tail-texts s)
+                   '("read the brief"
+                     "It says:\n\n## Your Job\n\nYou verify. Nothing else."
+                     "and the rest?"
+                     "done")))))
+
+(ert-deftest ases-the-transcript-tail-cuts-at-a-quoted-tool-line ()
+  "The reader's ceiling: a body line that begins \"- Tool: \" reads as a
+tool call, because a transcript does not escape one.  A message that
+holds such a line comes back cut at it, and the rest is dropped."
+  (ases--with-transcript
+      '((:type user :text "what did it run?")
+        (:type agent :text "It ran:\n\n- Tool: read files\n\nand then stopped.")
+        (:type user :text "thanks")
+        (:type agent :text "any time"))
+    (should (equal (ases--tail-texts s)
+                   '("what did it run?" "It ran:" "thanks" "any time")))))
+
 ;;; test-ordo-session.el ends here

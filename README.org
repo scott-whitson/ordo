@@ -141,15 +141,14 @@ title of its own.
 
 ~M-x ordo-sessions~ shows a side pane on the left and selects it. Its first two
 rows start a session: "New session" in the current project and "New home
-session" in =~/=. Below them it lists every session, grouped by project. Run it
+session" in =~/=. Below them it lists every session, grouped by project, each
+project introduced by its directory as an underlined heading. Run the command
 again while the pane is selected to hide it. Sessions are ordered by when they
 last changed, newest first, both inside a project and for the projects
 themselves. Asking a question is itself a change, so a session waiting for your
 answer is normally newest and sits at the top; a session being worked on
-elsewhere can outrank a parked one. After its backend, each row says what the
-session is doing now: its model, its last entry (a tool call or a message, cut
-short with an ellipsis), how long since it last changed, and, for a crew
-member, its role and the item it is on. The first mark on each row is the
+elsewhere can outrank a parked one. A row is three cells: the status mark, the
+session's title, and how long ago the session last changed. The mark is the
 status:
 
 | Mark | Status    | Meaning                                              |
@@ -168,7 +167,7 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   resumes the agent first. On a start row it starts a session; with ~C-u~ it asks
   for the agent and model first.
 - ~R~ renames the session at point; the prompt offers the current title, and
-  the row, its transcript and its open chat buffer all follow.
+  the row, the transcript, and an open chat buffer's name and header all follow.
 - ~d~ deletes the session at point, after you confirm. Its transcript moves to
   a dated ~.trash~ directory under ~ordo-session-directory~, and its row and
   its ~sessions~ index entries go with it. A session whose agent is still
@@ -271,6 +270,16 @@ machine where that matters.
 restart, starts its agent again. If the agent offers ACP ~session/load~, ordo
 replays the stored conversation into the chat. Otherwise it stops the agent
 and opens the saved transcript read-only.
+
+A session opened from storage whose conversation the chat does not otherwise
+show falls back to its transcript, and so says where the conversation left off:
+the last five user and agent messages, in order, with tool calls, thoughts and
+notices left out. A session with fewer than five shows what it has, and one
+with none shows none.
+
+The chat buffer carries the session's title: it is the buffer's name, and it is
+shown first in the header at the top of the buffer, so the pane and the session
+call it the same thing.
 
 *** Self-improvement
 

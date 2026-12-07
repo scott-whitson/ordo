@@ -10,4 +10,4 @@
   (228 229 agent-shell-warning) (245 246 agent-shell-pending)
   (268 274 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (176 203 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

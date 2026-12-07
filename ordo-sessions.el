@@ -17,12 +17,9 @@
 ;; `ordo-sessions' shows a side pane of every session, grouped by project.
 ;; The pane is a view: it reads sessions through `ordo-session-all' and
 ;; subscribes to `ordo-session-events-functions', and never touches a
-;; session's private state.  Besides the mark and the backend, each row
-;; says what its session is doing now: the model, the last entry, how
-;; long since it last changed, and the crew role and item for a member.
-;; Nothing in a row is a file read: the crew's queues are read once per
-;; redraw, by `ordo-sessions--crew-snapshot', and every row of that
-;; redraw reuses the answer.  Sessions are ordered by their last change,
+;; session's private state.  A row is three cells and no more: the status
+;; mark, the session's title, and how long ago it last changed.  Nothing
+;; in a row is a file read.  Sessions are ordered by their last change,
 ;; newest first, within a project and for the projects themselves, so the
 ;; one being worked on sits at the top.  Events arrive in bursts (one
 ;; per streamed chunk), so the subscriber only arms a short idle timer and
@@ -193,8 +190,13 @@ session.  Return the chat buffer."
 
 (define-derived-mode ordo-sessions-mode tabulated-list-mode "ordo sessions"
   "Major mode listing every agent session, grouped by project."
-  (setq tabulated-list-format [("" 1 nil) ("Session" 16 nil) ("Backend" 8 nil)
-                               ("Activity" 68 nil)]
+  ;; Three columns and no more: the mark, the title, and the age.
+  ;; `ordo-sessions--age' renders four units, so five columns hold the
+  ;; widest of them, and the title takes what the pane's 30 columns
+  ;; leave.  A vector is self-quoting, so the format is built here.
+  (setq tabulated-list-format (vector (list "" 1 nil)
+                                      (list "Session" 22 nil)
+                                      (list "Age" 5 nil))
         tabulated-list-padding 1
         tabulated-list-entries #'ordo-sessions--rows)
   (tabulated-list-init-header)
@@ -212,15 +214,6 @@ session.  Return the chat buffer."
   "Return SESSIONS, a project's group, newest change first."
   (sort (copy-sequence sessions) #'ordo-sessions--newer-p))
 
-; The activity column.  Its four parts are what a person needs to tell
-; a working session from a stuck one at a glance: the model, the last
-; entry, the age of the last change, and the crew work when there is any.
-
-(defconst ordo-sessions--entry-width 40
-  "How much of a session's last entry the activity column shows.
-A longer entry is cut here, so a buffer dump cannot push the model, the
-age and the crew work off the row.")
-
 (defun ordo-sessions--age (session)
   "Return how long ago SESSION last changed, as a short string."
   (let* ((ago (- (float-time) (ordo-session-modified session)))
@@ -230,91 +223,19 @@ age and the crew work off the row.")
           ((< seconds 86400) (format "%dh" (/ seconds 3600)))
           (t (format "%dd" (/ seconds 86400))))))
 
-(defun ordo-sessions--doing (session)
-  "Return what SESSION is doing now: its last entry, cut short.
-A tool call is named by its title, a message by its first line.  A
-session with no entries -- one loaded from storage -- says so."
-  (let ((entry (car (last (ordo-session-entries session)))))
-    (truncate-string-to-width
-     (or (pcase (plist-get entry :type)
-           ('tool (let ((title (plist-get entry :title)))
-                    (and (stringp title) (format "Tool: %s" title))))
-           ((or 'user 'agent 'thought 'notice)
-            (when-let* ((text (plist-get entry :text)))
-              (car (split-string text "\n"))))
-           (_ (when-let* ((type (plist-get entry :type))) (format "%s" type))))
-         (if entry "an entry" "no entries"))
-     ordo-sessions--entry-width nil nil "…")))
-
-(defun ordo-sessions--model (session)
-  "Return the model SESSION runs on, else the name of its backend."
-  (or (ordo-session-model session)
-      (ordo-backend-name (ordo-session-backend session))))
-
-(defvar ordo-sessions--crew nil
-  "Crew text by session id, as taken for the redraw in progress.
-`ordo-sessions--rows' rebuilds it once per redraw.  The pane redraws on
-an idle timer after every event, so a queue read per row per redraw
-would run on every idle tick of a busy session.")
-
-(defun ordo-sessions--crew-text (session)
-  "Return SESSION's crew text -- its member name and item -- or nil.
-Read from the snapshot `ordo-sessions--rows' took for this redraw, never
-from the queue; see `ordo-sessions--crew-snapshot'."
-  (cdr (assq (ordo-session-id session) ordo-sessions--crew)))
-
-(defun ordo-sessions--crew-snapshot ()
-  "Return (SESSION-ID . TEXT) for every crew member session.
-TEXT is the member name and the item it has ACTIVE.  Each project's
-queue is read once here, never once per row or per session.  The crew
-is loaded on demand here, as the pane loads `ordo-self' for a resume."
-  (when (require 'ordo-crew nil t)
-    (let ((queues (make-hash-table :test #'equal)) out)
-      (dolist (session (ordo-session-all))
-        (when-let* ((member (ordo-crew-session-member session)))
-          (let* ((root (file-name-as-directory
-                        (expand-file-name (ordo-session-project session))))
-                 (items (let ((known (gethash root queues :unknown)))
-                          (if (not (eq known :unknown))
-                              known
-                            ;; Reading a queue makes one; a redraw -- a
-                            ;; view -- must not.  A crew with no items on
-                            ;; disk has no item to show either.
-                            (puthash root
-                                     (when (file-exists-p (ordo-crew-queue-file root))
-                                       (ordo-crew-queue-list root))
-                                     queues))))
-                 (item (seq-find (lambda (i)
-                                   (and (equal (plist-get i :owner) member)
-                                        (equal (plist-get i :state) "ACTIVE")))
-                                 items)))
-            (push (cons (ordo-session-id session)
-                        (concat member (when item
-                                         (concat " " (plist-get item :id)))))
-                  out))))
-      out)))
-
-(defun ordo-sessions--activity (session)
-  "Return the activity cell for SESSION: what it is doing right now."
-  (string-join (delq nil (list (ordo-sessions--model session)
-                               (ordo-sessions--doing session)
-                               (ordo-sessions--age session)
-                               (ordo-sessions--crew-text session)))
-               " · "))
-
 (defun ordo-sessions--row (session)
-  "Return the `tabulated-list-entries' entry for SESSION."
+  "Return the `tabulated-list-entries' entry for SESSION.
+Its three cells are the status mark, the title and the age."
   (list session
         (vector (alist-get (ordo-session-status session) ordo-sessions--marks "?")
                 (ordo-session-title session)
-                (ordo-backend-name (ordo-session-backend session))
-                (ordo-sessions--activity session))))
+                (ordo-sessions--age session))))
 
 ;; The pane is the one door to sessions, so its first two rows start them:
 ;; one in the project `ordo-session-new' offers, one in the home directory.
 (defconst ordo-sessions--actions
-  (list (list 'new (vector "+" (propertize "New session" 'face 'link) "" ""))
-        (list 'new-home (vector "+" (propertize "New home session" 'face 'link) "" "")))
+  (list (list 'new (vector "+" (propertize "New session" 'face 'link) ""))
+        (list 'new-home (vector "+" (propertize "New home session" 'face 'link) "")))
   "The pane's start rows, as `tabulated-list-entries' entries.")
 
 (defun ordo-sessions--rows ()
@@ -325,7 +246,6 @@ the session.
 Projects come first by their newest change; inside a project, newest
 change first.  Asking a question is itself a change, so a session
 waiting on the person is normally newest and sits at the top."
-  (setq ordo-sessions--crew (ordo-sessions--crew-snapshot))
   (let ((groups (make-hash-table :test #'equal)) projects
         (rows (reverse ordo-sessions--actions)))
     (dolist (session (ordo-session-all))
@@ -340,10 +260,12 @@ waiting on the person is normally newest and sits at the top."
     (setq projects (mapcar (lambda (g) (cons (car g) (ordo-sessions--sort-group (cdr g))))
                            projects))
     (dolist (group projects)
+      ;; Underlined, not bold: a project heading must not read as one of
+      ;; the session rows beneath it.
       (push (list (car group)
                   (vector "" (propertize (abbreviate-file-name (car group))
-                                         'face 'bold)
-                          "" ""))
+                                         'face 'underline)
+                          ""))
             rows)
       (dolist (session (cdr group))
         (push (ordo-sessions--row session) rows)))
@@ -431,8 +353,9 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
       (ordo-session-end session))))
 
 (defun ordo-sessions-rename ()
-  "Rename the session at point, in its row, its transcript and the pane.
-A session loaded from storage is renamed too, though it has no agent."
+  "Rename the session at point, in its row, its transcript and its viewers.
+A session loaded from storage is renamed too, though it has no agent.
+An open chat buffer follows: its name and its header carry the new title."
   (interactive)
   (when-let* ((session (ordo-sessions--session-at-point)))
     (let* ((old (ordo-session-title session))

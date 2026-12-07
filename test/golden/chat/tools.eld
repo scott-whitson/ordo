@@ -17,4 +17,4 @@
   (551 552 agent-shell-success) (553 558 agent-shell-section-heading)
   (559 571 default) (607 613 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (179 206 t) (301 589 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")

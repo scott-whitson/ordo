@@ -5,4 +5,4 @@
  ((35 36 agent-shell-warning) (37 51 agent-shell-section-heading)
   (133 134 agent-shell-error) (150 151 agent-shell-error)
   (180 191 (:box t)) (197 203 (comint-highlight-prompt)))
- :invisible ((2 32 t) (51 125 t)) :header " Fake ➤ project")
+ :invisible ((2 32 t) (51 125 t)) :header " t ➤ Fake ➤ project")

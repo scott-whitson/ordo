@@ -9,4 +9,4 @@
   (240 241 agent-shell-error) (281 292 (:box t))
   (298 304 (comint-highlight-prompt)))
  :invisible ((2 32 t) (51 132 t) (176 203 t)) :header
- " Fake ➤ project")
+ " t ➤ Fake ➤ project")
