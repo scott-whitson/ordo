@@ -362,6 +362,13 @@ session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
 ~crew/briefs/~.
 
+A claim is refused when the workspace is not on the item's recorded base: a
+dirty tree, a HEAD that does not descend from it, or a branch that is gone. A
+refused claim means the member stops and parks the item on you, with a question
+whose numbered options are land the blocking work and re-claim, proceed anyway,
+or cancel the item -- it does not work in the tree and leave the item pending
+with its work done.
+
 A member does not start degraded. A role or member ~:brief~, or
 ~ordo-crew-protocol~, written as an absolute file name that cannot be read
 refuses the start, naming the member, its role and the path, rather than

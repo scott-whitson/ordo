@@ -470,23 +470,54 @@ its parent's, so the child inherits it."
         (org-blocker-hook nil))
     (org-todo state)))
 
+(defconst ordo-crew--claim-question-options
+  "(1) land the blocking work now, then re-claim; (2) say to proceed in the dirty tree; (3) cancel this item"
+  "The options a refused-claim question ends with, answerable by number.
+They are inline in the question because `ordo-crew-queue-park' has no
+field for them, and the human's decision prompt reads them out of it.")
+
+(defun ordo-crew--claim-question (id why)
+  "Return the question to park ID on the human with, refused for WHY.
+It stands alone: the human reads it in the decision prompt, without the
+refusal it came from."
+  (format "%s cannot be claimed: %s.  Do you want: %s?"
+          id why ordo-crew--claim-question-options))
+
+(defun ordo-crew--claim-refusal (why id base)
+  "Return the message a refused claim gives, naming WHY, ID and BASE.
+A member reads this as a tool result with nothing beside it, so it says
+what to do about the refusal: stop, do not work in the tree, and park
+the item on the human.  Working in a tree a claim refused leaves the
+item PENDING with its work finished, and the queue offers it again."
+  (format "Claim refused: %s.  Item %s is still PENDING, not ACTIVE; put the workspace back on its base %s and claim again.
+
+Stop here.  Do not work in this tree, and do not claim again until its base is right: work done where a claim was refused leaves %s PENDING with its work finished, and the queue offers it again.  Park it on the human with crew_park, and wait for the answer.  The question: \"%s\"  Put this refusal in `evidence', and the item whose work is in the tree when you know which one it is."
+          why id base id (ordo-crew--claim-question id why)))
+
 (defun ordo-crew-queue-claim (root actor id)
   "ACTOR claims item ID in ROOT's queue: PENDING to ACTIVE.
 Refused when ROOT disagrees with the item's recorded base, so the work
 starts exactly where its brief says it does.  The item is left PENDING,
 so it can be claimed once the workspace is back on that base.  A claim
 by a role in `ordo-crew-clean-claim-roles' is exempt from the dirty
-case alone; see `ordo-crew--base-disagreement'."
+case alone; see `ordo-crew--base-disagreement'.
+
+The refusal is all a member has to go on, so it does not stop at naming
+the disagreement: it tells the member to stop, not to work in the tree,
+and to park the item on the human; see `ordo-crew--claim-refusal'.  Every
+disagreement reads the same way -- a dirty tree, a HEAD that does not
+descend from the base, a branch that is gone -- because what this
+changes is the refusal, never when a claim is refused."
   (ordo-crew--mutate root id 'claim
     (ordo-crew--require-owner actor)
     (ordo-crew--require-state "PENDING")
     (when-let* ((why (ordo-crew--base-disagreement root actor)))
       (ordo-crew--fail
-       "Claim refused: %s.  Item %s is still PENDING, not ACTIVE; put the \
-workspace back on its base %s%s and claim again"
-       why id (substring (ordo-crew--base-sha) 0 7)
-       (if (ordo-crew--base-branch)
-           (format " on %s" (ordo-crew--base-branch)) "")))
+       "%s"
+       (ordo-crew--claim-refusal
+        why id (concat (substring (ordo-crew--base-sha) 0 7)
+                       (if (ordo-crew--base-branch)
+                           (format " on %s" (ordo-crew--base-branch)) "")))))
     (ordo-crew--set-state "ACTIVE")
     (ordo-crew--log "claimed by %s" actor)))
 
@@ -579,11 +610,16 @@ so each item keeps an audit of what its owner was allowed to do."
 EVIDENCE, when non-blank, replaces the item's evidence.  STATUS is as for
 `ordo-crew--put-outcome'.  Parking an item that is already parked
 replaces its question: once the situation changes the old question is a
-wrong question, and a note under it is not what the decision prompt shows."
+wrong question, and a note under it is not what the decision prompt shows.
+
+A `PENDING' item may be parked too, which is how a member asks about a
+claim that was refused: the refusal leaves the item `PENDING`, so it can
+be neither worked nor claimed until the base is right, and the question
+is the move the refusal asks for."
   (when (ordo-crew--blank-p question) (ordo-crew--fail "Parking needs a question"))
   (ordo-crew--mutate root id 'park
     (ordo-crew--require-owner actor)
-    (ordo-crew--require-state "ACTIVE" "PARKED")
+    (ordo-crew--require-state "PENDING" "ACTIVE" "PARKED")
     (let ((reparked (equal (org-get-todo-state) "PARKED")))
       (org-entry-put nil "QUESTION" (ordo-crew--clean-line question))
       (ordo-crew--put-outcome status nil)

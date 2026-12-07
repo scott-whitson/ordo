@@ -128,6 +128,19 @@ Rules:
   `("check")`) is exempt from the dirty case alone: a checker verifying
   somebody else's uncommitted work finds dirt by design, while a divergent
   HEAD or a missing branch still refuses it.
+
+  **A refusal is an instruction, not a report.** A member reads the refusal as
+  a tool result with nothing beside it, and a member that decides for itself
+  works in the tree anyway: on 2026-12-07 that happened twice, and left each
+  item `PENDING` with its work finished, for the queue to offer again. So the
+  refusal tells the member to stop, not to work in the tree, and to park the
+  item on the human with the question it carries. The question's options are
+  inline -- `ordo-crew-queue-park` has no field for them, and the decision
+  prompt reads them out of the text: *"(1) land the blocking work now, then
+  re-claim; (2) say to proceed in the dirty tree; (3) cancel this item"* --
+  and the member puts the refusal in `:EVIDENCE:`. Every disagreement reads
+  the same way, because what this changes is the refusal, never when a claim
+  is refused.
 - **A done has to descend from that base.** The owner commits its work on a
   branch and hands off that commit's sha, so the sha in the hand-off line is
   a real commit and the base has something to descend from; an item that
@@ -191,7 +204,8 @@ a hand-off closes its source before it opens the new item.
 **The hand-off line.** The crew's protocol (`briefs/protocol.md`, sent after
 every member's brief; `ordo-crew-protocol`) makes agent-to-agent text
 one line of fields: `ITEM <id> | <STATE> | branch … | sha … | tests … |
-next: …`. `crew_handoff` to another member refuses a summary that is not in
+next: …`. The protocol brief states the same rule for a refused claim, and
+`crew_handoff` to another member refuses a summary that is not in
 that shape (`ordo-crew-handoff-format`; nil turns it off) and the
 refusal shows the shape, so the agent sends it again in it. A rule the tool
 holds costs no prompt and survives a model that drifts; seven briefs once

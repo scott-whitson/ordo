@@ -442,6 +442,96 @@
       (should-error (ordo-crew-queue-claim root "owner@x" id) :type 'ordo-crew-error)
       (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING")))))
 
+(defun crew-test--refusal (root actor id)
+  "Return the message a claim of ID by ACTOR was refused with, or nil.
+The error's own data, which is what the crew MCP tool result carries to
+the member, not `error-message-string', which adds a prefix and quotes
+it."
+  (condition-case err
+      (progn (ordo-crew-queue-claim root actor id) nil)
+    (ordo-crew-error (cadr err))))
+
+(defun crew-test--should-stop-and-park (why)
+  "Assert WHY, a refused claim's message, says what to do about it.
+A member reads the refusal as a tool result with nothing beside it, so
+it has to carry the whole instruction."
+  (should (string-match-p "\\`Claim refused: " why))
+  (should (string-match-p "is still PENDING, not ACTIVE" why))
+  (should (string-match-p "Stop here" why))
+  (should (string-match-p "Do not work in this tree" why))
+  (should (string-match-p "crew_park" why))
+  (should (string-match-p (regexp-quote ordo-crew--claim-question-options) why))
+  (should (string-match-p "Put this refusal in `evidence'" why)))
+
+(ert-deftest crew-queue-a-refused-claim-says-stop-and-park ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (crew-test--new root)))
+      (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
+      (let ((why (crew-test--refusal root "owner@x" id)))
+        (should (string-match-p "the working tree has uncommitted changes" why))
+        ;; The question it tells the member to park, ready to pass on.
+        (should (string-match-p
+                 (regexp-quote (ordo-crew--claim-question
+                                id "the working tree has uncommitted changes"))
+                 why))
+        (crew-test--should-stop-and-park why))
+      (delete-file (expand-file-name "scratch.txt" root))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
+
+(ert-deftest crew-queue-every-disagreement-reads-the-same-way ()
+  ;; What this changes is the refusal, never when a claim is refused.
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (crew-test--new root)))
+      (crew-test--git root "switch" "-q" "--orphan" "side")
+      (crew-test--git root "commit" "-q" "--allow-empty" "-m" "unrelated")
+      (let ((why (crew-test--refusal root "owner@x" id)))
+        (should (string-match-p "does not descend from the recorded base" why))
+        (crew-test--should-stop-and-park why))))
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (crew-test--new root)))
+      (crew-test--git root "switch" "-q" "-c" "elsewhere")
+      (crew-test--git root "branch" "-q" "-D" "main")
+      (let ((why (crew-test--refusal root "owner@x" id)))
+        (should (string-match-p "the recorded branch main is gone" why))
+        (crew-test--should-stop-and-park why)))))
+
+(ert-deftest crew-queue-a-refused-claim-parks-the-question-it-gave ()
+  ;; The loop the refusal prescribes: park with its question and its own
+  ;; text as the evidence, and the human's answer returns the item.
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let* ((id (crew-test--new root))
+           (why nil))
+      (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
+      (setq why (crew-test--refusal root "owner@x" id))
+      (should why)
+      (ordo-crew-queue-park root "owner@x" id
+                            (ordo-crew--claim-question
+                             id "the working tree has uncommitted changes")
+                            why)
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :state) "PARKED"))
+        ;; The queue collapses runs of spaces onto one, so the stored
+        ;; question is the question, cleaned.
+        (should (equal (plist-get item :question)
+                       (ordo-crew--clean-line
+                        (ordo-crew--claim-question
+                         id "the working tree has uncommitted changes"))))
+        (should (string-match-p "Stop here" (plist-get item :evidence))))
+      (should (equal (ordo-crew-queue-decide
+                      root id "1 — land the blocking work now, then re-claim")
+                     "owner@x"))
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :state) "ACTIVE"))
+        (should (equal (plist-get item :decision)
+                       "1 — land the blocking work now, then re-claim"))
+        (should (string-match-p "decided by human: 1 — land"
+                                (car (last (plist-get item :log)))))))))
+
 (ert-deftest crew-queue-claim-accepts-a-head-descending-from-the-base ()
   (crew-test--with-project root
     (crew-test--repo root)

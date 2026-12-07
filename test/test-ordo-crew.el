@@ -133,6 +133,19 @@ The first one is the end of startup, which sends the intro."
                  1))
       (should (< (string-match "You build" intro) (string-match "HAND-OFFS" intro))))))
 
+(ert-deftest crew-the-protocol-sent-states-the-refused-claim-rule ()
+  "The rule a member reads before it works, in the shipped file and in
+what the intro sends."
+  (crew-main-test--with root
+    (let ((shipped (with-temp-buffer (insert-file-contents ordo-crew-protocol)
+                                     (buffer-string)))
+          (intro (ordo-crew--intro "owner" "owner@my-app" root)))
+      (should (string-match-p "A REFUSED CLAIM\\." shipped))
+      (should (string-match-p "Do not work in the tree anyway" shipped))
+      (should (string-match-p "crew_park" shipped))
+      ;; The intro carries the file's own text, not a copy of it.
+      (should (string-match-p (regexp-quote (string-trim shipped)) intro)))))
+
 (ert-deftest crew-intro-without-protocol ()
   (crew-main-test--with root
     (let ((ordo-crew-protocol nil))

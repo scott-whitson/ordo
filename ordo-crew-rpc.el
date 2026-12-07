@@ -393,7 +393,9 @@ open item already carries this ref.")
 running turn instead of queueing it. Only for work that must change what they are doing \
 now: a declined steer interrupts their turn."))
       '("title" "brief" "owner"))
-     (ordo-crew--mcp-tool "crew_claim" "Claim an item you own: PENDING to ACTIVE."
+     (ordo-crew--mcp-tool "crew_claim" "Claim an item you own: PENDING to ACTIVE. A \
+refused claim means STOP: do not work in the tree, park the item on the human with the \
+question the refusal gives you, and wait for the answer."
                          `(:id ,s) '("id"))
      (ordo-crew--mcp-tool "crew_note" "Append a line to an item's log."
                          `(:id ,s :text ,s) '("id" "text"))

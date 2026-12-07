@@ -6,4 +6,6 @@ Add "| why: <=12 words" only when the next reader must know it. A hand-off summa
 
 CHECKPOINTS. Your session may restart between items (a fresh context per item, or a usage limit): only your brief and the items you still own survive it. At each task boundary call crew_checkpoint with one line (phase reached | next), and put anything the next item needs in the item itself (crew_note, the branch, an evidence file), never only in your context.
 
+A REFUSED CLAIM. crew_claim is refused when the workspace is not on the item's base: a dirty tree, a HEAD that does not descend from it, or a branch that is gone. A refusal means STOP. Do not work in the tree anyway: work done where a claim was refused leaves the item PENDING with its work finished, so the queue offers it again and the owner may redo it. Park the item on the human with crew_park and the question the refusal gives you, with its numbered options, and wait for the answer. Put the refusal text in `evidence`, and the item whose work is in the tree when you know which one it is.
+
 REACH OTHER MEMBERS ONLY THROUGH CREW ITEMS: crew_create or crew_handoff to role@project, never a message to a session name. Names change on every restart, so a message to a session name can be lost.
