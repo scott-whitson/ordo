@@ -51,7 +51,7 @@ agent-shell and the packages that already do them well.
 ## Design rule: nothing personal in the package
 
 Everything site-specific is a setting with a sensible default. The package
-depends only on Emacs, agent-shell, and `python3` (for the MCP program). No user
+depends only on Emacs, and on `bash` and `jq` for the MCP program. No user
 paths, hosts, repositories, theme or tab-bar assumptions. The author's own
 configuration is a consumer like any other.
 
@@ -108,20 +108,31 @@ Rules:
 - **One owner per item.** A hand-off closes the item as `HANDED` and creates a
   new item for the recipient, linked by `:PARENT:`. History stays linear.
 - **A close closes the ancestors whose work is finished.** When an item closes
-  -- `DONE`, `HANDED` or `CANCELED` -- the walk goes up `:PARENT:` and closes
-  each open ancestor with no open child left, as `HANDED`, with one log line
-  (`closed with its descendants by …`). Without it a chain whose children were
-  made with `crew_create :parent`, rather than by a hand-off that closes its
-  own parent, leaves the top claimable after its work is done, and an owner
-  scanning its `PENDING` items can be handed finished work to redo. An
-  ancestor with an open child stays exactly where it is, and so does a parked
-  one, whose question is still the human's to answer; neither has finished its
-  work, and nothing above either of them can be finished while they are open,
-  so the walk stops there. A closed ancestor is left alone and the walk goes
-  on above it, since a closed child does not hold its parent open.
+  as `DONE` or `CANCELED`, the walk goes up `:PARENT:` and closes each
+  `PENDING` ancestor with no open item left anywhere below it, as `HANDED`,
+  with one log line (`closed with its descendants by …`). Without it a chain
+  whose children were made with `crew_create :parent`, rather than by a
+  hand-off that closes its own parent, leaves the top claimable after its
+  work is done, and an owner scanning its `PENDING` items can be handed
+  finished work to redo. An ancestor with open work below it stays exactly
+  where it is, at any depth: a hand-off's new item hangs under the item it
+  closed, so the open work can be two links down. So does a parked one, whose
+  question is still the human's to answer, and an `ACTIVE` one, which its
+  owner claimed and closes itself. None has finished its work, and nothing
+  above any of them can be finished while they are open, so the walk stops
+  there, as it does at a parent the queue no longer holds. A closed ancestor
+  is left alone and the walk goes on above it, since a closed child does not
+  hold its parent open. A hand-off closes no ancestor: it closes its source
+  and opens the new item in one write, and that item is open work. A
+  `parent` that names no item in the queue is refused at the create, and so
+  is one the creator neither owns nor created, unless the creator is the
+  human: a child that closes can close its parent, so only whoever may close
+  or cancel the parent may put an item under it.
 - **Parking** sets `:QUESTION:` (a summary with numbered options inline, e.g.
-  `Options: (1) … ; (2) …`) and `:EVIDENCE:`. The human's answer is logged and
-  stored in `:DECISION:`, and the item returns to `ACTIVE`.
+  `Options: (1) … ; (2) …`) and `:EVIDENCE:`, a file to open or the text
+  itself. The human's answer is logged and stored in `:DECISION:`, and the
+  item returns to `ACTIVE`, or to `PENDING` when it was never claimed, so an
+  item parked over a refused claim has to pass the claim again.
 - **The log is append-only.** Every transition adds a timestamped line with who
   did it. Nothing is rewritten.
 - `:REF:` is free text — a ticket or roadmap id — for cross-referencing.
@@ -131,7 +142,8 @@ Rules:
   repository records neither and behaves as before. A hand-off child
   inherits its parent's base instead of reading HEAD afresh, so the checker
   is held to the same commit the owner was. `crew_claim` is refused when the
-  root's tree is dirty, its HEAD does not descend from `:BASE:`, or
+  tree of the claiming member's own directory (its profile `:directory`,
+  else the root) is dirty, its HEAD does not descend from `:BASE:`, or
   `:BASE_BRANCH:` is gone: each of those would start the work somewhere other
   than where its brief says. Descending is allowed, because another item's
   work landing moves HEAD forward and that is ordinary flow. The refusal names what disagreed and leaves the item
@@ -148,9 +160,11 @@ Rules:
   refusal tells the member to stop, not to work in the tree, and to park the
   item on the human with the question it carries. The question's options are
   inline -- `ordo-crew-queue-park` has no field for them, and the decision
-  prompt reads them out of the text: *"(1) land the blocking work now, then
-  re-claim; (2) say to proceed in the dirty tree; (3) cancel this item"* --
-  and the member puts the refusal in `:EVIDENCE:`. Every disagreement reads
+  prompt reads them out of the text: *"(1) the workspace will be put back on
+  the item's base, then re-claim; (2) cancel this item"* -- and the member
+  puts the refusal in `:EVIDENCE:`, which the decision prompt shows. The
+  answer returns the item to `PENDING`, so the re-claim meets the same
+  check; only options the queue can carry out are offered. Every disagreement reads
   the same way, because what this changes is the refusal, never when a claim
   is refused.
 - **A done has to descend from that base.** The owner commits its work on a
@@ -165,7 +179,7 @@ Rules:
 
 ## The MCP tool
 
-`bin/ordo-crew-mcp`: Python, standard library only, speaking MCP over
+`bin/ordo crew-mcp`: a shell loop over `emacsclient`, speaking MCP over
 stdio. Each crew session starts its own instance, attached through
 agent-shell's per-session `:mcp-servers`, with its environment computed when
 the session starts:
@@ -243,10 +257,10 @@ deepest first, each logged "canceled with parent"; every owner who lost
 work is told. Closed items are never touched.
 
 **Into Emacs.** Each call becomes one `emacsclient` invocation of a single fixed
-function, `ordo-crew-rpc`, whose one argument is the request as
-**base64-encoded JSON**. No Lisp is constructed from text, and nothing needs
-escaping. Emacs decodes the request, checks the verb against a fixed table,
-and dispatches.
+function, `ordo-crew-mcp-dispatch`, whose arguments are the JSON-RPC line and
+the member and project from the MCP process environment, each passed as one
+escaped string literal. Emacs parses the line, checks the tool against a
+fixed table, and dispatches.
 
 **Enforced in Emacs:**
 
@@ -559,8 +573,7 @@ own status display use the function and hook instead. `PARKED` items appear in
 |---|---|
 | `ordo-crew-directory` | `(locate-user-emacs-file "ordo-crew/")` |
 | `ordo-crew-roles` | `lead`, `owner`, `check` with shipped briefs, Claude Code |
-| `ordo-crew-mcp-program` | the package's `bin/ordo-crew-mcp` |
-| `ordo-crew-python` | `"python3"` |
+| `ordo-crew-run-regexp`, `ordo-crew-run-claim-regexp` | `nil`; a project's long run and the checkpoint that claims one |
 | `ordo-crew-protocol` | the package's `briefs/protocol.md`, sent after every brief |
 | `ordo-crew-handoff-format` | the protocol's line of fields; nil turns the check off |
 | `ordo-crew-max-returns` | `4`; times a branch may return to one member before the human decides; nil never checks |
@@ -579,7 +592,7 @@ five-minute walkthrough, and the settings.
 | Layer | How |
 |---|---|
 | Queue | ERT on temporary files: create, claim, hand off, park, decide, done. The log only grows; only the owner may act; a hand-off creates a linked item; parking requires a question; unknown ids error clearly |
-| RPC | Only known verbs; actor from the environment never the request; malformed base64 or JSON returns a clean error, not a backtrace |
+| RPC | Only known tools; actor from the environment never the request; malformed JSON returns a clean error, not a backtrace |
 | MCP program | `unittest` with piped JSON and `emacsclient` stubbed: handshake, tool list, each tool's call-through, unreachable Emacs → tool error |
 | Sessions and nudges | ERT with agent-shell stubbed: buffer naming, MCP attachment with the right identity, brief sent; busy session queued; non-empty input queued, not submitted |
 | agent-shell API | A test that the agent-shell functions crew relies on still exist |

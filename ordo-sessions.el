@@ -160,8 +160,6 @@ session.  Return the chat buffer."
       (pop-to-buffer buffer)
       buffer)))
 
-(setq ordo-session-backend-resolver #'ordo-session-make-backend)
-
 ;;;; The sessions pane
 
 (defconst ordo-sessions--buffer-name "*ordo sessions*")
@@ -175,7 +173,20 @@ session.  Return the chat buffer."
   "Non-nil once the stored sessions have been registered in this Emacs.")
 
 (defvar ordo-sessions--timer nil
-  "The pending idle timer that will redraw the pane, or nil.")
+  "The pending timer that will redraw the pane, or nil.")
+
+(defconst ordo-sessions--redraw-interval 1.0
+  "The least number of seconds between two redraws events ask for.
+An agent that streams sends an event burst many times a second, and a
+redraw sorts and prints every session.")
+
+(defvar ordo-sessions--redrawn 0
+  "When `ordo-sessions--refresh' last redrew the pane, as `float-time'.")
+
+(defvar ordo-sessions--listed nil
+  "The session directory and its modification time when it was last read.
+A redraw reads the directory again only when one of them has moved; nil
+makes the next redraw read it whatever they are.")
 
 (autoload 'ordo-self-new "ordo-self" nil t)
 
@@ -203,7 +214,26 @@ session.  Return the chat buffer."
         tabulated-list-padding 1
         tabulated-list-entries #'ordo-sessions--rows)
   (tabulated-list-init-header)
+  ;; `g' reads the directory whatever its stamp says.
+  (add-hook 'tabulated-list-revert-hook #'ordo-sessions--forget-listing nil t)
   (add-hook 'kill-buffer-hook #'ordo-sessions--unsubscribe nil t))
+
+(defun ordo-sessions--forget-listing ()
+  "Make the next redraw read `ordo-session-directory' again."
+  (setq ordo-sessions--listed nil))
+
+(defun ordo-sessions--adopt ()
+  "Adopt the transcripts the database does not know, if the store changed.
+A file added, removed or renamed moves the directory's modification
+time, so a redraw with the same stamp as the last costs one `stat' and
+lists nothing.  A file edited in place does not move it: `g' reads the
+directory regardless."
+  (let ((stamp (cons ordo-session-directory
+                     (file-attribute-modification-time
+                      (file-attributes ordo-session-directory)))))
+    (unless (equal stamp ordo-sessions--listed)
+      (ordo-session-adopt-transcripts)
+      (setq ordo-sessions--listed stamp))))
 
 (defun ordo-sessions--newer-p (a b)
   "Return non-nil when session A changed after session B."
@@ -251,10 +281,10 @@ change first.  Asking a question is itself a change, so a session
 waiting on the person is normally newest and sits at the top.
 
 Every redraw passes through here, so this is where a transcript the
-database has no row for joins the registry -- once per redraw, one read
-of `ordo-session-directory', and nothing written: see
-`ordo-session-adopt-transcripts'."
-  (ordo-session-adopt-transcripts)
+database has no row for joins the registry -- one read of
+`ordo-session-directory' each time the directory has changed, and
+nothing written: see `ordo-sessions--adopt'."
+  (ordo-sessions--adopt)
   (let ((groups (make-hash-table :test #'equal)) projects
         (rows (reverse ordo-sessions--actions)))
     (dolist (session (ordo-session-all))
@@ -282,17 +312,26 @@ of `ordo-session-directory', and nothing written: see
 
 (defun ordo-sessions--refresh ()
   "Redraw the pane now, if it still exists."
-  (setq ordo-sessions--timer nil)
+  (setq ordo-sessions--timer nil
+        ordo-sessions--redrawn (float-time))
   (when-let* ((buffer (get-buffer ordo-sessions--buffer-name)))
     (with-current-buffer buffer
       (tabulated-list-print t))))
 
 (defun ordo-sessions--on-event (_session _event _entry)
-  "Hook function: arm one redraw, however many events arrive meanwhile."
+  "Hook function: arm one redraw, however many events arrive meanwhile.
+The first event after a quiet spell redraws as soon as Emacs is idle.
+One that follows a redraw within `ordo-sessions--redraw-interval' waits
+out the rest of it, so a streaming agent redraws the pane once in that
+interval and not once a burst."
   (condition-case err
       (unless ordo-sessions--timer
-        (setq ordo-sessions--timer
-              (run-with-idle-timer 0.1 nil #'ordo-sessions--refresh)))
+        (let ((wait (- (+ ordo-sessions--redrawn ordo-sessions--redraw-interval)
+                       (float-time))))
+          (setq ordo-sessions--timer
+                (if (> wait 0)
+                    (run-with-timer wait nil #'ordo-sessions--refresh)
+                  (run-with-idle-timer 0.1 nil #'ordo-sessions--refresh)))))
     (error (message "ordo-sessions: %s" (error-message-string err)))))
 
 (defun ordo-sessions--unsubscribe ()
@@ -343,9 +382,10 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
        (let ((display-buffer-overriding-action '(display-buffer-same-window)))
          (ordo-session-new pick nil (and (eq id 'new-home) "~/"))))
       ((pred ordo-session-p)
-       ;; A `done' session has no agent.  Resuming rebuilds its entries, so
-       ;; a chat buffer drawn from the old ones is closed first.
-       (when (eq (ordo-session-status id) 'done)
+       ;; A `done' or `failed' session has no agent.  Resuming rebuilds
+       ;; its entries, so a chat buffer drawn from the old ones is closed
+       ;; first.
+       (unless (ordo-session-running-p id)
          (when-let* ((old (ordo-chat-buffer id)))
            (kill-buffer old))
          (ordo-session--resume id))
@@ -416,6 +456,7 @@ hide it."
                           (error-message-string err)))))
       (with-current-buffer buffer
         (unless (derived-mode-p 'ordo-sessions-mode) (ordo-sessions-mode))
+        (ordo-sessions--forget-listing)
         (tabulated-list-print t)
         (goto-char (point-min)))
       (add-hook 'ordo-session-events-functions #'ordo-sessions--on-event)

@@ -84,35 +84,11 @@ crashing, and still write the (now-clean) chunk."
      (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data;"))))
      (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data_embeddings;")))))))
 
-(ert-deftest ai-reindex-all-info-branch-honors-the-cap ()
-  "ordo-reindex-all's `info' branch had no bound of its own at all --
-running it embedded every node in every builtin manual unconditionally.
-A fake `ordo-info-sources' returning more sources than the cap must
-still only get `ordo-index-info-cap' of them actually indexed."
-  (ai-with-temp-db
-   (let* ((ordo-index-plan '(("builtin manuals" . info)))
-          (ordo-index-info-cap 2)
-          (fake-sources
-           (list '(:kind "info" :info-node "(m)One"
-                   :chunks ((:text "one" :line-start 1 :line-end 1)))
-                 '(:kind "info" :info-node "(m)Two"
-                   :chunks ((:text "two" :line-start 1 :line-end 1)))
-                 '(:kind "info" :info-node "(m)Three"
-                   :chunks ((:text "three" :line-start 1 :line-end 1))))))
-     (cl-letf (((symbol-function 'ordo-get-builtin-manuals) (lambda () '("m")))
-               ((symbol-function 'ordo-info-sources)
-                (lambda (_manuals &optional cap) (if cap (take cap fake-sources) fake-sources))))
-       (ordo-reindex-all))
-     (should (= 2 (caar (sqlite-select
-                         (ordo-db)
-                         "SELECT count(*) FROM sources WHERE kind = 'info';")))))))
-
 (ert-deftest ai-reindex-all-info-branch-nil-cap-means-unlimited ()
-  "A nil `ordo-index-info-cap' must index every source `ordo-info-sources'
+  "The info branch must index every source `ordo-info-sources'
 returns -- the full-ingest escape hatch has to actually be one edit."
   (ai-with-temp-db
    (let* ((ordo-index-plan '(("builtin manuals" . info)))
-          (ordo-index-info-cap nil)
           (fake-sources
            (list '(:kind "info" :info-node "(m)One"
                    :chunks ((:text "one" :line-start 1 :line-end 1)))
@@ -135,7 +111,6 @@ lets a caller (emanix/ordo-reindex, emanix/ordo-reindex-notes) rebuild
 just its own collections instead of the whole plan."
   (ai-with-temp-db
    (let* ((ordo-index-plan '(("manuals-a" . info) ("manuals-b" . info)))
-          (ordo-index-info-cap nil)
           (calls 0))
      (cl-letf (((symbol-function 'ordo-get-builtin-manuals) (lambda () '("m")))
                ((symbol-function 'ordo-info-sources)
@@ -211,24 +186,35 @@ other survives."
              (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data_fts;"))))))
        (delete-directory dir t)))))
 
+(ert-deftest ai-sync-reindex-skips-an-unreadable-source-and-does-not-prune ()
+  "One entry that cannot be read used to abort the whole synchronous
+run before anything was indexed.  It is skipped and reported, and, as on
+the asynchronous path, a pass that could not read everything prunes
+nothing: what it failed to read is not evidence of absence."
+  (ai-with-temp-db
+   (let ((dir (make-temp-file "ordo-unreadable" t)))
+     (unwind-protect
+         (let ((ordo-index-plan '(("t" . file)))
+               (ordo-collection-directory-alist `(("t" . ,dir)))
+               (real (symbol-function 'ordo--candidate-sources)))
+           (dolist (name '("a.txt" "bad.txt" "c.txt"))
+             (with-temp-file (expand-file-name name dir) (insert name "\n")))
+           (ordo-reindex-all)
+           (delete-file (expand-file-name "c.txt" dir))
+           (with-temp-file (expand-file-name "d.txt" dir) (insert "new\n"))
+           (cl-letf (((symbol-function 'ordo--candidate-sources)
+                      (lambda (kind path)
+                        (if (string-suffix-p "bad.txt" path)
+                            (error "Opening input file: no such file")
+                          (funcall real kind path)))))
+             (ordo-reindex-all))
+           (should (equal '("a.txt" "bad.txt" "c.txt" "d.txt")
+                          (sort (mapcar (lambda (r) (file-name-nondirectory (car r)))
+                                        (sqlite-select (ordo-db) "SELECT path FROM sources;"))
+                                #'string<))))
+       (delete-directory dir t)))))
+
 ;;; --- I7: priority-ordered manuals + I8: skip a missing directory ----
-
-(ert-deftest ai-prioritize-manuals-reorders-matches-first ()
-  (should (equal (ordo--prioritize-manuals '("auth" "autotype" "bash" "emacs" "elisp" "org" "zsh")
-                                          '("emacs" "elisp" "org"))
-                 '("emacs" "elisp" "org" "auth" "autotype" "bash" "zsh"))))
-
-(ert-deftest ai-prioritize-manuals-matches-gzip-suffixed-spelling ()
-  "On a host whose Info pages are gzip-compressed, `file-name-base'
-leaves a manual as e.g. \"emacs.info\" rather than \"emacs\" -- the
-priority list must still find it."
-  (should (equal (ordo--prioritize-manuals '("auth.info" "emacs.info" "elisp.info" "org.info" "zsh")
-                                          '("emacs" "elisp" "org"))
-                 '("emacs.info" "elisp.info" "org.info" "auth.info" "zsh"))))
-
-(ert-deftest ai-prioritize-manuals-tolerates-a-missing-priority-entry ()
-  (should (equal (ordo--prioritize-manuals '("auth" "bash") '("emacs" "elisp" "org"))
-                 '("auth" "bash"))))
 
 (ert-deftest ai-reindex-all-skips-a-missing-collection-directory-without-erroring ()
   "`ordo-collection-directory-alist' can name a directory absent on this

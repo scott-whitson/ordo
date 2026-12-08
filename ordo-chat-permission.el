@@ -40,6 +40,7 @@
 (require 'text-property-search)
 (require 'transient)
 (require 'ordo-session)
+(require 'ordo-chat-elicit)
 
 (declare-function ordo-chat-buffer "ordo-chat")
 (declare-function ordo-chat-allow "ordo-chat")
@@ -49,18 +50,13 @@
 (declare-function ordo-chat--diff-infos "ordo-chat")
 (declare-function ordo-chat--raw-input-command "ordo-chat")
 (declare-function ordo-chat--raw-input-file-path "ordo-chat")
-(declare-function ordo-chat-elicit--choices-p "ordo-chat-elicit")
 (defvar ordo-chat--session)
 (defvar ordo-chat-mode-map)
 
-(cl-defstruct (ordo-chat-permission--item
-               (:constructor ordo-chat-permission--item-make (session entry)))
-  "A permission request: SESSION's `permission' ENTRY.
-OVERLAY is the reminder of a deferred request."
-  session entry overlay)
-
 (defvar ordo-chat-permission--queue nil
-  "The requests waiting for an answer, oldest first.")
+  "The requests waiting for an answer, oldest first.
+Each is an `ordo-chat-elicit--item': the queue, its reminders and its
+upkeep are the ones `ordo-chat-elicit' keeps for questions.")
 
 (defvar ordo-chat-permission--current nil
   "The request the menu was last opened for.")
@@ -72,79 +68,25 @@ OVERLAY is the reminder of a deferred request."
 
 (defun ordo-chat-permission--live-p (item)
   "Return non-nil while ITEM is its session's unanswered request."
-  (when-let* ((head (car (ordo-session-permissions (ordo-chat-permission--item-session item)))))
+  (when-let* ((head (car (ordo-session-permissions (ordo-chat-elicit--item-session item)))))
     (eql (plist-get head :entry-id)
-         (plist-get (ordo-chat-permission--item-entry item) :id))))
-
-(defun ordo-chat-permission--drop (pred)
-  "Remove the queued requests PRED holds for, with their reminders."
-  (dolist (item (seq-filter pred ordo-chat-permission--queue))
-    (ordo-chat-permission--unremind item))
-  (setq ordo-chat-permission--queue (seq-remove pred ordo-chat-permission--queue)))
+         (plist-get (ordo-chat-elicit--item-entry item) :id))))
 
 (defun ordo-chat-permission--on-event (session event entry)
   "Keep the queue in step with SESSION's EVENT on ENTRY.
 A question with choices is left to `ordo-chat-elicit': answering it by
 kind would pick its first option whatever the person chose."
-  (pcase event
-    ((or 'entry-added 'entry-updated)
-     (when (and (eq (plist-get entry :type) 'permission)
-                (not (ordo-chat-elicit--choices-p (plist-get entry :options))))
-       (if (plist-get entry :answer)
-           (ordo-chat-permission--drop
-            (lambda (item) (eq (ordo-chat-permission--item-entry item) entry)))
-         (when (eq event 'entry-added)
-           (setq ordo-chat-permission--queue
-                 (append ordo-chat-permission--queue
-                         (list (ordo-chat-permission--item-make session entry))))
-           (ordo-chat-permission--schedule)))))
-    ('ended
-     (ordo-chat-permission--drop
-      (lambda (item) (eq (ordo-chat-permission--item-session item) session)))))
-  ;; The chat buffer may have redrawn a card under its reminder.
-  (dolist (item ordo-chat-permission--queue)
-    (when (and (eq (ordo-chat-permission--item-session item) session)
-               (ordo-chat-permission--item-overlay item))
-      (ordo-chat-permission--remind item))))
-
-;;;; Reminders
-
-(defun ordo-chat-permission--card-end (item)
-  "Return where ITEM's card ends in its chat buffer, which is current."
-  (let* ((tool (plist-get (ordo-chat-permission--item-entry item) :toolCall))
-         (suffix (format "-permission-%s"
-                         (or (plist-get tool :toolCallId)
-                             (format "entry-%s"
-                                     (plist-get (ordo-chat-permission--item-entry item) :id))))))
-    (save-excursion
-      (goto-char (point-max))
-      (when-let* ((match (text-property-search-backward
-                          'ordo-ui-state suffix
-                          (lambda (suffix state)
-                            (string-suffix-p suffix (or (map-elt state :qualified-id) ""))))))
-        (prop-match-end match)))))
+  (ordo-chat-elicit--track
+   'ordo-chat-permission--queue session event entry
+   (and (eq (plist-get entry :type) 'permission)
+        (not (ordo-chat-elicit--choices-p (plist-get entry :options))))
+   #'ordo-chat-permission--schedule #'ordo-chat-permission--remind))
 
 (defun ordo-chat-permission--remind (item)
   "Draw, or redraw, the reminder of deferred ITEM under its card."
-  (ordo-chat-permission--unremind item)
-  (when-let* ((buffer (ordo-chat-buffer (ordo-chat-permission--item-session item))))
-    (with-current-buffer buffer
-      (when-let* ((end (ordo-chat-permission--card-end item)))
-        (let ((overlay (make-overlay end end)))
-          (overlay-put overlay 'ordo-chat-permission t)
-          (overlay-put overlay 'after-string
-                       (concat "\n    "
-                               (propertize
-                                (substitute-command-keys
-                                 "Permission request deferred: \\<ordo-chat-mode-map>\\[ordo-chat-permission-menu-open] answers it")
-                                'face 'ordo-warning)))
-          (setf (ordo-chat-permission--item-overlay item) overlay))))))
-
-(defun ordo-chat-permission--unremind (item)
-  "Remove ITEM's reminder, if it has one."
-  (when-let* ((overlay (ordo-chat-permission--item-overlay item)))
-    (delete-overlay overlay)
-    (setf (ordo-chat-permission--item-overlay item) nil)))
+  (ordo-chat-elicit--remind-with
+   item 'ordo-chat-permission
+   "Permission request deferred: \\<ordo-chat-mode-map>\\[ordo-chat-permission-menu-open] answers it"))
 
 ;;;; Opening the menu
 
@@ -159,17 +101,13 @@ kind would pick its first option whatever the person chose."
 A deferred request waits for C-c C-p."
   (setq ordo-chat-permission--timer nil)
   (unless (transient-active-prefix)
-    (let ((buffer (window-buffer (selected-window))))
-      (when-let* ((item (seq-find (lambda (item)
-                                    (and (not (ordo-chat-permission--item-overlay item))
-                                         (eq (ordo-chat-buffer (ordo-chat-permission--item-session item))
-                                             buffer)))
-                                  ordo-chat-permission--queue)))
-        (ordo-chat-permission--open item)))))
+    (when-let* ((item (ordo-chat-elicit--next ordo-chat-permission--queue
+                                              (window-buffer (selected-window)))))
+      (ordo-chat-permission--open item))))
 
 (defun ordo-chat-permission--open (item)
   "Open the menu for ITEM."
-  (ordo-chat-permission--unremind item)
+  (ordo-chat-elicit--unremind item)
   (setq ordo-chat-permission--current item)
   (transient-setup 'ordo-chat-permission-menu))
 
@@ -180,7 +118,7 @@ it does not reopen at once."
   (when-let* ((item ordo-chat-permission--current))
     (setq ordo-chat-permission--current nil)
     (when (and (memq item ordo-chat-permission--queue)
-               (not (ordo-chat-permission--item-overlay item)))
+               (not (ordo-chat-elicit--item-overlay item)))
       (ordo-chat-permission--remind item)))
   (ordo-chat-permission--schedule))
 
@@ -191,9 +129,9 @@ it does not reopen at once."
     (unless head
       (user-error "No permission request is pending"))
     (ordo-chat-permission--open
-     (or (seq-find (lambda (item) (eq (ordo-chat-permission--item-session item) ordo-chat--session))
+     (or (seq-find (lambda (item) (eq (ordo-chat-elicit--item-session item) ordo-chat--session))
                    ordo-chat-permission--queue)
-         (ordo-chat-permission--item-make
+         (ordo-chat-elicit--item-make
           ordo-chat--session
           (seq-find (lambda (e) (eql (plist-get e :id) (plist-get head :entry-id)))
                     (ordo-session-entries ordo-chat--session)))))))
@@ -202,7 +140,7 @@ it does not reopen at once."
 
 (defun ordo-chat-permission--summary (item)
   "Return ITEM's one-line summary: tool title, kind, and command or file."
-  (let* ((entry (ordo-chat-permission--item-entry item))
+  (let* ((entry (ordo-chat-elicit--item-entry item))
          (tool (plist-get entry :toolCall))
          (raw (plist-get tool :rawInput))
          (kind (plist-get tool :kind))
@@ -222,17 +160,17 @@ it does not reopen at once."
   "Return non-nil when the current request's tool call has diffs."
   (and ordo-chat-permission--current
        (ordo-chat--diff-infos
-        (plist-get (ordo-chat-permission--item-entry ordo-chat-permission--current) :toolCall))))
+        (plist-get (ordo-chat-elicit--item-entry ordo-chat-permission--current) :toolCall))))
 
 (defun ordo-chat-permission--in-buffer (fn)
   "Call FN in the current request's chat buffer, at its card."
   (let ((item ordo-chat-permission--current))
     (unless (and item (ordo-chat-permission--live-p item))
       (user-error "That permission request is no longer pending"))
-    (with-current-buffer (or (ordo-chat-buffer (ordo-chat-permission--item-session item))
+    (with-current-buffer (or (ordo-chat-buffer (ordo-chat-elicit--item-session item))
                              (user-error "The session has no chat buffer"))
       (save-excursion
-        (when-let* ((end (ordo-chat-permission--card-end item)))
+        (when-let* ((end (ordo-chat-elicit--card-end item)))
           (goto-char (1- end)))
         (funcall fn)))))
 
@@ -284,7 +222,7 @@ choices is not a permission request: `ordo-chat-elicit-mode' asks it in
 the numbered prompt instead."
   :global t
   :group 'ordo
-  (ordo-chat-permission--drop #'always)
+  (ordo-chat-elicit--drop-from 'ordo-chat-permission--queue #'always)
   (setq ordo-chat-permission--current nil)
   (if ordo-chat-permission-mode
       (progn

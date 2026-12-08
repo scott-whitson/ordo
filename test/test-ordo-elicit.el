@@ -75,12 +75,12 @@
 
 (defun ael--item (schema &optional message)
   "Return an elicitation item holding SCHEMA and MESSAGE."
-  (let* ((session (ordo-session-create (make-ordo-test-backend) "/proj" "t"))
-         (entry (ordo-session-add-entry
-                 session (list :type 'elicitation
-                               :message (or message "Which colour?")
-                               :schema schema))))
-    (ordo-chat-elicit--item-make session entry)))
+  ;; Asked as a backend asks, so the question is the session's head: an
+  ;; answer goes only to the question its prompt was opened for.
+  (let ((session (ordo-session-create (make-ordo-test-backend) "/proj" "t")))
+    (ordo-session-request-elicitation
+     session (list :request 'r :message (or message "Which colour?") :schema schema))
+    (ordo-chat-elicit--item-make session (ordo-session-last-entry session 'elicitation))))
 
 (defun ael--reader (value)
   "Return a reader stub returning VALUE, ignoring its prompt."
@@ -486,6 +486,23 @@ Its request is a plist holding the options, as the ACP layer builds it."
       ;; the session shows is queued.
       (ael--permission session ael--choices)
       (should (= 1 (length ordo-chat-elicit--queue))))))
+
+(ert-deftest ael-an-answer-does-not-reach-a-later-question ()
+  ;; The turn ends while the prompt is open, and another question is
+  ;; asked.  What is typed then answers the first, which is gone.
+  (let* ((ordo-session-events-functions nil)
+         (item (ael--item ael--single))
+         (session (ordo-chat-elicit--item-session item)))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _)
+                 (ordo-session-turn-ended session "end_turn")
+                 (ordo-session-request-elicitation
+                  session (list :request 'later :message "Next?" :schema ael--single))
+                 "1")))
+      (ordo-chat-elicit--prompt item))
+    (should-not (ordo-test-backend-methods (ordo-session-backend session)
+                                           'answer-elicitation))
+    (should (= 1 (length (ordo-session-elicitations session))))))
 
 (provide 'test-ordo-elicit)
 ;;; test-ordo-elicit.el ends here

@@ -1406,23 +1406,10 @@ state-property range first.  User-facing toggling goes through
             (narrow-to-region (map-elt body :start) (map-elt body :end))
             (run-hooks 'ordo-ui-post-expand-fragment-at-point-hook)))))))
 
-(defun ordo-ui-collapse-fragment-by-id (namespace-id block-id)
-  "Collapse fragment with NAMESPACE-ID and BLOCK-ID."
-  (save-mark-and-excursion
-    (let ((qualified-id (format "%s-%s" namespace-id block-id)))
-      (goto-char (point-max))
-      (when (text-property-search-backward
-             'ordo-ui-state qualified-id
-             (lambda (_ state)
-               (equal (map-elt state :qualified-id) qualified-id))
-             t)
-        (ordo-ui--toggle-fragment-at-point)))))
-
 (defun ordo-ui--collapse-expanded-fragment (qualified-id)
   "Collapse QUALIFIED-ID's fragment when it is currently expanded.
 
-Unlike `ordo-ui-collapse-fragment-by-id', which toggles whatever
-state it finds, this is a no-op when the fragment is already collapsed
+This is a no-op when the fragment is already collapsed
 or no longer rendered.
 
   ;; Fragment \"ns-1\" is expanded.
@@ -1442,10 +1429,10 @@ or no longer rendered.
 (cl-defun ordo-ui-set-group-collapsed-by-id (&key namespace-id block-id collapsed no-undo)
   "Fold or unfold the group header NAMESPACE-ID/BLOCK-ID to match COLLAPSED.
 
-Unlike `ordo-ui-collapse-fragment-by-id', this sets the fold state
-rather than toggling it, so repeat calls with the same COLLAPSED are a
-no-op.  Does nothing when NAMESPACE-ID/BLOCK-ID names no rendered group
-header, or when it already matches COLLAPSED.  When NO-UNDO is non-nil,
+This sets the fold state rather than toggling it, so repeat calls
+with the same COLLAPSED are a no-op.  Does nothing when
+NAMESPACE-ID/BLOCK-ID names no rendered group header, or when it
+already matches COLLAPSED.  When NO-UNDO is non-nil,
 disable undo recording for this operation.
 
   ;; Group \"ns-grp\" is expanded.
@@ -1464,11 +1451,6 @@ disable undo recording for this operation.
                             (and collapsed t)))))
         (ordo-ui--set-group-collapsed
          :group-qualified-id qualified-id :collapsed (and collapsed t))))))
-
-(defvar-local ordo-ui--fold-toggle-state nil
-  "Current global fold state for the buffer.
-One of `expanded', `collapsed', or nil (first call — derive from buffer).
-Used by `ordo-ui-toggle-all-fragments' to alternate.")
 
 (defun ordo-ui--enclosing-fragment-position ()
   "Return position of the nearest enclosing fragment, or nil.
@@ -1547,78 +1529,6 @@ Silent no-op when no fragment exists at or after point."
               ;; of the title line instead.
               (goto-char (map-elt block :start))
             (goto-char (min origin (map-elt block :end)))))))))
-
-(defun ordo-ui--majority-collapsed-p ()
-  "Return non-nil when most navigatable fragments in the buffer are collapsed.
-Used by `ordo-ui-toggle-all-fragments' on its first invocation
-when the toggle state hasn't been established yet."
-  (save-mark-and-excursion
-    (goto-char (point-min))
-    ;; Dedup: text-property-search may visit the same qualified-id
-    ;; multiple times within a single block's propertied region.
-    (let ((collapsed 0)
-          (expanded 0)
-          (seen-ids nil)
-          next)
-      (while (setq next (text-property-search-forward
-                         'ordo-ui-state nil
-                         (lambda (_ state)
-                           (and state (map-elt state :navigatable)))
-                         t))
-        (when-let* ((start (prop-match-beginning next))
-                    (state (get-text-property start 'ordo-ui-state))
-                    (qid (map-elt state :qualified-id))
-                    ((not (member qid seen-ids))))
-          (push qid seen-ids)
-          (if (map-elt state :collapsed)
-              (setq collapsed (1+ collapsed))
-            (setq expanded (1+ expanded))))
-        (goto-char (prop-match-end next)))
-      (> collapsed expanded))))
-
-(defun ordo-ui-toggle-all-fragments ()
-  "Toggle global fold state: all-expanded ↔ all-collapsed.
-
-Iterates over every navigatable fragment in the buffer.  When the
-current global state is `expanded', all fragments are collapsed and
-state flips to `collapsed'.  Next invocation expands them all again.
-
-On first invocation (state nil), examines the buffer to derive the
-current majority state, then flips it — so the command \"does what you
-see,\" regardless of any manual folds in place.
-
-Fragments whose `:navigatable' flag is nil (e.g. inline message chunks)
-are skipped — they have no fold indicator to act on."
-  (interactive)
-  (let* ((target-collapsed
-          (pcase ordo-ui--fold-toggle-state
-            ('expanded t)
-            ('collapsed nil)
-            (_ (not (ordo-ui--majority-collapsed-p)))))
-         (origin (point))
-         ;; Dedup: text-property-search may visit the same qualified-id
-         ;; multiple times within a single block's propertied region.
-         (seen-ids nil))
-    (save-mark-and-excursion
-      (goto-char (point-min))
-      (let (next)
-        (while (setq next (text-property-search-forward
-                           'ordo-ui-state nil
-                           (lambda (_ state)
-                             (and state (map-elt state :navigatable)))
-                           t))
-          (when-let* ((start (prop-match-beginning next))
-                      (state (get-text-property start 'ordo-ui-state))
-                      (qid (map-elt state :qualified-id))
-                      ((not (member qid seen-ids))))
-            (push qid seen-ids)
-            (when (eq (map-elt state :collapsed) (not target-collapsed))
-              (goto-char start)
-              (ordo-ui--toggle-fragment-at-point)))
-          (goto-char (prop-match-end next)))))
-    (setq ordo-ui--fold-toggle-state
-          (if target-collapsed 'collapsed 'expanded))
-    (goto-char origin)))
 
 (defun ordo-ui--string-or-nil (str)
   "Return STR if it is not nil and not empty, otherwise nil."

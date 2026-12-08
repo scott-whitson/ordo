@@ -93,8 +93,8 @@ A relative PATH is taken from SESSION's project and may not leave it with
 (defun ordo-acp-fs-read (params)
   "Return (:content TEXT) for the `fs/read_text_file' request PARAMS.
 `:line' (1-based) and `:limit' select lines.  A missing file is a
-`jsonrpc-error' with code -32002."
-  (ordo-acp-fs-check params)
+`jsonrpc-error' with code -32002.  The caller has checked PARAMS with
+`ordo-acp-fs-check'."
   (let ((text (ordo-acp-fs--text (plist-get params :path)))
         (line (plist-get params :line))
         (limit (plist-get params :limit)))
@@ -145,7 +145,10 @@ write strands no text there."
     (let ((incoming (generate-new-buffer (format "*agent version of %s*"
                                                  (file-name-nondirectory path)))))
       (with-current-buffer incoming (insert content))
-      (diff-buffers buffer incoming))))
+      ;; `diff-buffers' has copied both texts to files by the time it
+      ;; returns, so the agent's copy is not left behind.
+      (unwind-protect (diff-buffers buffer incoming)
+        (kill-buffer incoming)))))
 
 (defun ordo-acp-fs--resolve (session entry content reply choice)
   "Settle the conflict ENTRY on SESSION with the person's CHOICE.
@@ -164,9 +167,8 @@ the person can still choose; the others mark ENTRY and call REPLY once.
                         (error (ordo-acp-fs--error err)))))
          (ordo-session-update-entry session id (list :answer (if failure 'error 'take)))
          (when failure
-           (ordo-session-add-entry
-            session (list :type 'notice
-                          :text (format "Could not write %s: %s" path (plist-get failure :message)))))
+           (ordo-session-notice
+            session (format "Could not write %s: %s" path (plist-get failure :message))))
          (funcall reply failure)))
       (_
        (ordo-session-update-entry session id (list :answer choice))
@@ -217,10 +219,6 @@ of each `diff' item in `:content'.  ACP arrays arrive as vectors, hence
     (delete-dups (cl-remove-if-not (lambda (p) (and (stringp p) (not (string-empty-p p))))
                                    (nreverse paths)))))
 
-(defun ordo-acp-fs--notice (session format &rest args)
-  "Add a notice entry to SESSION from FORMAT and ARGS."
-  (ordo-session-add-entry session (list :type 'notice :text (apply #'format format args))))
-
 (defun ordo-acp-fs--resolve-written (session entry choice)
   "Settle the after-the-fact conflict ENTRY on SESSION with the person's CHOICE.
 Acts on the buffer only: the agent's write already happened, so no reply
@@ -240,8 +238,9 @@ marks ENTRY `error' and adds a notice."
      ;; Take would discard text typed since the question was asked.
      ((and buffer (eq choice 'take)
            (/= (plist-get entry :tick) (with-current-buffer buffer (buffer-chars-modified-tick))))
-      (ordo-acp-fs--notice session "%s changed since the question was asked; nothing was reverted.  Choose again."
-                          path))
+      (ordo-session-notice
+       session (format "%s changed since the question was asked; nothing was reverted.  Choose again."
+                       path)))
      (t
       (let ((failure
              (if (null buffer)
@@ -266,9 +265,10 @@ marks ENTRY `error' and adds a notice."
         (ordo-session-update-entry session (plist-get entry :id)
                                   (list :answer (if failure 'error choice)))
         (when failure
-          (ordo-acp-fs--notice session (if buffer "Could not %s %s: %s" "%s %s: %s")
-                              (if buffer (if (eq choice 'keep) "save" "reload") "Nothing done for")
-                              path (plist-get failure :message))))))))
+          (ordo-session-notice
+           session (format (if buffer "Could not %s %s: %s" "%s %s: %s")
+                           (if buffer (if (eq choice 'keep) "save" "reload") "Nothing done for")
+                           path (plist-get failure :message)))))))))
 
 (defun ordo-acp-fs-after-tool (session entry)
   "Reconcile the buffers of the files the completed tool ENTRY touched.
@@ -298,8 +298,9 @@ is skipped with a notice, since the agent chose it."
               (ordo-session-set-status session 'needs-you)))
            (t (let ((inhibit-interaction t))
                 (with-current-buffer buffer (revert-buffer t t t))))))
-      (error (ordo-acp-fs--notice session "Skipped %s after the tool call: %s"
-                                 raw (error-message-string err))))))
+      (error (ordo-session-notice
+              session (format "Skipped %s after the tool call: %s"
+                              raw (error-message-string err)))))))
 
 (provide 'ordo-acp-fs)
 ;;; ordo-acp-fs.el ends here

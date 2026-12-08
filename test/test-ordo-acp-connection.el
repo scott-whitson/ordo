@@ -66,6 +66,18 @@ ON-NOTIFY is called with (METHOD PARAMS) for each notification."
                              (reverse seen))
                      '((a . 1) (b . 2)))))))
 
+(ert-deftest arf-a-handler-error-does-not-strand-the-next-message ()
+  ;; The message behind the one that failed may be the reply that ends
+  ;; the turn, and the agent may write nothing after it.
+  (arf--with-conns
+    (let* ((seen nil)
+           (conn (arf--connection '("cat") (lambda (m _p)
+                                             (when (eq m 'a) (error "Boom"))
+                                             (push m seen)))))
+      (arf--feed conn (concat "{\"jsonrpc\":\"2.0\",\"method\":\"a\",\"params\":{}}\n"
+                              "{\"jsonrpc\":\"2.0\",\"method\":\"b\",\"params\":{}}\n"))
+      (should (equal seen '(b))))))
+
 (ert-deftest arf-a-message-split-across-chunks-is-handled-once ()
   (arf--with-conns
     (let* ((seen nil)

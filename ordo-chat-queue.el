@@ -49,29 +49,14 @@
 (declare-function ordo-buffers "ordo-chat")
 (declare-function ordo--echo "ordo-chat")
 (declare-function ordo-chat--submit "ordo-chat")
-(declare-function ordo-steering-supported-p "ordo-chat")
 (declare-function ordo-chat--busy-p "ordo-chat")
 
 (defvar ordo-chat--session)
 (defvar ordo-chat--turn)
 (defvar comint-input-ring)
 
-(defcustom ordo-chat-queue-merge t
-  "Whether queued prompts are sent together as a single prompt.
-
-Prompts queued while a turn runs are typically follow-ups to the same
-instruction.  When non-nil, they are joined (separated by blank lines)
-and sent as one turn.  When nil, they are sent one turn each, in the
-order they were queued."
-  :type 'boolean
-  :group 'ordo)
-
-(cl-defun ordo-chat--queue-process-next ()
-  "Submit the next pending prompt, or all of them merged into one.
-
-Merges every pending prompt into a single prompt when
-`ordo-chat-queue-merge' is non-nil, otherwise takes just the
-first.
+(defun ordo-chat--queue-process-next ()
+  "Submit every pending prompt, merged into one.
 
 For example, given:
 
@@ -83,17 +68,12 @@ submits:
 
   sorted by size
 
-and leaves :pending-prompts empty.  With merging off, submits
-\"just the filenames\" and leaves (\"sorted by size\") pending."
+and leaves :pending-prompts empty.  The session sends them, joined by
+blank lines, as it does when a turn ends; a draft at the prompt stays
+where it is."
   (unless (derived-mode-p 'ordo-chat-mode)
     (error "Not in a shell"))
-  (when-let* ((pending (ordo-session-queue ordo-chat--session))
-              (count (if ordo-chat-queue-merge
-                         (seq-length pending)
-                       1)))
-    ;; The session sends them, joined by blank lines, as it does when a
-    ;; turn ends; a draft at the prompt stays where it is.
-    (ordo-session-send-queue ordo-chat--session count)))
+  (ordo-session-send-queue ordo-chat--session))
 
 (defun ordo-chat--queue-summary ()
   "Return the pending prompts as a numbered list, headed by their count.
@@ -249,8 +229,8 @@ agent commands when the agent has reported them."
 
 Unlike `ordo-chat-queue', the prompt reaches the agent while
 it's already working on a submitted prompt, so it can change course
-instead of finishing first.  Signals a `user-error' when a turn is running
-and the agent cannot steer -- use `ordo-chat-queue' for that one.
+instead of finishing first.  Every session can be steered: see
+`ordo-session-steer'.
 
 With no turn running there is nothing to steer into, so PROMPT is simply
 submitted and starts the next turn.
@@ -278,10 +258,6 @@ commands when the agent has reported them."
           (when (string-empty-p (string-trim prompt))
             (user-error "No prompt given"))
           (ordo-chat--submit prompt))
-      ;; Refused before reading so it costs no typing.  Support is settled at
-      ;; initialize time and cannot change while the prompt is written.
-      (unless (ordo-steering-supported-p)
-        (user-error "This agent does not support steering"))
       (when (eq (ordo-session-status ordo-chat--session) 'needs-you)
         (unless (y-or-n-p
                  "Shell is pending user action (Steering may cancel work).  Steer anyway?")
@@ -337,16 +313,9 @@ One of the functions `ordo-busy-submit-default-function' and
 One of the functions `ordo-busy-submit-default-function' and
 `ordo-busy-submit-override-function' choose between.
 
-Queues PROMPT instead when the agent cannot steer, which not all can
-\(see `ordo-steering-supported-p'), so choosing this does not mean
-an error every turn.  `ordo-prompt-steer' is the command that
-refuses outright.
-
 Steering is not additive: see `ordo-prompt-steer' for what the
 agent may drop in order to change course."
-  (if (ordo-steering-supported-p)
-      (ordo-session-steer ordo-chat--session prompt)
-    (ordo-chat--queue-enqueue :prompt prompt)))
+  (ordo-session-steer ordo-chat--session prompt))
 
 (cl-defun ordo--busy-submit (&key prompt override)
   "Submit PROMPT into the running turn, however the user has asked for.
@@ -405,9 +374,6 @@ The default `ordo-busy-submit-reroute-function'."
           (sent nil))
       (unless prompt
         (user-error "No queued prompt"))
-      ;; `ordo-busy-submit-steer' would queue it right back.
-      (unless (ordo-steering-supported-p)
-        (user-error "This agent does not support steering"))
       (unless (y-or-n-p
                (format "Steer \"%s\" instead?"
                        (truncate-string-to-width
@@ -439,7 +405,7 @@ resolving it via `ordo--shell-buffer' so this works even when
 invoked outside a shell buffer.  If the shell is busy, add PROMPT to the
 pending prompts queue.  Otherwise, submit it immediately.  Queued prompts
 are automatically sent when the current prompt completes, merged into a
-single prompt unless `ordo-chat-queue-merge' is nil.  When it is
+single prompt.  When it is
 cancelled instead, you are asked whether to continue with them.
 
 Always queues, ignoring `ordo-busy-submit-default-function'.

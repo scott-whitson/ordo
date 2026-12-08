@@ -158,3 +158,16 @@ keyword -- a fabricated id is a citation target that resolves to nothing."
   (ao2-with-org-file (concat "#+title: A page\n\n* A heading\n\n"
                              "#+id: section-not-file\n\nbody\n")
     (should (null (ordo-org-nodes-in-file ao2-file)))))
+
+(ert-deftest ao2-parsing-a-file-runs-none-of-the-operators-mode-hooks ()
+  "Indexing turned `org-mode' on in a temp buffer per file, which ran
+`org-mode-hook' and friends -- the operator's org-roam, flyspell and
+whatever else -- once per indexed file and per freshness probe."
+  (let* ((ran nil)
+         (note (lambda () (setq ran t)))
+         (org-mode-hook (list note))
+         (text-mode-hook (list note))
+         (after-change-major-mode-hook (list note))
+         (file (car (directory-files ao2-dir t "\\.org\\'"))))
+    (should (ordo-org-nodes-in-file file))
+    (should-not ran)))

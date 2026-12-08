@@ -90,7 +90,13 @@ generic can take a message first, such as a request whose reply must wait."
               (let ((line (substring (ordo-acp-connection--pending conn) 0 nl)))
                 (setf (ordo-acp-connection--pending conn)
                       (substring (ordo-acp-connection--pending conn) (1+ nl)))
-                (ordo-acp-connection--dispatch-line conn line))))
+                ;; A handler's error must not strand the whole lines
+                ;; behind it until the agent next writes: one of them may
+                ;; be the reply that ends the turn.
+                (condition-case err
+                    (ordo-acp-connection--dispatch-line conn line)
+                  (error (message "ordo-acp: error handling a message: %s"
+                                  (error-message-string err)))))))
         (setf (ordo-acp-connection--in-filter conn) nil)))))
 
 (cl-defmethod jsonrpc-connection-send ((conn ordo-acp-connection)

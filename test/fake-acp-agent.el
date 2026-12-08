@@ -18,6 +18,7 @@
 ;;    :new-error (CODE MESSAGE)        ; answer session/new with this error instead
 ;;    :mode-error (CODE MESSAGE)       ; answer session/set_mode with this error
 ;;    :config-error t                  ; answer session/set_config_option with an error
+;;    :config-exit CODE                ; exit on session/set_config_option instead
 ;;    :config-result PLIST)            ; ... else with this result (default nil)
 ;;
 ;; session/set_mode is answered with a nil result unless :mode-error.
@@ -110,6 +111,9 @@
      ((equal method "session/new")
       (fake-acp--send `(:id ,id :result ,(or (plist-get fake-acp--scenario :new-result)
                                              '(:sessionId "fake-1")))))
+     ((and (equal method "session/set_config_option")
+           (plist-get fake-acp--scenario :config-exit))
+      (kill-emacs (plist-get fake-acp--scenario :config-exit)))
      ((and (equal method "session/set_config_option")
            (plist-get fake-acp--scenario :config-error))
       (fake-acp--send `(:id ,id :error (:code -32602 :message "bad model"))))

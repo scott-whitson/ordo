@@ -121,6 +121,37 @@ restores the old table rather than leaving half of one."
        (should-error (ordo-recalculate-embeddings)))
      (should (= 2 (length (are--knn-ids)))))))
 
+(ert-deftest are-recalculate-keeps-up-with-writes-made-while-it-runs ()
+  "The recalculation runs for hours in a child while the parent's watcher
+keeps indexing.  Staging was a snapshot from the start and the swap
+replaced `data_embeddings' wholesale: a chunk written meanwhile lost its
+vector, a deleted one left a vector naming no chunk, and a replaced
+source's freed rowid kept the vector of the text it used to hold."
+  (ordo-test-with-temp-db
+   (are--seed-chunks)
+   (let ((embedded nil) (raced nil))
+     (cl-letf (((symbol-function 'ordo-embeddings)
+                (lambda (texts)
+                  (setq embedded (append texts embedded))
+                  (unless raced
+                    (setq raced t)
+                    ;; `beta' holds the highest rowid; deleting it and
+                    ;; inserting hands the same rowid to `gamma'.
+                    (sqlite-execute (ordo-db) "DELETE FROM data WHERE chunk = 'alpha';")
+                    (sqlite-execute (ordo-db) "DELETE FROM data WHERE chunk = 'beta';")
+                    (let ((sid (ordo-source-upsert
+                                '(:kind "file" :path "/tmp/are-new.nix" :hash "h"))))
+                      (sqlite-execute
+                       (ordo-db)
+                       (format "INSERT INTO data (source_id, chunk) VALUES (%d, 'gamma');"
+                               sid))))
+                  (are--fake-embeddings texts))))
+       (ordo-recalculate-embeddings))
+     (should (member "gamma" embedded))
+     (should (equal (sqlite-select (ordo-db) "SELECT id FROM data ORDER BY id;")
+                    (sqlite-select (ordo-db)
+                                   "SELECT rowid FROM data_embeddings ORDER BY rowid;"))))))
+
 (ert-deftest are-a-changed-embedder-is-refused-until-recalculated ()
   "A query embedded by one model against vectors from another is not an error
 to sqlite-vec when the widths agree.  The refusal names the fix."

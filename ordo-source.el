@@ -78,7 +78,10 @@ found\"."
   (if (and root (file-directory-p root))
       (with-temp-buffer
         (let ((status (call-process "grep" nil (list t t) nil "-rl" "--include=*.nix"
-                                     (format "%s" option) root)))
+                                     ;; -F and -e: OPTION is link text, not a
+                                     ;; pattern, and one starting with `-'
+                                     ;; must not be read as a flag.
+                                     "-F" "-e" (format "%s" option) "--" root)))
           (cond
            ((eq status 0)
             (find-file (car (split-string (buffer-string) "\n" t))))

@@ -603,7 +603,8 @@ it has to carry the whole instruction."
 
 (ert-deftest crew-queue-a-refused-claim-parks-the-question-it-gave ()
   ;; The loop the refusal prescribes: park with its question and its own
-  ;; text as the evidence, and the human's answer returns the item.
+  ;; text as the evidence, and the human's answer returns the item to
+  ;; PENDING, so "then re-claim" is true and the claim's check runs again.
   (crew-test--with-project root
     (crew-test--repo root)
     (let* ((id (crew-test--new root))
@@ -624,15 +625,18 @@ it has to carry the whole instruction."
                         (ordo-crew--claim-question
                          id "the working tree has uncommitted changes"))))
         (should (string-match-p "Stop here" (plist-get item :evidence))))
-      (should (equal (ordo-crew-queue-decide
-                      root id "1 — land the blocking work now, then re-claim")
+      (should (equal (ordo-crew-queue-decide root id "1 — put back, then re-claim")
                      "owner@x"))
       (let ((item (ordo-crew-queue-get root id)))
-        (should (equal (plist-get item :state) "ACTIVE"))
-        (should (equal (plist-get item :decision)
-                       "1 — land the blocking work now, then re-claim"))
-        (should (string-match-p "decided by human: 1 — land"
-                                (car (last (plist-get item :log)))))))))
+        (should (equal (plist-get item :state) "PENDING"))
+        (should (equal (plist-get item :decision) "1 — put back, then re-claim"))
+        (should (string-match-p "decided by human: 1 — put back"
+                                (car (last (plist-get item :log))))))
+      ;; The answer is no way round the check: still dirty, still refused.
+      (should (crew-test--refusal root "owner@x" id))
+      (delete-file (expand-file-name "scratch.txt" root))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (should (equal (crew-test--state root id) "ACTIVE")))))
 
 (ert-deftest crew-queue-claim-accepts-a-head-descending-from-the-base ()
   (crew-test--with-project root
@@ -762,5 +766,200 @@ it has to carry the whole instruction."
           (id (ordo-crew-queue-create root "human" :title "T" :owner "check@x")))
       (write-region "scratch\n" nil (expand-file-name "scratch.txt" root))
       (should-error (ordo-crew-queue-claim root "check@x" id) :type 'ordo-crew-error))))
+
+;;; Review of 2026-12-07
+
+(ert-deftest crew-queue-a-hand-off-under-a-parent-leaves-the-parent-open ()
+  ;; The walk ran before the hand-off's new item existed, so the parent
+  ;; closed "with its descendants" while the checker's item was PENDING.
+  (crew-test--with-project root
+    (let* ((parent (crew-test--new root "lead@x"))
+           (build (crew-test--child root parent)))
+      (ordo-crew-queue-claim root "owner@x" build)
+      (let ((check (ordo-crew-queue-handoff root "owner@x" build "check@x" "s")))
+        (should (equal (crew-test--state root parent) "PENDING"))
+        (ordo-crew-queue-claim root "check@x" check)
+        (ordo-crew-queue-done root "check@x" check "good")
+        (should (equal (crew-test--state root parent) "HANDED"))))))
+
+(ert-deftest crew-queue-an-open-grandchild-holds-the-top-open ()
+  ;; A hand-off's item hangs under the item it closed, so open work can be
+  ;; two links below a parent whose direct children are all closed.
+  (crew-test--with-project root
+    (let* ((top (crew-test--new root "lead@x"))
+           (first (crew-test--child root top))
+           (second (crew-test--child root top)))
+      (ordo-crew-queue-claim root "owner@x" first)
+      (ordo-crew-queue-handoff root "owner@x" first "check@x" "s")
+      (crew-test--finish root second)
+      (should (equal (crew-test--state root top) "PENDING")))))
+
+(ert-deftest crew-queue-an-active-ancestor-is-its-owners-to-close ()
+  (crew-test--with-project root
+    (let ((top (crew-test--new root "lead@x")))
+      (ordo-crew-queue-claim root "lead@x" top)
+      (crew-test--finish root (crew-test--child root top))
+      (should (equal (crew-test--state root top) "ACTIVE"))
+      (ordo-crew-queue-done root "lead@x" top "all in")
+      (should (equal (crew-test--state root top) "DONE")))))
+
+(ert-deftest crew-queue-a-parent-the-queue-lacks-cannot-strand-an-item ()
+  ;; A typo is refused at the create.  A parent that was archived ends the
+  ;; walk; it used to fail every close of the child, a cancel included.
+  (crew-test--with-project root
+    (should-error (crew-test--child root "c-typo") :type 'ordo-crew-error)
+    (let ((build (crew-test--new root)))
+      (ordo-crew-queue-claim root "owner@x" build)
+      (let ((check (ordo-crew-queue-handoff root "owner@x" build "check@x" "s")))
+        (crew-test--age root build 30)
+        (should (= (ordo-crew-queue-archive root) 1))
+        (ordo-crew-queue-claim root "check@x" check)
+        (ordo-crew-queue-done root "check@x" check "good")
+        (should (equal (crew-test--state root check) "DONE"))))))
+
+(ert-deftest crew-queue-a-failed-hand-off-leaves-the-source-active ()
+  ;; One write: the source is not left HANDED with no item after it.
+  (crew-test--with-project root
+    (let ((id (crew-test--new root)))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (cl-letf (((symbol-function 'ordo-crew--put-base) (lambda (&rest _) (error "Disk full"))))
+        (should-error (ordo-crew-queue-handoff root "owner@x" id "check@x" "s")))
+      (should (equal (crew-test--state root id) "ACTIVE"))
+      (should (= (length (ordo-crew-queue-list root)) 1)))))
+
+(ert-deftest crew-queue-a-claim-is-checked-in-the-members-own-worktree ()
+  ;; Dirt in the crew root is not the lane's, and dirt in the lane is.
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let* ((lane (file-name-as-directory (make-temp-file "crew-lane" t)))
+           (ordo-crew-queue-workdir-function
+            (lambda (member _root) (and (equal member "owner@x") lane)))
+           (id (crew-test--new root)))
+      (delete-directory lane)
+      (crew-test--git root "worktree" "add" "-q" "-b" "lane" lane)
+      (write-region "x" nil (expand-file-name "root-dirt.txt" root))
+      (write-region "x" nil (expand-file-name "lane-dirt.txt" lane))
+      (should (string-match-p "uncommitted" (crew-test--refusal root "owner@x" id)))
+      (delete-file (expand-file-name "lane-dirt.txt" lane))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (should (equal (crew-test--state root id) "ACTIVE")))))
+
+(ert-deftest crew-queue-a-sha-is-a-whole-hex-word ()
+  (should-not (ordo-crew--reason-sha "ITEM x | DONE | sha added in the next commit"))
+  (should-not (ordo-crew--reason-sha "sha deadline moved"))
+  (should-not (ordo-crew--reason-sha "sha none"))
+  (should (equal (ordo-crew--reason-sha "ITEM x | DONE | branch b | sha 0a1b2c3 | tests 1p/0f")
+                 "0a1b2c3")))
+
+(ert-deftest crew-queue-survives-its-file-being-removed ()
+  ;; A live buffer whose file was deleted failed every call until it died.
+  (crew-test--with-project root
+    (crew-test--new root)
+    (delete-file (ordo-crew-queue-file root))
+    (should (null (ordo-crew-queue-list root)))
+    (let ((id (crew-test--new root)))
+      (should (equal (crew-test--state root id) "PENDING"))
+      (should (= (length (ordo-crew-queue-list root)) 1)))))
+
+(ert-deftest crew-queue-a-read-creates-no-queue-file ()
+  (crew-test--with-project root
+    (should (null (ordo-crew-queue-list root)))
+    (should-error (ordo-crew-queue-get root "c-none") :type 'ordo-crew-error)
+    (should-not (ordo-crew-queue-find-request root "owner@x" "r-1"))
+    (should-not (file-exists-p (ordo-crew-queue-file root)))))
+
+;;; Send-back of 2026-12-08
+
+(ert-deftest crew-queue-a-note-that-quotes-a-claim-is-not-a-claim ()
+  ;; The never-claimed test matched any log line, so a note was a way
+  ;; round the claim's check.
+  (crew-test--with-project root
+    (let ((id (crew-test--new root)))
+      (ordo-crew-queue-note root "owner@x" id "see [c-1] claimed by owner@x")
+      (ordo-crew-queue-park root "owner@x" id "Which? (1) a; (2) b")
+      (ordo-crew-queue-decide root id "1")
+      (should (equal (crew-test--state root id) "PENDING")))))
+
+(defun crew-test--clone (root)
+  "Clone ROOT's repository into a fresh directory and return it."
+  (let ((dir (file-name-as-directory (make-temp-file "crew-clone" t))))
+    (crew-test--git root "clone" "-q" root dir)
+    dir))
+
+(ert-deftest crew-queue-a-done-is-checked-in-the-members-own-directory ()
+  ;; The commit exists only where the member works; the root lacks it.
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let* ((lane (crew-test--clone root))
+           (ordo-crew-queue-workdir-function (lambda (_member _root) lane))
+           (id (crew-test--new root)))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--git lane "commit" "-q" "--allow-empty" "-m" "work")
+      (ordo-crew-queue-done root "owner@x" id
+                            (format "ITEM %s | DONE | branch main | sha %s | tests 1p/0f"
+                                    id (crew-test--git-out lane "rev-parse" "HEAD")))
+      (should (equal (crew-test--state root id) "DONE")))))
+
+(ert-deftest crew-queue-a-relative-member-directory-is-relative-to-the-root ()
+  ;; It was expanded in the queue buffer, against the crew directory.
+  (crew-test--with-project root
+    (let ((ordo-crew-queue-workdir-function (lambda (_member _root) "lane")))
+      (crew-test--new root)
+      (with-current-buffer (find-buffer-visiting (ordo-crew-queue-file root))
+        (should (equal (ordo-crew--workdir root "owner@x")
+                       (file-name-as-directory (expand-file-name "lane" root))))))))
+
+(ert-deftest crew-queue-an-unresolved-member-directory-refuses-the-claim ()
+  ;; Falling back to the root checked the wrong tree and said nothing.
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let ((id (crew-test--new root))
+          (ordo-crew-queue-workdir-function (lambda (&rest _) (error "No such member"))))
+      (should (string-match-p "Cannot tell which directory owner@x works in"
+                              (crew-test--refusal root "owner@x" id)))
+      (should (equal (crew-test--state root id) "PENDING")))))
+
+(ert-deftest crew-queue-a-directory-outside-the-repository-is-named-as-one ()
+  (crew-test--with-project root
+    (crew-test--repo root)
+    (let* ((id (crew-test--new root))
+           (other (file-name-as-directory (make-temp-file "crew-other" t)))
+           (ordo-crew-queue-workdir-function (lambda (&rest _) other)))
+      ;; Its own history: `crew-test--repo' would make the same commit.
+      (crew-test--git other "init" "-q" "-b" "main")
+      (crew-test--git other "commit" "-q" "--allow-empty" "-m" "another project")
+      (should (string-match-p "not a checkout of the crew's repository"
+                              (crew-test--refusal root "owner@x" id))))))
+
+;;; Owner decision of 2026-12-08: who may name a parent
+
+(ert-deftest crew-queue-a-parent-is-an-item-you-own-or-created ()
+  ;; A child that closes can close its parent, so a stranger naming one
+  ;; could close another member's unclaimed item.
+  (crew-test--with-project root
+    (let ((top (ordo-crew-queue-create root "lead@x" :title "Top" :owner "owner@x")))
+      (dolist (actor '("owner@x" "lead@x" "human"))
+        (should (ordo-crew-queue-create root actor :title "Part" :owner "check@x" :parent top)))
+      (let ((err (should-error (ordo-crew-queue-create root "check@x" :title "Mine"
+                                                        :owner "check@x" :parent top)
+                               :type 'ordo-crew-error)))
+        (should (string-match-p "a parent must be an item you own or created" (cadr err))))
+      (should (= (length (ordo-crew-queue-list root)) 4))
+      ;; A hand-off's new item hangs under the item its owner handed off.
+      (ordo-crew-queue-claim root "owner@x" top)
+      (should (ordo-crew-queue-handoff root "owner@x" top "check@x" "s")))))
+
+(ert-deftest crew-queue-a-claim-in-a-spaced-project-name-counts ()
+  ;; Member names are role@<basename of root>, and a basename may hold a space.
+  (let* ((ordo-crew-directory (file-name-as-directory (make-temp-file "crew-q" t)))
+         (root (let ((d (expand-file-name "my app/" (make-temp-file "crew-root" t))))
+                 (make-directory d t) d))
+         (owner "owner@my app")
+         (ordo-crew-changed-hook nil)
+         (id (ordo-crew-queue-create root "human" :title "T" :owner owner)))
+    (ordo-crew-queue-claim root owner id)
+    (ordo-crew-queue-park root owner id "Which? (1) a; (2) b")
+    (ordo-crew-queue-decide root id "1")
+    (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE"))))
 
 ;;; ordo-crew-queue-test.el ends here

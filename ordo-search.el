@@ -301,15 +301,9 @@ SCOPE takes any shape `ordo-scope-normalize' accepts; nil means
 `ordo--find-similar': `keyword' skips the embedding call entirely and is
 what the live-typing stage uses, `exact' is a literal, case-insensitive
 substring match that also never embeds, and nil or `fused' is the full
-hybrid.
-
-`ordo-reranker-enabled' is bound off for the duration.  The reranker's
-limit would otherwise truncate the pool through `ordo-get-limit' before
-rollup ever sees it, and the provider-agnostic reranker seam remains
-separate from document search."
+hybrid."
   (let* ((scope (ordo-scope-normalize scope))
          (pool (ordo-search--effective-pool scope))
-         (ordo-reranker-enabled nil)
          (ordo-knn-candidates pool)
          (ordo-limit pool)
          (rows (sqlite-select (ordo-db) (ordo--find-similar query scope arm t)))

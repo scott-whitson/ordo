@@ -205,6 +205,32 @@ SCHEMA is the `requestedSchema', a single string question by default."
     (should-not (ordo-session-elicitations s))
     (should (equal (plist-get (car (aac--replies)) :result) '(:action "decline")))))
 
+(ert-deftest aac-an-agent-death-answers-the-cards-it-left ()
+  ;; A card left unanswered would keep its menu or prompt opening for a
+  ;; request nobody can hear the answer to.
+  (let* ((ordo-session-events-functions nil)
+         (s (ordo-session-create (make-ordo-acp-backend :name "fake") "/tmp" "t")))
+    (ordo-session-set-status s 'working)
+    (ordo-acp--put s :ended t)
+    (ordo-session-request-permission s '(:request (:id 1) :title "run" :options nil))
+    (ordo-session-request-elicitation s '(:request (:id 2) :message "which?"))
+    (ordo-acp--shutdown s)
+    (should (eq 'cancelled (plist-get (ordo-session-last-entry s 'permission) :answer)))
+    (should (eq 'cancelled (plist-get (ordo-session-last-entry s 'elicitation) :answer)))
+    (should-not (ordo-session-permissions s))
+    (should-not (ordo-session-elicitations s))))
+
+(ert-deftest aacp-an-agent-dying-at-a-default-keeps-the-queue ()
+  ;; Its death must not be taken for an answer and the startup gone on
+  ;; with: that sent the queued prompt to a dead agent and lost it.
+  (let ((aac--setup (lambda (s)
+                      (setf (ordo-session-model s) "m1")
+                      (ordo-session-send s "waiting"))))
+    (aac--with-session (s '(:turns nil :config-exit 3))
+      (aac--wait-status s 'failed)
+      (should (equal (ordo-session-queue s) '("waiting")))
+      (should-not (aac--entries s 'user)))))
+
 (defun aac--elicit-item (session)
   "Return the elicitation item of SESSION's head entry."
   (ordo-chat-elicit--item-make
@@ -640,11 +666,14 @@ The allow/reject menu would have sent the first allow-once option."
       (let ((servers (plist-get (aac--new-params) :mcpServers)))
         (should (= 1 (length servers)))
         (should (equal (plist-get (aref servers 0) :name) "only")))))
-  ;; nil falls back to the defcustom, which the test above covers.
-  (aac--with-session (s '(:turns nil))
-    (aac--wait-status s 'idle)
-    (should (equal (plist-get (aref (plist-get (aac--new-params) :mcpServers) 0) :name)
-                   "ordo"))))
+  ;; nil falls back to the defcustom.  Its default names an Emacs daemon's
+  ;; socket, which this machine may not have, so the fallback is given a
+  ;; server that needs none.
+  (let ((ordo-session-mcp-servers '((:name "fallback" :command "sh"))))
+    (aac--with-session (s '(:turns nil))
+      (aac--wait-status s 'idle)
+      (should (equal (plist-get (aref (plist-get (aac--new-params) :mcpServers) 0) :name)
+                     "fallback")))))
 
 (ert-deftest aacp-session-mcp-servers-override-on-load ()
   (let* ((aac--log (make-temp-file "aac-log"))

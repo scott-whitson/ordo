@@ -5,7 +5,7 @@
 ;; Runs `bin/ordo crew-mcp' with CREW_EMACSCLIENT pointing at a fake
 ;; emacsclient.  The fake records its argv, can fail or hang once, and
 ;; otherwise evaluates the form it was given in a batch Emacs that has
-;; this checkout's `ordo-crew-rpc' loaded.  That Emacs records every call
+;; this checkout's `ordo-crew-rpc.el' loaded.  That Emacs records every call
 ;; to the heard function and to `ordo-crew--rpc-dispatch', which it
 ;; replaces, so a test sees what the crew's Lisp side received.  The
 ;; reply goes back through the shell exactly as emacsclient's printed

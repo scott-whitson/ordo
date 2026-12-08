@@ -97,12 +97,13 @@
   ;; non-nil from a person's cancel that keeps the queue unsent until the
   ;; turn is over (see `ordo-session-cancel').  UPDATED is the time of the
   ;; last change, nil until the first one; `ordo-session-modified' reads
-  ;; it or `created'.
+  ;; it or `created'.  ASKED-FROM is the status the session was in when it
+  ;; became `needs-you', which it goes back to once nothing waits.
   id backend backend-id project title status entries queue permissions elicitations
   state created updated
   stale appended
   mcp-servers model usage modes config-options models commands stop-reason
-  startup hold-queue)
+  startup hold-queue asked-from)
 
 (defun ordo-session-modified (session)
   "Return when SESSION last changed, for ordering.
@@ -162,11 +163,6 @@ first prompt.  Resuming applies it again, over the mode the agent stored."
     (unless cell
       (user-error "No session backend named %s (see `ordo-session-backends')" name))
     (make-ordo-acp-backend :name name :command (cdr cell))))
-
-(defvar ordo-session-backend-resolver nil
-  "Function from a backend name to a backend, used for stored sessions.
-`ordo-session-load-stored' has only the name the row kept.  The file that
-knows how to build a backend sets this, so this file need not know ACP.")
 
 (defcustom ordo-session-project-backends nil
   "Alist of project root to the backend name that project's sessions use.
@@ -309,11 +305,35 @@ ENTRY, is `mode' when the agent switched mode, by itself or because it
 was asked, and nil otherwise."
   (ordo-session--run session 'info-changed what))
 
+(defun ordo-session-notice (session text)
+  "Add a `notice' entry with TEXT to SESSION."
+  (ordo-session-add-entry session (list :type 'notice :text text)))
+
+(defconst ordo-session--transitions
+  '((starting idle working needs-you done failed)
+    (idle working needs-you done failed)
+    (working needs-you idle done failed)
+    (needs-you working idle done failed)
+    (done starting failed)
+    (failed starting done))
+  "The statuses a session may move to, by the status it is in.
+An ended session comes back only through `starting', which a resume
+does.  A session that needs the person goes back to where it asked from
+(see `ordo-session--settle'), so an answer never leaves a session
+`working' with no turn to end.")
+
 (defun ordo-session-set-status (session status)
-  "Set SESSION's STATUS, and run `status-changed' only if it differs."
-  (unless (eq status (ordo-session-status session))
+  "Move SESSION to STATUS and run `status-changed', and return non-nil.
+This is the one writer of a session's status.  A move that
+`ordo-session--transitions' does not list is refused: nothing changes
+and nil is returned."
+  (when (memq status (cdr (assq (ordo-session-status session)
+                                ordo-session--transitions)))
+    (when (eq status 'needs-you)
+      (setf (ordo-session-asked-from session) (ordo-session-status session)))
     (setf (ordo-session-status session) status)
-    (ordo-session--run session 'status-changed)))
+    (ordo-session--run session 'status-changed)
+    t))
 
 ;;;; Prompts
 
@@ -371,14 +391,7 @@ other stop reason keeps the queue for the person to resume or remove."
     (setf (ordo-session-stop-reason session) stop-reason)
     ;; A request still pending when the turn is over cannot be answered
     ;; any more, so it must not outlive the turn.
-    (dolist (request (ordo-session-permissions session))
-      (when-let* ((id (plist-get request :entry-id)))
-        (ordo-session-update-entry session id '(:answer cancelled))))
-    (setf (ordo-session-permissions session) nil)
-    (dolist (request (ordo-session-elicitations session))
-      (when-let* ((id (plist-get request :entry-id)))
-        (ordo-session-update-entry session id '(:answer cancelled))))
-    (setf (ordo-session-elicitations session) nil)
+    (ordo-session-drop-requests session 'cancelled 'cancelled)
     (ordo-session-set-status session 'idle)
     (unless (ordo-session-queue-held-p session)
       (ordo-session-send-queue session))
@@ -396,22 +409,31 @@ person's cancel asked to hold the queue for is being handled."
            (not (member (ordo-session-stop-reason session)
                         '(nil "end_turn" "cancelled"))))))
 
+(defun ordo-session-drop-requests (session permission elicitation)
+  "Drop SESSION's pending requests, marking the entries shown as answered.
+A permission entry gets PERMISSION as its `:answer' and an elicitation
+entry ELICITATION, so no display keeps a card nobody can answer.  The
+backend is not told: the caller has settled, or lost, the agent's side."
+  (dolist (request (ordo-session-permissions session))
+    (when-let* ((id (plist-get request :entry-id)))
+      (ordo-session-update-entry session id (list :answer permission))))
+  (setf (ordo-session-permissions session) nil)
+  (dolist (request (ordo-session-elicitations session))
+    (when-let* ((id (plist-get request :entry-id)))
+      (ordo-session-update-entry session id (list :answer elicitation))))
+  (setf (ordo-session-elicitations session) nil))
+
 (defun ordo-session--cancel-turn (session)
   "Cancel SESSION's turn, settling every pending request.
 A permission request is denied and an elicitation cancelled.  The
 backend's cancel covers the requests, so none is answered one by one.
-The queue is kept: steering uses this, and its text is the queue's head."
-  (dolist (request (ordo-session-permissions session))
-    (when-let* ((id (plist-get request :entry-id)))
-      (ordo-session-update-entry session id '(:answer deny))))
-  (setf (ordo-session-permissions session) nil)
-  (dolist (request (ordo-session-elicitations session))
-    (when-let* ((id (plist-get request :entry-id)))
-      (ordo-session-update-entry session id '(:answer cancel))))
-  (setf (ordo-session-elicitations session) nil)
-  (when (eq (ordo-session-status session) 'needs-you)
-    (ordo-session-set-status session 'working))
-  (ordo-backend-cancel (ordo-session-backend session) session))
+The queue is kept: steering uses this, and its text is the queue's head.
+The backend cancels before the session leaves `needs-you': one that asked
+from `idle' sends its queue then, and that new turn must not be the one
+cancelled."
+  (ordo-session-drop-requests session 'deny 'cancel)
+  (ordo-backend-cancel (ordo-session-backend session) session)
+  (ordo-session--asked session))
 
 (defun ordo-session-cancel (session &optional queue)
   "Cancel SESSION's turn on the person's say-so; QUEUE says what of its queue.
@@ -577,12 +599,31 @@ pending, as when a cancel already cleared them, this does nothing."
                                      (null (plist-get e :answer))))
                     (ordo-session-entries session)))
 
+(defun ordo-session--asked (session)
+  "Put SESSION, if it is `needs-you', back in the status it asked from.
+That is `working' for a request made in a turn.  A session that asked
+while `idle' goes back to `idle', never to `working': no turn would end
+to free it.  One that is no longer `needs-you', because its turn ended
+meanwhile, is left as it is.  No turn end will send what was queued
+while an idle session asked, so it is sent here, unless the queue is
+held (`ordo-session-queue-held-p')."
+  (when (eq (ordo-session-status session) 'needs-you)
+    (ordo-session-set-status
+     session (if (eq (ordo-session-asked-from session) 'idle) 'idle 'working))
+    (when (and (eq (ordo-session-status session) 'idle)
+               (not (ordo-session-queue-held-p session)))
+      (ordo-session-send-queue session))))
+
 (defun ordo-session--settle (session)
-  "Set SESSION `working' unless a permission, elicitation or conflict waits."
+  "Take SESSION out of `needs-you' unless a request or a conflict still waits.
+A conflict raised after the agent wrote the file itself
+\(`:after-the-fact') holds nothing up, so it is not counted.  See
+`ordo-session--asked' for where the session goes."
   (unless (or (ordo-session-permissions session)
               (ordo-session-elicitations session)
-              (ordo-session-pending-conflicts session))
-    (ordo-session-set-status session 'working)))
+              (cl-remove-if (lambda (e) (plist-get e :after-the-fact))
+                            (ordo-session-pending-conflicts session)))
+    (ordo-session--asked session)))
 
 (defun ordo-session-resolve-conflict (session entry-id choice)
   "Resolve SESSION's conflict ENTRY-ID with CHOICE: `keep', `take' or `diff'.
@@ -752,6 +793,14 @@ ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
               (file-exists-p (ordo-session-file session)))
          (ordo-session--append-transcript session))))
 
+(defun ordo-session--save-safely (session)
+  "Save SESSION, reporting a failure instead of signalling it.
+A full disk must not break the session itself."
+  (condition-case err
+      (ordo-session-save session)
+    (error (message "ordo-session: could not save %s: %s"
+                    (ordo-session-id session) (error-message-string err)))))
+
 (defun ordo-session--retitle-transcript (session)
   "Rewrite the first line of SESSION's transcript with its current title.
 `ordo-session-save' rewrites a live session's transcript whole, so only
@@ -817,16 +866,17 @@ runs: see `ordo-session-running-p'."
                                       (ordo--sql-quote id)))
     nil))
 
-(defun ordo-session--persist (session event _entry)
-  "Hook function: save SESSION when EVENT leaves it at rest.
-A failed save is reported and swallowed, so a full disk cannot break the
-session itself."
-  (when (and (eq event 'status-changed)
-             (memq (ordo-session-status session) '(idle done failed)))
-    (condition-case err
-        (ordo-session-save session)
-      (error (message "ordo-session: could not save %s: %s"
-                      (ordo-session-id session) (error-message-string err))))))
+(defun ordo-session--persist (session event entry)
+  "Hook function: save SESSION when EVENT leaves it at rest or adds a prompt.
+A prompt is saved as it is sent, not only at the turn's end: a crash
+mid-turn then loses the answer being streamed and not the prompt that
+asked for it.  A `starting' session's user entries are a replay, which
+is saved when it is whole."
+  (when (pcase event
+          ('status-changed (memq (ordo-session-status session) '(idle done failed)))
+          ('entry-added (and (eq (plist-get entry :type) 'user)
+                             (not (eq (ordo-session-status session) 'starting)))))
+    (ordo-session--save-safely session)))
 
 (add-hook 'ordo-session-events-functions #'ordo-session--persist)
 
@@ -910,16 +960,19 @@ A failed write is reported and swallowed."
                      (rename-file tmp (ordo-session--agents-file) t))
             (error (ignore-errors (delete-file tmp)) (signal (car err) (cdr err)))))))))
 
+(defun ordo-session-model-option (options)
+  "Return the model option in OPTIONS, a `configOptions' sequence, or nil.
+As in agent-shell, it is the option whose category is \"model\".  An
+agent may send no categories, so the option with id \"model\" is next."
+  (or (cl-find "model" options :key (lambda (o) (plist-get o :category)) :test #'equal)
+      (cl-find "model" options :key (lambda (o) (plist-get o :id)) :test #'equal)))
+
 (defun ordo-session--model-values (session)
   "Return the model ids SESSION's agent offers.
 They come from the config option whose category is \"model\", else whose
 id is \"model\", with groups flattened; an agent without one may send the
 legacy `models' object instead."
-  (let* ((options (ordo-session-config-options session))
-         (option (or (cl-find "model" options :key (lambda (o) (plist-get o :category))
-                              :test #'equal)
-                     (cl-find "model" options :key (lambda (o) (plist-get o :id))
-                              :test #'equal))))
+  (let ((option (ordo-session-model-option (ordo-session-config-options session))))
     (delq nil
           (if option
               (apply #'append
@@ -966,7 +1019,7 @@ FROM sessions;"))
     (unless (ordo-session-get id)
       (condition-case err
           (let ((session (ordo-session--make
-                          :id id :backend (funcall ordo-session-backend-resolver backend)
+                          :id id :backend (ordo-session-make-backend backend)
                           :backend-id backend-id :project project :title title
                           :status 'done :created created :updated updated
                           :stale t :appended 0)))
@@ -1026,7 +1079,7 @@ registered; see `ordo-session-adopt-transcripts'."
     (condition-case err
         (let ((session (ordo-session--make
                         :id (file-name-base file)
-                        :backend (funcall ordo-session-backend-resolver (nth 2 header))
+                        :backend (ordo-session-make-backend (nth 2 header))
                         :project (nth 1 header) :title (nth 0 header)
                         :status 'done :created (nth 3 header)
                         :stale t :appended 0)))

@@ -30,6 +30,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
@@ -89,19 +90,6 @@ the work, so the latest line that is not one of those."
      (string-trim
       (replace-regexp-in-string "\\`\\[[^]]*\\] \\(?:[^:]*: \\)?" "" line)))))
 
-(defun ordo-crew-board--git (root &rest args)
-  "Run git ARGS in ROOT; return its exit status, or nil without git."
-  (let ((default-directory root))
-    (condition-case nil (apply #'process-file "git" nil nil nil args) (error nil))))
-
-(defun ordo-crew-board--git-out (root &rest args)
-  "Run git ARGS in ROOT; return its trimmed output, or nil on failure."
-  (let ((default-directory root))
-    (ignore-errors
-      (with-temp-buffer
-        (when (eql 0 (apply #'process-file "git" nil t nil args))
-          (let ((out (string-trim (buffer-string))))
-            (unless (string-empty-p out) out)))))))
 
 (defun ordo-crew-board--merged-commit (root branch trunk)
   "Where BRANCH stands against TRUNK in ROOT's repository, as (STATE . SHA).
@@ -109,20 +97,16 @@ STATE is `yes', `no' or `unknown'; SHA is the commit that carries the
 work onto TRUNK when it is known.  A branch deleted after it merged is
 found by the merge commit naming it, which is the common case: a merged
 branch is the first thing anyone cleans up."
-  (if-let* ((tip (ordo-crew-board--git-out root "rev-parse" "--verify" "--quiet"
-                                                  (concat branch "^{commit}"))))
-      (cons (if (eql 0 (ordo-crew-board--git root "merge-base" "--is-ancestor" tip trunk))
+  (if-let* ((tip (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
+                                     (concat branch "^{commit}"))))
+      (cons (if (eql 0 (ordo-crew--git root "merge-base" "--is-ancestor" tip trunk))
                 'yes 'no)
             tip)
-    (if-let* ((merge (ordo-crew-board--git-out
+    (if-let* ((merge (ordo-crew--git-out
                       root "log" trunk "--merges" "-1" "--format=%H" "--fixed-strings"
                       (format "--grep=Merge branch '%s'" branch))))
         (cons 'yes merge)
       (cons 'unknown nil))))
-
-(defun ordo-crew-board--merged (root branch trunk)
-  "Has BRANCH reached TRUNK in ROOT's repository: `yes', `no' or `unknown'."
-  (car (ordo-crew-board--merged-commit root branch trunk)))
 
 ;;; Stage checks, in the background
 
@@ -243,8 +227,8 @@ MERGED is `yes', `no', `unknown' or `none' (no branch).  Each stage is
                           (if (member (cons root (plist-get stage :name))
                                       ordo-crew-board--running)
                               'pending 'unknown))
-                         ((eql 0 (ordo-crew-board--git root "merge-base" "--is-ancestor"
-                                                              sha commit))
+                         ((eql 0 (ordo-crew--git root "merge-base" "--is-ancestor"
+                                                 sha commit))
                           'yes)
                          (t 'no))))))
            stages))))
@@ -325,11 +309,10 @@ fact a Merged column used to spend seven characters on."
 (defvar ordo-crew-board--waiting nil
   "Alist of (ROOT TIME . WAITING), WAITING a list of (REF . STAGE).")
 
-(defun ordo-crew-board--waiting-in (root rows-progress stages)
-  "The (REF . STAGE) pairs in ROWS-PROGRESS of ROOT waiting on the human.
+(defun ordo-crew-board--waiting-in (rows-progress stages)
+  "The (REF . STAGE) pairs in ROWS-PROGRESS waiting on the human.
 A piece waits at the first stage it has not reached, once it has merged,
 when the human owns that stage."
-  (ignore root)
   (delq nil
         (mapcar (lambda (rp)
                   (let ((row (car rp)) (progress (cdr rp)))
@@ -341,19 +324,27 @@ when the human owns that stage."
                             (cons (plist-get row :ref) (plist-get stage :name))))))))
                 rows-progress)))
 
+(defun ordo-crew-board--rows-progress (root rows)
+  "Return ROWS of ROOT's board as (ROW . PROGRESS) pairs.
+Also remembers which of them wait on the human at a stage; housekeeping
+rows never do."
+  (let* ((stages (ordo-crew-board--stages root))
+         (trunk (ordo-crew-board--trunk root))
+         (rp (mapcar (lambda (row)
+                       (cons row (ordo-crew-board--progress root row trunk stages)))
+                     rows)))
+    (setf (alist-get root ordo-crew-board--waiting nil nil #'equal)
+          (cons (current-time)
+                (ordo-crew-board--waiting-in
+                 (seq-remove (lambda (x) (ordo-crew-board--housekeeping-p (car x))) rp)
+                 stages)))
+    rp))
+
 (defun ordo-crew-board--recompute (root)
   "Recompute what in ROOT's crew waits on the human, and remember it."
   (condition-case nil
-      (let* ((stages (ordo-crew-board--stages root))
-             (trunk (ordo-crew-board--trunk root))
-             (rows (seq-remove #'ordo-crew-board--housekeeping-p
-                               (ordo-crew-board--rows root)))
-             (rp (mapcar (lambda (row)
-                           (cons row (ordo-crew-board--progress root row trunk stages)))
-                         rows)))
-        (setf (alist-get root ordo-crew-board--waiting nil nil #'equal)
-              (cons (current-time) (ordo-crew-board--waiting-in root rp stages)))
-        rp)
+      (ordo-crew-board--rows-progress
+       root (seq-remove #'ordo-crew-board--housekeeping-p (ordo-crew-board--rows root)))
     (error nil)))
 
 (defun ordo-crew-board-waiting (root)
@@ -400,14 +391,7 @@ WIDTH defaults to 100."
            (rows (ordo-crew-board--rows root))
            (shown (if ordo-crew-board--all rows
                     (seq-remove #'ordo-crew-board--housekeeping-p rows)))
-           (rp (mapcar (lambda (row)
-                         (cons row (ordo-crew-board--progress root row trunk stages)))
-                       shown)))
-      (setf (alist-get root ordo-crew-board--waiting nil nil #'equal)
-            (cons (current-time)
-                  (ordo-crew-board--waiting-in
-                   root (seq-remove (lambda (x) (ordo-crew-board--housekeeping-p (car x))) rp)
-                   stages)))
+           (rp (ordo-crew-board--rows-progress root shown)))
       (setq tabulated-list-format
             (ordo-crew-board--format
              stages shown (let ((w (get-buffer-window (current-buffer) t)))
@@ -502,15 +486,31 @@ Returns the board buffer."
 
 (defun ordo-crew-board--refresh-root (root &rest _)
   "Refresh every board showing ROOT."
-  (let ((root (ordo-crew--normal-root root)))
-    (dolist (buffer (buffer-list))
-      (when (and (eq (buffer-local-value 'major-mode buffer) 'ordo-crew-board-mode)
-                 (equal (buffer-local-value 'ordo-crew-board--root buffer) root))
-        (with-current-buffer buffer
-          (ordo-crew-board--refresh)
-          (tabulated-list-print t))))))
+  (ordo-crew--refresh-views 'ordo-crew-board-mode 'ordo-crew-board--root root
+                            #'ordo-crew-board--refresh))
 
-(add-hook 'ordo-crew-changed-hook #'ordo-crew-board--refresh-root)
+(defvar ordo-crew-board--due nil
+  "The roots whose boards a queue change has left due a redraw.")
+
+(defun ordo-crew-board--refresh-due ()
+  "Redraw the boards of every root in `ordo-crew-board--due'."
+  (let ((roots ordo-crew-board--due))
+    (setq ordo-crew-board--due nil)
+    (mapc #'ordo-crew-board--refresh-root roots)))
+
+(defun ordo-crew-board--refresh-soon (root &rest _)
+  "Redraw ROOT's boards once Emacs is idle.
+A redraw rereads the queue and its archive and asks git about every
+branch, and the queue changes inside a member's tool call, which has a
+time limit: so the change only marks the board due, once however many
+changes arrive together."
+  (unless ordo-crew-board--due
+    (run-with-idle-timer 0.5 nil #'ordo-crew-board--refresh-due))
+  (cl-pushnew (ordo-crew--normal-root root) ordo-crew-board--due :test #'equal))
+
+;; An Emacs that reloads this file still has the redraw itself on the hook.
+(remove-hook 'ordo-crew-changed-hook #'ordo-crew-board--refresh-root)
+(add-hook 'ordo-crew-changed-hook #'ordo-crew-board--refresh-soon)
 (defvar ordo-crew-waiting-function)
 (setq ordo-crew-waiting-function #'ordo-crew-board-waiting)
 

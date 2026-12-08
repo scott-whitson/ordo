@@ -1256,4 +1256,34 @@ ANSWER `cancelled' ends the turn with the request unanswered."
     (insert-file-contents (expand-file-name "ordo-crew.el" crew-test-root))
     (should-not (re-search-forward "ordo-\\(session\\|acp\\|chat\\)--" nil t))))
 
+;;; Review of 2026-12-07
+
+(ert-deftest crew-a-refusal-offers-only-what-the-queue-can-do ()
+  "\"Proceed in the dirty tree\" was offered, and nothing implemented it."
+  (should (equal (ordo-crew--options
+                  (ordo-crew--claim-question "c-1" "the working tree has uncommitted changes"))
+                 '("1 — the workspace will be put back on the item's base, then re-claim"
+                   "2 — cancel this item?"))))
+
+(ert-deftest crew-decide-prompt-shows-evidence-that-is-text ()
+  "A refused claim's evidence is the refusal, not a file to open."
+  (let ((prompt (ordo-crew--decide-prompt "/x/my-app/" '(:title "T" :id "c-1")
+                                          "Which? (1) a; (2) b" '("1 — a" "2 — b")
+                                          "Claim refused: the working tree is dirty")))
+    (should (string-match-p "Evidence: Claim refused: the working tree is dirty" prompt)))
+  (should-not (string-match-p "Evidence"
+                              (ordo-crew--decide-prompt "/x/my-app/" '(:title "T" :id "c-1")
+                                                        "Which?" nil))))
+
+(ert-deftest crew-a-members-directory-comes-from-its-profile ()
+  "The claim's git checks run where the member works, started or not."
+  (let ((ordo-crew-profiles '(("p" :root "/x/my-app/"
+                               :members ((:role "lead")
+                                         (:role "owner" :name "owner-1"
+                                          :directory "/x/lane-1/"))))))
+    (should (equal (ordo-crew--member-directory "owner-1@my-app" "/x/my-app/") "/x/lane-1/"))
+    (should-not (ordo-crew--member-directory "lead@my-app" "/x/my-app/"))
+    (should (equal (ordo-crew--workdir "/x/my-app/" "owner-1@my-app") "/x/lane-1/"))
+    (should (equal (ordo-crew--workdir "/x/my-app/" "lead@my-app") "/x/my-app/"))))
+
 ;;; test-ordo-crew.el ends here

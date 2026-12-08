@@ -7,7 +7,7 @@
 ;; Maintainer: Scott Whitson
 ;; URL: http://github.com/scott-whitson/ordo
 ;; Keywords: help local tools
-;; Package-Requires: ((emacs "30.1") (llm "0.18.1") (async "1.9.8") (plz "0.9") (transient "0.13.5"))
+;; Package-Requires: ((emacs "30.1") (llm "0.18.1") (async "1.9.8") (transient "0.13.5"))
 ;; Version: 0.1.0
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -52,7 +52,6 @@
 (require 'llm-provider-utils)
 (require 'info)
 (require 'async)
-(require 'plz)
 (require 'json)
 (require 'sqlite)
 (require 'ordo-db)
@@ -78,7 +77,6 @@
 ;; types, which would have silently broken the moment that unrelated
 ;; require was ever cleaned up.
 (require 'ordo-source)
-(require 'ordo-source-info) ; ordo-find-executable, injected into async workers
 
 (defgroup ordo nil
   "Local, offline, config-aware retrieval engine."
@@ -109,10 +107,6 @@ the answer among near-misses, and that cost does not show up in
 recall@k at all."
   :type 'natnum :group 'ordo)
 
-(defcustom ordo-tar-executable "tar"
-  "Path to tar executable."
-  :type 'string)
-
 (defcustom ordo-rrf-semantic-weight 2
   "Weight on the vector arm's RRF contribution; the keyword arm is 1.
 
@@ -128,10 +122,7 @@ equally cost real recall. Measured over 33 questions against a
 Better at every cutoff, which is why this one is a default change and
 `ordo-rrf-k' is not. For context, the arms alone score 0.48/0.52/0.67
 (vector) and 0.18/0.27/0.48 (BM25): the keyword arm is weak at the top
-of the list and useful further down, which is exactly the shape a
-reranker exists to fix. ordo has that path (`ordo-reranker-enabled', off
-by default) and now has a harness to prove whether it earns its
-service."
+of the list and useful further down."
   :type 'number :group 'ordo)
 
 (defcustom ordo-rrf-k 60
@@ -151,41 +142,6 @@ question. 60 is kept because nothing beat it consistently, NOT because
 it is known to be right; resolving this needs a larger set, not more
 sweeping of this one."
   :type 'integer :group 'ordo)
-
-(defcustom ordo-semantic-split-function #'ordo-split-by-paragraph
-  "Function for semantic text split."
-  :type 'function)
-
-(defcustom ordo-breakpoint-threshold-amount 0.4
-  "Breakpoint threshold amount.
-Increase it if you need decrease semantic split granularity."
-  :type 'number)
-
-(defcustom ordo-reranker-enabled nil
-  "Enable reranker to improve retrieval quality.
-Reranker is a service that measures relevance of text chunks to the
-query and sorts chunks by relevance.  See
-https://github.com/s-kostyaev/reranker for more details."
-  :type 'boolean)
-
-(defcustom ordo-reranker-url "http://127.0.0.1:8787/"
-  "Reranker service url.
-Reranker measures relevance of text chunks to the query and sorts
-chunks by relevance.  See https://github.com/s-kostyaev/reranker for
-more details."
-  :type 'string)
-
-(defcustom ordo-reranker-similarity-threshold nil
-  "Drop reranked chunks scoring below this similarity.
-nil disables the check.  It used to default to 0, which reads like
-\"off\" but is not: it silently dropped every negatively-scored chunk,
-and `nil' is the value that actually means no filtering."
-  :type '(choice (const nil) number)
-  :group 'ordo)
-
-(defcustom ordo-reranker-limit 20
-  "Number of quotes for send to reranker."
-  :type 'integer)
 
 (defcustom ordo-retrieval-max-distance nil
   "Cosine distance past which a retrieved chunk is treated as no match.
@@ -214,35 +170,6 @@ rather than building a feature."
 (defun ordo-data-embeddings-drop-table-sql ()
   "Generate sql for drop data embeddings table."
   "DROP TABLE IF EXISTS data_embeddings;")
-
-(defun ordo-avg (list)
-  "Calculate arithmetic average value of LIST."
-  (cl-loop for elem in list for count from 0
-           summing elem into sum
-           finally (return (/ sum (float count)))))
-
-(defun ordo-std-dev (lst)
-  "Calculate standart deviation value of LST."
-  (let ((avg (ordo-avg lst))
-	(len (length lst)))
-    (sqrt (/ (cl-reduce
-	      #'+
-	      (mapcar
-	       (lambda (x) (expt (- x avg) 2))
-	       lst))
-	     len))))
-
-(defun ordo-calculate-threshold (k distances)
-  "Calculate breakpoint threshold for DISTANCES based on K standard deviations."
-  (+ (ordo-avg distances) (* k (ordo-std-dev distances))))
-
-(defun ordo-string-empty-p (s)
-  "Check if string S contain only spacing."
-  (length= (string-trim s) 0))
-
-(defun ordo-filter-strings (chunks)
-  "Filter out empty CHUNKS."
-  (cl-remove-if #'ordo-string-empty-p chunks))
 
 (defun ordo-embeddings (chunks)
   "Calculate embeddings for CHUNKS.
@@ -381,7 +308,7 @@ and the same magnitude as a one-sided fused score."
                (if scored
                    (format ", 1.0 / (%d + semantic_search.rank) AS score" ordo-rrf-k)
                  "")
-               (ordo-get-limit)))
+               ordo-limit))
       ('keyword
        (format "WITH\n%s,\n%s\nSELECT keyword_search.id%s FROM keyword_search
                 ORDER BY keyword_search.rank ASC LIMIT %d;"
@@ -389,7 +316,7 @@ and the same magnitude as a one-sided fused score."
                (if scored
                    (format ", 1.0 / (%d + keyword_search.rank) AS score" ordo-rrf-k)
                  "")
-               (ordo-get-limit)))
+               ordo-limit))
       ('exact
        (format "WITH\n%s,\n%s\nSELECT exact_search.id%s FROM exact_search
                 ORDER BY exact_search.rank ASC LIMIT %d;"
@@ -397,7 +324,7 @@ and the same magnitude as a one-sided fused score."
                (if scored
                    (format ", 1.0 / (%d + exact_search.rank) AS score" ordo-rrf-k)
                  "")
-               (ordo-get-limit)))
+               ordo-limit))
       (_
        ;; The tie-break is explicit rather than left to the planner.  RRF
        ;; produces exact ties whenever both arms agree on a rank, and an
@@ -428,144 +355,8 @@ SELECT hybrid_search.id%s FROM hybrid_search;"
                (ordo--semantic-cte scope vec)
                (ordo--keyword-cte text)
                (float ordo-rrf-semantic-weight) ordo-rrf-k ordo-rrf-k
-               (ordo-get-limit)
+               ordo-limit
                (if scored ", hybrid_search.score" ""))))))
-
-(defun ordo-find-similar (text scope on-done &optional on-error)
-  "Find chunks in SCOPE similar to TEXT, asynchronously.
-SCOPE is a scope plist; nil searches everything.  Evaluate ON-DONE
-with the resulting SQL, or ON-ERROR with an error symbol and message
-when retrieval itself fails -- most commonly an unreachable embedding
-endpoint, since building the query embeds TEXT."
-  (message "searching in collected data")
-  (ordo--async-do
-   (lambda () (ordo--find-similar text scope))
-   on-done on-error))
-
-(defun ordo--split-by (func)
-  "Split buffer content to list by FUNC."
-  (let ((pt (point-min))
-	(result nil))
-    (save-excursion
-      (goto-char (point-min))
-      (while (not (eobp))
-	(funcall func)
-	(push (buffer-substring-no-properties pt (point)) result)
-	(setq pt (point)))
-      (nreverse (cl-remove-if #'string-empty-p result)))))
-
-(defun ordo-split-by-sentence ()
-  "Split byffer to list of sentences."
-  (ordo--split-by #'forward-sentence))
-
-(defun ordo-split-by-paragraph ()
-  "Split buffer to list of paragraphs."
-  (ordo--split-by #'forward-paragraph))
-
-(defun ordo-dot-product (v1 v2)
-  "Calculate the dot produce of vectors V1 and V2."
-  (let ((result 0))
-    (dotimes (i (length v1))
-      (setq result (+ result (* (aref v1 i) (aref v2 i)))))
-    result))
-
-(defun ordo-magnitude (v)
-  "Calculate magnitude of vector V."
-  (let ((sum 0))
-    (dotimes (i (length v))
-      (setq sum (+ sum (* (aref v i) (aref v i)))))
-    (sqrt sum)))
-
-(defun ordo-cosine-similarity (v1 v2)
-  "Calculate the cosine similarity of V1 and V2.
-The return is a floating point number between 0 and 1, where the
-closer it is to 1, the more similar it is."
-  (let ((dot-product (ordo-dot-product v1 v2))
-        (v1-magnitude (ordo-magnitude v1))
-        (v2-magnitude (ordo-magnitude v2)))
-    (if (and v1-magnitude v2-magnitude)
-        (/ dot-product (* v1-magnitude v2-magnitude))
-      0)))
-
-(defun ordo-cosine-distance (v1 v2)
-  "Calculate cosine-distance between V1 and V2."
-  (- 1 (ordo-cosine-similarity v1 v2)))
-
-(defun ordo--similarities (list)
-  "Calculate cosine similarities between neighbour elements in LIST."
-  (let ((head (car list))
-	(tail (cdr list))
-	(result nil))
-    (while tail
-      (push (ordo-cosine-similarity head (car tail)) result)
-      (setq head (car tail))
-      (setq tail (cdr tail)))
-    (nreverse result)))
-
-(defun ordo--distances (list)
-  "Calculate cosine distances between neighbour elements in LIST."
-  (let ((head (car list))
-	(tail (cdr list))
-	(result nil))
-    (while tail
-      (push (ordo-cosine-distance head (car tail)) result)
-      (setq head (car tail))
-      (setq tail (cdr tail)))
-    (nreverse result)))
-
-(defun ordo-split-semantically (&rest args)
-  "Split buffer data semantically.
-ARGS contains keys for fine control.
-
-:function FUNC -- FUNC is a function for split buffer into chunks.
-
-:threshold-amount K -- K is a breakpoint threshold amount.
-
-than T, it will be packed into single semantic chunk."
-  (if-let* ((func (or (plist-get args :function) ordo-semantic-split-function))
-	    (k (or (plist-get args :threshold-amount) ordo-breakpoint-threshold-amount))
-	    (chunks (ordo-filter-strings (funcall func)))
-	    (embeddings (ordo-embeddings chunks))
-	    (distances (ordo--distances embeddings))
-	    (threshold (ordo-calculate-threshold k distances))
-	    (current (car chunks))
-	    (tail (cdr chunks)))
-      (let* ((result nil))
-        (dolist (el distances)
-          (if (<= el threshold)
-	      (setq current (concat current (car tail)))
-	    (push current result)
-	    (setq current (car tail)))
-	  (setq tail (cdr tail)))
-	(push current result)
-	(cl-remove-if
-	 #'string-empty-p
-	 (mapcar (lambda (s)
-		   (if s
-		       (string-trim s)
-		     ""))
-		 (nreverse result))))
-    (list (buffer-substring-no-properties (point-min) (point-max)))))
-
-(defun ordo--delete-from-table (table ids)
-  "Delete IDS from TABLE."
-  (sqlite-execute
-   (ordo-db)
-   (format "DELETE FROM %s WHERE rowid IN %s;"
-	   table
-	   (ordo-sqlite-format-int-list ids))))
-
-(defun ordo--delete-data (ids)
-  "Delete data with IDS.  Return nil, touching nothing, when IDS is empty.
-An empty delete used to open the database and run three statements that
-matched no row -- harmless in itself, but it made a caller with nothing
-to delete contend for the write lock, and a test calling it that way
-reached whatever database `ordo-db-directory' named."
-  (when ids
-    (ordo--delete-from-table "data_fts" ids)
-    (ordo--delete-from-table "data_embeddings" ids)
-    (ordo--delete-from-table "data" ids)
-    (ordo-index--bump-write-generation)))
 
 (defun ordo-fts--phrase (text)
   "Return TEXT as an FTS5 quoted phrase, or nil when it sanitises to nothing.
@@ -637,77 +428,6 @@ BM25's own weighting; treat that as the prior."
                          (unless (string-empty-p tokens) (list tokens))))
        " OR "))))
 
-(defun ordo--rerank-request (prompt ids)
-  "Generate rerank request body for PROMPT and IDS."
-  (let ((docs
-	 (mapcar
-	  (lambda (row)
-	    (let ((id (cl-first row))
-		  (text (cl-second row)))
-	      `(("id" . ,id) ("text" . ,text))))
-	  (sqlite-select
-	   (ordo-db)
-	   (format
-	    ;; `data' has had no `data' column since Task 4 -- the chunk text
-	    ;; column is `chunk'.  This raised `sqlite-error' whenever the
-	    ;; reranker actually ran; nothing caught it because
-	    ;; `ordo-reranker-enabled' defaults to nil.
-	    "SELECT rowid, chunk FROM data WHERE rowid IN %s;"
-	    (ordo-sqlite-format-int-list ids))))))
-    (json-encode `(("query" . ,prompt)
-		   ("documents" . ,docs)))))
-
-(defun ordo--do-rerank-request (prompt ids)
-  "Call rerank service for PROMPT and IDS."
-  (when ids
-    (seq-into
-     (alist-get 'data
-		(plz 'post (format "%s/api/v1/rerank"
-				   (string-remove-suffix "/" ordo-reranker-url))
-		  :headers `(("Content-Type" . "application/json"))
-		  :body-type 'text
-		  :body (ordo--rerank-request prompt ids)
-		  :as #'json-read))
-     'list)))
-
-(defcustom ordo-reranker-function nil
-  "Function reranking candidates, or nil for the HTTP service.
-Called with the question and the candidate ids, and must return at most
-`ordo-limit' ids.  nil keeps the original behaviour: POST to
-`ordo-reranker-url', which expects a cross-encoder service exposing
-/api/v1/rerank.
-
-The seam exists because no such service is packaged: nixpkgs has none,
-Ollama serves no rerank endpoint, and running a cross-encoder means a
-second resident model.  A future provider can be supplied through
-`ordo-reranker-function' without coupling retrieval to a chat model."
-  :type '(choice (const nil) function) :group 'ordo)
-
-(defun ordo-rerank (prompt ids)
-  "Rerank IDS according to PROMPT and return top `ordo-limit' IDS."
-  (if ordo-reranker-function
-      (funcall ordo-reranker-function prompt ids)
-    (ordo-rerank-http prompt ids)))
-
-(defun ordo-rerank-http (prompt ids)
-  "Rerank IDS via the service at `ordo-reranker-url'."
-  (let ((data (ordo--do-rerank-request prompt ids)))
-    (mapcar (lambda (elt)
-	      (alist-get 'id elt))
-	    (take ordo-limit
-		  (if ordo-reranker-similarity-threshold
-		      (cl-remove-if (lambda (obj)
-				      (< (alist-get 'similarity obj)
-					 ordo-reranker-similarity-threshold))
-				    data)
-		    data)))))
-
-(defun ordo-get-limit ()
-  "Return the retrieval candidate limit for the active search path."
-  (if ordo-reranker-enabled
-      ordo-reranker-limit
-    ordo-limit))
-
 (defun ordo--retrieve-rows (ids)
   "Return a (KIND PATH INFO-NODE ORG-ID OPTION-NAME CHUNK LINE-START
 LINE-END TITLE) row per id in IDS, IN THE ORDER IDS GIVES.
@@ -759,12 +479,9 @@ citation can name the line it actually came from."
           :option-name option-name :title title
           :line-start ls :line-end le :chunk chunk)))
 
-(defun ordo--retrieve-ids (query prompt)
-  "Return the data ids QUERY selects, reranked against PROMPT if enabled."
-  (let ((raw (flatten-tree (sqlite-select (ordo-db) query))))
-    (if ordo-reranker-enabled
-        (ordo-rerank prompt raw)
-      (take ordo-limit raw))))
+(defun ordo--retrieve-ids (query)
+  "Return the data ids the SQL QUERY selects, at most `ordo-limit' of them."
+  (take ordo-limit (flatten-tree (sqlite-select (ordo-db) query))))
 
 ;;;###autoload
 (defvar ordo-command-map
@@ -778,8 +495,8 @@ map to whatever prefix you like, e.g.:
 
   (keymap-set global-map \"C-c i\" ordo-command-map)")
 
-;; ordo--info-valid-p, ordo-get-builtin-manuals, ordo-get-external-manuals and
-;; ordo-parse-info-manual moved to ordo-source-info.el (Task 10).
+;; ordo--info-valid-p, ordo-get-builtin-manuals and ordo-parse-info-manual
+;; moved to ordo-source-info.el (Task 10).
 ;; ordo-parse-builtin-manuals, ordo-parse-external-manuals and
 ;; ordo-parse-all-manuals are gone with them: their entire job was calling
 ;; the old two-argument ordo-parse-info-manual to write a collection
@@ -814,18 +531,10 @@ The child never loads the user's init file (`async-start' forks a
 plain `emacs -Q'), so any `defcustom' it or a function it calls reads
 gets that variable's compiled-in default unless the current value is
 explicitly captured here with `async-inject-variables' and handed
-across.  `ordo-knn-candidates', `ordo-scope-bruteforce-max', `ordo-limit',
-`ordo-reranker-limit', `ordo-embedding-size', `ordo-rrf-k' and
-`ordo-rrf-semantic-weight' belong on this list for
-exactly that reason -- each is read somewhere in the call graph
-`ordo-find-similar' runs in the child (`ordo--find-similar' itself, or
-`ordo-scope-vector-plan', `ordo-get-limit', or `ordo-db' opening a fresh
-connection there, which always happens in the child since it starts
-with no cached `ordo--db') -- and `test/test-ordo-async-injection.el'
-guards this list structurally: it discovers what the child's call
-graph actually reads by walking live function definitions, rather than
-asserting a fixed list, so a future callee reading a new tunable fails
-that test instead of shipping silently uninjected."
+across.  `test/test-ordo-async-injection.el' guards the list
+structurally: it walks the live definition of the function the child
+runs and of everything that calls, so a future callee reading a new
+tunable fails that test instead of shipping silently uninjected."
   (let* ((command real-this-command)
 	 (reporter (make-progress-reporter (if command
 					       (prin1-to-string command)
@@ -834,18 +543,12 @@ that test instead of shipping silently uninjected."
     (async-start `(lambda ()
 		    ,(async-inject-variables "ordo-embeddings-provider")
 		    ,(async-inject-variables "ordo-db-directory")
-		    ,(async-inject-variables "ordo-find-executable")
-		    ,(async-inject-variables "ordo-tar-executable")
 		    ,(async-inject-variables "ordo-batch-embeddings-enabled")
 		    ,(async-inject-variables "ordo-batch-size")
-		    ,(async-inject-variables "ordo-semantic-split-function")
-		    ,(async-inject-variables "ordo-breakpoint-threshold-amount")
-		    ,(async-inject-variables "ordo-reranker-enabled")
 		    ,(async-inject-variables "ordo-sqlite-vec-path")
 		    ,(async-inject-variables "ordo-knn-candidates")
 		    ,(async-inject-variables "ordo-scope-bruteforce-max")
 		    ,(async-inject-variables "ordo-limit")
-		    ,(async-inject-variables "ordo-reranker-limit")
 		    ,(async-inject-variables "ordo-embedding-size")
 		    ,(async-inject-variables "ordo-rrf-k")
 		    ,(async-inject-variables "ordo-rrf-semantic-weight")
@@ -931,6 +634,38 @@ that test instead of shipping silently uninjected."
       "INSERT INTO collections (name) VALUES ('%s') ON CONFLICT DO NOTHING;"
       (ordo-sqlite-escape collection)))))
 
+(defun ordo--recalculate-stage (db rows &optional in-transaction)
+  "Embed ROWS, a list of (ID CHUNK), into `data_embeddings_staging' in DB.
+The embedding comes first and the inserts commit together afterwards, so
+the write lock is not held across a provider round trip -- unless
+IN-TRANSACTION says the caller already holds it."
+  (when rows
+    (let* ((vecs (ordo-embeddings (mapcar #'cadr rows)))
+           (write (lambda ()
+                    (cl-mapc
+                     (lambda (row vec)
+                       (sqlite-execute
+                        db (format "INSERT OR REPLACE INTO data_embeddings_staging(id, embedding)
+                                    VALUES (%d, %s);"
+                                   (car row) (ordo-vector-to-sqlite vec))))
+                     rows vecs))))
+      (if in-transaction
+          (funcall write)
+        (with-sqlite-transaction db (funcall write))))))
+
+(defun ordo--recalculate-pending (db since)
+  "Return the (ID CHUNK) rows of DB that staging does not yet answer for.
+Those are chunks with no staged vector, and chunks of any source indexed
+at or after SINCE, epoch seconds: a source replaced while the
+recalculation ran deletes its rows and inserts new ones, and SQLite hands
+a freed rowid out again, so a staged id can name different text."
+  (sqlite-select
+   db (format "SELECT d.id, d.chunk FROM data d JOIN sources s ON s.id = d.source_id
+               WHERE d.chunk IS NOT NULL AND d.chunk <> ''
+                 AND (s.indexed_at >= %d
+                      OR d.id NOT IN (SELECT id FROM data_embeddings_staging));"
+              since)))
+
 (defun ordo-recalculate-embeddings ()
   "Rebuild every embedding for the current provider.
 
@@ -955,9 +690,20 @@ Embedding runs a batch at a time and each batch is committed to the
 staging table on its own, so a corpus of hundreds of thousands of
 chunks need not hold every vector in memory at once.
 `ordo-async-recalculate-embeddings' runs this in a child process so
-Emacs is not blocked for the duration."
+Emacs is not blocked for the duration.
+
+That child runs for as long as the corpus takes to embed, and the
+watcher in the parent keeps indexing meanwhile.  The staging table is a
+snapshot from the start, and the swap replaces `data_embeddings'
+wholesale, so a chunk written in between would lose its vector for good
+and a deleted one would leave a vector naming no chunk.  Two passes
+close that: one outside the write lock for whatever changed during the
+long run, and one inside the swap transaction -- whose first statement
+is a write, so nothing else can write from there to the commit -- for
+whatever changed during the first."
   (interactive)
-  (let ((db (ordo-db)))
+  (let ((db (ordo-db))
+        (since (truncate (float-time))))
     (unwind-protect
         (progn
           (sqlite-execute db "DROP TABLE IF EXISTS data_embeddings_staging;")
@@ -967,15 +713,12 @@ Emacs is not blocked for the duration."
                           (sqlite-select db "SELECT id, chunk FROM data
                                              WHERE chunk IS NOT NULL AND chunk <> '';")
                           ordo-batch-size))
-            (let ((vecs (ordo-embeddings (mapcar #'cadr batch)))
-                  (i 0))
-              (with-sqlite-transaction db
-                (while (< i (length batch))
-                  (sqlite-execute
-                   db
-                   (format "INSERT INTO data_embeddings_staging(id, embedding) VALUES (%s, %s);"
-                           (car (nth i batch)) (ordo-vector-to-sqlite (nth i vecs))))
-                  (setq i (1+ i))))))
+            (ordo--recalculate-stage db batch))
+          (let ((caught-up (truncate (float-time))))
+            (dolist (batch (seq-partition (ordo--recalculate-pending db since)
+                                          ordo-batch-size))
+              (ordo--recalculate-stage db batch))
+            (setq since caught-up))
           ;; The swap.  vec0 in sqlite-vec 0.1.6 cannot be renamed -- ALTER
           ;; TABLE moves the virtual table but not its shadow tables, and the
           ;; renamed table answers KNN with nothing -- so the new vectors wait
@@ -984,6 +727,9 @@ Emacs is not blocked for the duration."
           ;; leaves the old table answering.
           (with-sqlite-transaction db
             (sqlite-execute db "DELETE FROM data WHERE chunk IS NULL OR chunk = '';")
+            (sqlite-execute db "DELETE FROM data_embeddings_staging
+                                WHERE id NOT IN (SELECT id FROM data);")
+            (ordo--recalculate-stage db (ordo--recalculate-pending db since) t)
             (sqlite-execute db (ordo-data-embeddings-drop-table-sql))
             (sqlite-execute db (ordo-data-embeddings-create-table-sql))
             (sqlite-execute db "INSERT INTO data_embeddings(rowid, embedding)

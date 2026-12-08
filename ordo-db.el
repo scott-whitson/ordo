@@ -28,12 +28,6 @@
 ;; first, so this one require covers every entry point.
 (require 'ordo-config)
 
-;; Declared here so `ordo-close-db' can clear them: `ordo-index.el' owns
-;; these caches, but this file loads first and a closed connection must
-;; not leave a report behind (see `ordo-close-db').
-(defvar ordo-index--stats-cache)
-(defvar ordo--freshness-cache)
-
 (defcustom ordo-embeddings-provider (make-llm-ollama
 				     :embedding-model "nomic-embed-text")
   "Embeddings provider to generate embeddings."
@@ -107,21 +101,8 @@ whatever the writer left; nothing is created or migrated.")
                   (format "UPDATE collections SET provenance = %s WHERE name = %s;"
                           (ordo--sql-quote value) (ordo--sql-quote name))))
 
-(defun ordo-kinds-create-table-sql ()
-  "Generate sql for create kinds table."
-  "CREATE TABLE IF NOT EXISTS kinds (name TEXT UNIQUE);")
-
 (defconst ordo-kind-list '("file" "info" "org-node" "nix-option" "hm-option")
   "The source kinds ordo understands, in schema order.")
-
-(defun ordo-kinds ()
-  "Return the list of source kinds ordo understands."
-  ordo-kind-list)
-
-(defun ordo-fill-kinds-sql ()
-  "Generate sql for filling the kinds table."
-  (format "INSERT INTO kinds (name) VALUES %s ON CONFLICT DO NOTHING;"
-          (mapconcat (lambda (k) (format "('%s')" k)) ordo-kind-list ", ")))
 
 (defconst ordo-db-schema-version 6
   "Current schema version.  Bump when adding a migration.
@@ -195,7 +176,7 @@ covers all five kinds."
 
 (defun ordo-mutations-create-table-sql ()
   "Generate sql for creating the mutations table.
-The self-improvement loop's journal -- see `ordo-loop-run'.  `diff' is
+The self-improvement loop's journal -- see `ordo-loop-gate-proposal'.  `diff' is
 stored verbatim rather than referenced, because a rejected candidate is
 never committed and its scratch copy is deleted; the journal is the only
 survivor, and the only place that can answer what exactly was tried.
@@ -284,6 +265,8 @@ one interrupted midway through an earlier migration."
   created REAL,
   updated REAL
 );")
+  ;; Created and filled by every open until 2026-12, and never queried.
+  (sqlite-execute db "DROP TABLE IF EXISTS kinds;")
   (sqlite-execute db (format "PRAGMA user_version = %d;" ordo-db-schema-version)))
 
 (defun ordo-embedder-model (&optional provider)
@@ -448,11 +431,17 @@ exactly `vec0.so' (or your platform's loadable-module suffix)"
            ordo-sqlite-vec-path))
   (unless ordo-db-read-only
     (sqlite-execute db (ordo-collections-create-table-sql))
-    (sqlite-execute db (ordo-kinds-create-table-sql))
-    (sqlite-execute db (ordo-fill-kinds-sql))
     (sqlite-execute db (ordo-sources-create-table-sql))
     (sqlite-execute db (ordo-sources-create-index-sql))
     (sqlite-execute db (ordo-data-create-table-sql))
+    ;; `data' is read by source and by collection on every source write,
+    ;; prune, preview and stats call, and its rows carry the chunk text:
+    ;; without these each of those is a scan of the whole table, and a
+    ;; full reindex is quadratic in the corpus.  The first also serves the
+    ;; ON DELETE CASCADE from `sources'.  IF NOT EXISTS, so a database
+    ;; from before them gains them at its next open.
+    (sqlite-execute db "CREATE INDEX IF NOT EXISTS data_source ON data (source_id);")
+    (sqlite-execute db "CREATE INDEX IF NOT EXISTS data_collection ON data (collection_id);")
     (sqlite-execute db (ordo-mutations-create-table-sql))
     (sqlite-execute db (ordo-data-embeddings-create-table-sql))
     (sqlite-execute db (ordo-data-fts-create-table-sql))
@@ -485,17 +474,12 @@ not a table-less one silently reused from a failed first attempt."
 
 (defun ordo-close-db ()
   "Close the ordo database connection, if open.
-Also drops the stats and freshness caches.  Both are keyed by the write
-generation, which a reopen does not move, so serving them after the
-connection is gone would report the previous database's `:kinds' and
-`:freshness' beside live `:chunks'/`:sources' counts -- an internally
-inconsistent report for up to the cache TTL."
+`ordo-index-stats-cached' keys its cache on the connection, so nothing
+here has to know that cache exists for a reopen to invalidate it."
   (interactive)
   (when (and ordo--db (sqlitep ordo--db))
     (sqlite-close ordo--db))
-  (setq ordo--db nil)
-  (setq ordo-index--stats-cache nil)
-  (setq ordo--freshness-cache nil))
+  (setq ordo--db nil))
 
 (defun ordo--unit-vector (data)
   "Return DATA, a sequence of numbers, scaled to unit length.

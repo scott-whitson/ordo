@@ -218,6 +218,32 @@ from `ordo-crew-roles'."
           (mapcar (lambda (role) (ordo-crew-member-name (car role) root))
                   ordo-crew-roles))))
 
+(defun ordo-crew--member-directory (member root)
+  "The directory MEMBER of ROOT's crew works in, or nil when it is ROOT.
+Its running session's, else the `:directory' a profile gives it, so an
+item can be checked against a member that has not started yet."
+  (if-let* ((session (ordo-crew-member-session member root)))
+      (plist-get (ordo-crew--get session :spec) :directory)
+    (seq-some (lambda (profile)
+                (seq-some (lambda (spec)
+                            (and (equal (ordo-crew-member-name (ordo-crew--spec-name spec) root)
+                                        member)
+                                 (plist-get spec :directory)))
+                          (plist-get (cdr profile) :members)))
+              (ordo-crew--profiles-for-root root))))
+
+(declare-function tabulated-list-print "tabulated-list")
+
+(defun ordo-crew--refresh-views (mode root-var root refresh)
+  "Call REFRESH and reprint in every MODE buffer whose ROOT-VAR is ROOT."
+  (let ((root (ordo-crew--normal-root root)))
+    (dolist (buffer (buffer-list))
+      (when (and (eq (buffer-local-value 'major-mode buffer) mode)
+                 (equal (buffer-local-value root-var buffer) root))
+        (with-current-buffer buffer
+          (funcall refresh)
+          (tabulated-list-print t))))))
+
 (defun ordo-crew-member-status (member root)
   "Return MEMBER's status in ROOT's crew.
 One of `working', `needs-you' (at a permission prompt), `limited'
@@ -300,7 +326,7 @@ always did."
 (defun ordo-crew--intro (role member root &optional brief)
   "Return the first prompt for MEMBER, who has ROLE in ROOT's crew.
 BRIEF overrides ROLE's brief."
-  (let ((owned (seq-filter (lambda (item) (member (plist-get item :state) '("PENDING" "ACTIVE" "PARKED")))
+  (let ((owned (seq-filter (lambda (item) (member (plist-get item :state) ordo-crew--open-states))
                            (ordo-crew-queue-list root member))))
     (concat (format "You are %s, the %s in this project's crew.  Your crew identity is %s; the crew_* tools act as you.\n\n"
                     member role member)
@@ -587,7 +613,10 @@ Never signals."
          ((ordo-crew--limit-waiting session) nil)
          ((and (not busy) (ordo-crew--limited session))
           "stopped at a usage limit that has since reset; tell it to resume")
-         ((and busy quiet (>= quiet ordo-crew-stall-minutes))
+         ;; Only a running turn stalls.  One at a permission prompt waits
+         ;; on the human, and cancelling it would deny the prompt.
+         ((and (eq (ordo-session-status session) 'working)
+               quiet (>= quiet ordo-crew-stall-minutes))
           (format "busy with no activity for %d min%s; cancel its turn with C-c C-c in its session"
                   (round quiet) waiting))
          ((and (not busy) (not (ordo-crew--get session :heard))
@@ -1096,15 +1125,18 @@ so text that matches no option was never reachable without it.")
       (setq start (match-beginning 0) pos (match-end 0)))
     start))
 
-(defun ordo-crew--decide-prompt (root item question options)
+(defun ordo-crew--decide-prompt (root item question options &optional evidence)
   "The text above the decision prompt for ITEM of ROOT's crew.
 A header naming the item, then QUESTION filled to the frame's width.
 When OPTIONS were read from QUESTION, its list is cut: the options are
-the candidates below, and shown twice they made the question one block."
+the candidates below, and shown twice they made the question one block.
+EVIDENCE, when non-nil, is evidence that is text rather than a file to
+open, such as a refused claim's refusal; it goes under the question."
   (with-temp-buffer
     (insert (string-trim (if options
                              (substring question 0 (ordo-crew--last-list-start question))
                            question)))
+    (when evidence (insert "\n\nEvidence: " evidence))
     (let ((fill-column (- (frame-width) 2)))
       (fill-region (point-min) (point-max)))
     (format "[%s] %s (%s)\n\n%s\n" (ordo-crew-project-name root)
@@ -1176,15 +1208,16 @@ Opens the item's evidence alongside, offers its numbered options, and
 tells the owner."
   (let* ((item (ordo-crew-queue-get root id))
          (question (or (plist-get item :question) ""))
-         (evidence (plist-get item :evidence)))
+         (evidence (plist-get item :evidence))
+         (file (and evidence (expand-file-name evidence root))))
     (unless (equal (plist-get item :state) "PARKED")
       (user-error "%s is %s, not waiting on you" id (plist-get item :state)))
-    (when evidence
-      (let ((file (expand-file-name evidence root)))
-        (when (file-readable-p file)
-          (display-buffer (find-file-noselect file) '(nil (inhibit-same-window . t))))))
+    ;; Evidence that is not a file is the text itself, and the prompt shows it.
+    (when (and file (file-readable-p file))
+      (display-buffer (find-file-noselect file) '(nil (inhibit-same-window . t)))
+      (setq evidence nil))
     (let* ((options (ordo-crew--options question))
-           (shown (ordo-crew--decide-prompt root item question options))
+           (shown (ordo-crew--decide-prompt root item question options evidence))
            ;; A question runs to ten lines; at the default quarter of the
            ;; frame the minibuffer cut it off or crowded out the options.
            (max-mini-window-height 0.5)
@@ -1247,7 +1280,8 @@ The dot needs `ordo-crew-list' loaded; see `ordo-crew-health'."
     (setq global-mode-string (delete ordo-crew--mode-line global-mode-string))
     (remove-hook 'ordo-crew-changed-hook #'ordo-crew--refresh-count)))
 
-(setq ordo-crew-rpc-members-function #'ordo-crew-members
+(setq ordo-crew-queue-workdir-function #'ordo-crew--member-directory
+      ordo-crew-rpc-members-function #'ordo-crew-members
       ordo-crew-rpc-notify-function #'ordo-crew--notify
       ordo-crew-rpc-closed-function #'ordo-crew--item-closed
       ordo-crew-rpc-heard-function #'ordo-crew--heard

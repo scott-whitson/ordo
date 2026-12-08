@@ -13,10 +13,9 @@ image.
 ## Client configuration
 
 The MCP subprocess itself has no secret, URL, or mandatory cloud dependency.
-With the default ordo configuration, embeddings use local Ollama and the
-reranker is disabled. A custom embedding provider may be remote, and an
-enabled reranker may make requests to its configured URL; the keyword search
-arm skips embedding calls entirely. A client that supports stdio MCP can
+With the default ordo configuration, embeddings use local Ollama. A custom
+embedding provider may be remote; the keyword search arm skips embedding
+calls entirely. A client that supports stdio MCP can
 launch it with a configuration shaped like this:
 
 ```json
@@ -120,8 +119,9 @@ Input: `query` (string, required); `scope` (string, a name from
 default `ordo-search-limit`); `arm` (`"keyword"`, `"fused"` or `"exact"`;
 default `"fused"`); `filters` (object with any of `collections`, `kinds`,
 `tags`, each a non-empty array of strings, and `path_prefix`, an absolute
-path). A filter dimension the named scope already constrains is an error, not
-an override. The `fused` arm embeds the query, so it needs the embedder; the
+path). A filter dimension a named `scope` already constrains is an error, not
+an override. With no `scope`, a `collections` filter replaces the default
+enabled collections. The `fused` arm embeds the query, so it needs the embedder; the
 `keyword` and `exact` arms do not.
 
 Output:
@@ -178,13 +178,23 @@ Output:
   freshness: [ { collection, kind, state, detail|null } ] }
 ```
 
-`last_indexed_at` is seconds since the epoch. `kinds` and `freshness` come from
-a short-lived cache; the counts are live.
+`last_indexed_at` is seconds since the epoch. `kinds` comes from a short-lived
+cache; the counts are live.
+
+`freshness.state` is `fresh`, `stale`, `unknown` or `absent`. For file and org
+collections it compares each indexed source's recorded modification time with
+the file's current one and checks that the file exists; it never reads a
+source, so a poll costs no hashing and no directory walk on the daemon's one
+thread. It therefore cannot see a file the collection has not indexed yet: the
+`partial` state, and the content-hash comparison, are in `M-x ordo-freshness`
+only. Derived collections compare one recorded provenance string.
 
 ### `ordo_lifecycle`
 
 Input: `limit` (integer 1–200, default `ordo-tool-lifecycle-default-limit`),
 the most items each group lists. Counts are always complete.
+
+`truncated` is a JSON boolean.
 
 Output:
 
@@ -216,8 +226,10 @@ ordo follows MCP's split between protocol errors and tool errors.
 - An unknown method is `-32601`. A message that is not a JSON-RPC 2.0 request
   object (wrong `jsonrpc`, missing `method`, an id that is not a string, number
   or null, params that are not an object or array) is `-32600`.
-- A line that is not JSON is `-32700` with a `null` id. This is the only error
-  without the request's id, because there is no id to read.
+- A line that is not JSON is `-32700` with a `null` id. A request whose id
+  cannot be used (a top-level value that is not an object, an id that is not a
+  string, number or null) is `-32600` with a `null` id. These are the only
+  errors without the request's id.
 - Anything else that fails inside ordo is `-32603` (internal error) with the
   request's id. A notification (a request with no `id`) gets no response,
   even for an internal error, as JSON-RPC requires.
@@ -225,6 +237,13 @@ ordo follows MCP's split between protocol errors and tool errors.
   message `ordo daemon busy; retry` from the shim, and the MCP session stays
   open. The shim reads the id with `jq` when it is installed and sends `null`
   otherwise.
+- When no daemon is running, or the daemon cannot run the dispatcher at all,
+  the shim answers the request that found it so with `-32603` (`ordo: emacs
+  daemon not running`, or a pointer to the server's stderr) and then exits.
+  The next request would fail the same way, so the session ends. Reading the
+  id needs `jq`; without it the shim cannot tell a request from a
+  notification, so it exits without a reply rather than answer a
+  notification.
 
 ## Shim exit status and environment
 
@@ -232,8 +251,8 @@ ordo follows MCP's split between protocol errors and tool errors.
 `2` when no Emacs daemon is running, and `3` when the daemon is running but did
 not answer within `ORDO_TIMEOUT`. `ordo mcp` exits `0` when stdin closes, and
 with one of the other statuses when a call fails before reaching the
-dispatcher, such as no daemon. A busy daemon fails only the one request, as
-above.
+dispatcher, such as no daemon; it answers that call's id with `-32603` first.
+A busy daemon fails only the one request, as above.
 
 - `ORDO_TIMEOUT`: seconds to wait for the daemon on each call, default `30`.
   It needs coreutils `timeout`; without it calls wait indefinitely.

@@ -147,6 +147,9 @@ The car is (ERROR) when the reply came, so a nil error is told from no reply."
       (save-window-excursion
         (ordo-session-resolve-conflict s (plist-get (aaf--conflict s) :id) 'diff)
         (should (get-buffer "*Diff*"))
+        ;; The agent's text was copied to a buffer only to be compared.
+        (should-not (cl-some (lambda (b) (string-prefix-p "*agent version of" (buffer-name b)))
+                             (buffer-list)))
         (ordo-test-wait-until (lambda () (not (get-buffer-process "*Diff*"))))
         (let ((kill-buffer-query-functions nil))
           (kill-buffer "*Diff*")))

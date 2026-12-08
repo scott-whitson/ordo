@@ -79,3 +79,60 @@ table there stopped the whole async reindex at the first hm option."
     (dolist (o opts) (should (or (null (plist-get o :path))
                                  (stringp (plist-get o :path)))))))
 
+(ert-deftest an-the-async-build-does-not-block-and-reads-stdout-only ()
+  "`nix build' ran through `call-process' on the main thread; a binary
+cache miss held the command loop for minutes.  A stub `nix' stands in:
+no real build runs here."
+  (let* ((dir (make-temp-file "an-nix" t))
+         (out (expand-file-name "out" dir))
+         (nix (expand-file-name "nix" dir))
+         (exec-path (cons dir exec-path))
+         (ordo-nixopt-flake dir)
+         (ordo-nixopt-host "h")
+         (result 'pending))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "share/doc/nixos" out) t)
+          (with-temp-file (expand-file-name "share/doc/nixos/options.json" out)
+            (insert "{}"))
+          (with-temp-file nix
+            (insert "#!/bin/sh\nsleep 0.3\necho 'warning: noise' >&2\necho '" out "'\n"))
+          (set-file-modes nix #o755)
+          (ordo-nixopt-options-json-path-async
+           'nixopt (lambda (path) (setq result path)))
+          (should (eq result 'pending))
+          (with-timeout (10 (ert-fail "the build never reported"))
+            (while (eq result 'pending) (accept-process-output nil 0.05)))
+          (should (equal result (expand-file-name "share/doc/nixos/options.json" out))))
+      (delete-directory dir t))))
+
+(ert-deftest an-the-async-build-reports-a-failure-as-nil ()
+  (let* ((dir (make-temp-file "an-nix" t))
+         (nix (expand-file-name "nix" dir))
+         (exec-path (cons dir exec-path))
+         (ordo-nixopt-flake dir)
+         (result 'pending))
+    (unwind-protect
+        (progn
+          (with-temp-file nix (insert "#!/bin/sh\necho /nonexistent/out\nexit 1\n"))
+          (set-file-modes nix #o755)
+          (ordo-nixopt-options-json-path-async
+           'nixopt (lambda (path) (setq result path)))
+          (with-timeout (10 (ert-fail "the build never reported"))
+            (while (eq result 'pending) (accept-process-output nil 0.05)))
+          (should (null result)))
+      (delete-directory dir t))))
+
+(ert-deftest an-a-missing-nix-leaks-no-buffers ()
+  "With no `nix' on PATH `make-process' signals; the two buffers made for
+it used to stay behind, one pair per attempt."
+  (let* ((dir (make-temp-file "an-nonix" t))
+         (exec-path (list dir))
+         (ordo-nixopt-flake dir)
+         (before (length (buffer-list))))
+    (unwind-protect
+        (progn
+          (should-error (ordo-nixopt-options-json-path-async 'nixopt #'ignore))
+          (should (= before (length (buffer-list)))))
+      (delete-directory dir t))))
+

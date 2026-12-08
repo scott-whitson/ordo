@@ -27,7 +27,7 @@
 ;; top-level heading whose TODO keyword is its state, whose properties say
 ;; who owns it, and whose "Log" child grows by one line per transition.
 ;; Only Emacs writes these files; agents reach them through
-;; `ordo-crew-rpc'.
+;; `ordo-crew-mcp-dispatch'.
 
 ;;; Code:
 
@@ -85,10 +85,16 @@ projects in folders with the same name never share a queue."
 (defun ordo-crew--sync-with-disk ()
   "Make the current queue buffer match its file, or refuse."
   (when (and (buffer-file-name) (not (verify-visited-file-modtime)))
-    (if (buffer-modified-p)
-        (ordo-crew--fail "%s has unsaved edits and changed on disk; save or revert it first"
-                                (buffer-file-name))
-      (revert-buffer t t t))))
+    (cond
+     ((buffer-modified-p)
+      (ordo-crew--fail "%s has unsaved edits and changed on disk; save or revert it first"
+                       (buffer-file-name)))
+     ((file-exists-p (buffer-file-name)) (revert-buffer t t t))
+     ;; The file was removed under a live buffer: the queue is empty now,
+     ;; and `revert-buffer' would signal on every call until the buffer died.
+     (t (erase-buffer)
+        (clear-visited-file-modtime)
+        (set-buffer-modified-p nil)))))
 
 (defun ordo-crew--discard-changes ()
   "Throw away what is unsaved in the current queue buffer.
@@ -129,6 +135,11 @@ has unsaved edits, so a hand edit is never silently written over."
                        (signal (car err) (cdr err))))
          (when (buffer-modified-p)
            (let ((save-silently t)) (save-buffer)))))))
+
+(defun ordo-crew--queue-p (root)
+  "Non-nil when ROOT has a queue file.
+A read asks first, so looking at a project never creates its queue."
+  (file-exists-p (ordo-crew-queue-file root)))
 
 (defun ordo-crew--changed (root id verb)
   "Run `ordo-crew-changed-hook' for ROOT, ID and VERB.
@@ -189,7 +200,7 @@ BRANCH is its git branch.  Blank values leave what was there."
 nil when REQUEST is blank or no such item exists.  A call that timed out
 on the way back may still have landed; retried with the same request id,
 it finds that item instead of making a second one."
-  (unless (ordo-crew--blank-p request)
+  (when (and (not (ordo-crew--blank-p request)) (ordo-crew--queue-p root))
     (ordo-crew--with-queue root
       (let (found)
         (org-map-entries
@@ -209,6 +220,24 @@ it finds that item instead of making a second one."
 ;; project root, `rev-parse' to resolve, `merge-base --is-ancestor' to
 ;; compare.  An item whose root is not a repository records no base, and
 ;; every check below then does nothing.
+
+(defvar ordo-crew-queue-workdir-function nil
+  "Function of MEMBER and ROOT returning the directory MEMBER works in.
+A member of a profiled crew works in its own worktree, so that is the
+tree a claim has to find clean and on the item's base.  Nil, or a nil
+answer, means ROOT.")
+
+(defun ordo-crew--workdir (root member)
+  "The directory MEMBER of ROOT's crew works in; see the variable above.
+A relative one is relative to ROOT, whatever buffer is current.  When the
+function fails the call is refused: checking ROOT in its place would be
+a check of the wrong tree."
+  (let ((dir (and ordo-crew-queue-workdir-function member
+                  (condition-case err
+                      (funcall ordo-crew-queue-workdir-function member root)
+                    (error (ordo-crew--fail "Cannot tell which directory %s works in: %s"
+                                            member (error-message-string err)))))))
+    (file-name-as-directory (expand-file-name (or dir root) root))))
 
 (defun ordo-crew--git (root &rest args)
   "Run git ARGS in ROOT; return its exit status, or nil without git."
@@ -294,9 +323,16 @@ somebody else's working tree, and finds dirt there by design."
     (let ((head (ordo-crew--head root))
           (branch (ordo-crew--base-branch)))
       (cond
-       ((null head) "the project root is not a git repository")
+       ((null head) (format "%s is not a git repository" (abbreviate-file-name root)))
        ((and (ordo-crew--dirty root) (not (ordo-crew--clean-claim-p actor)))
         "the working tree has uncommitted changes")
+       ;; A directory outside the crew's repository can never pass, and
+       ;; "does not descend" would send the member off to rebase.
+       ((not (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
+                                 (concat base "^{commit}")))
+        (format "%s does not have the recorded base %s, so it is not a checkout of \
+the crew's repository and no claim made from it can pass"
+                (abbreviate-file-name root) (substring base 0 7)))
        ((not (eql 0 (ordo-crew--git root "merge-base" "--is-ancestor"
                                     base head)))
         (format "HEAD %s does not descend from the recorded base %s"
@@ -311,7 +347,9 @@ somebody else's working tree, and finds dirt there by design."
 A done reports itself in the hand-off's line of fields, so that is where
 its own sha is written down."
   (when (and (stringp reason)
-             (string-match "sha[ \t]+\\([0-9a-fA-F]\\{4,\\}\\)" reason))
+             ;; A whole word of seven or more hex digits: \"sha added\" and
+             ;; \"sha deadline\" are prose, and were once read as commits.
+             (string-match "\\bsha[ \t]+\\([0-9a-fA-F]\\{7,40\\}\\)\\b" reason))
     (match-string 1 reason)))
 
 (defun ordo-crew--done-disagreement (root reason branch)
@@ -342,37 +380,57 @@ is the recorded base commit, read from ROOT when nil; a hand-off passes
 its parent's, so the child inherits it."
   (when (ordo-crew--blank-p title) (ordo-crew--fail "An item needs a title"))
   (when (ordo-crew--blank-p owner) (ordo-crew--fail "An item needs an owner"))
-  (let (id)
-    (ordo-crew--with-queue root
-      ;; The suffix is random, so a clash within one second is possible;
-      ;; this buffer is the only writer, so checking here makes it unique.
-      (setq id (ordo-crew--new-id))
-      (while (org-find-property "CREW_ID" id)
-        (setq id (ordo-crew--new-id)))
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert (format "* PENDING %s :crew:\n" (ordo-crew--clean-line title)))
-      (forward-line -1)
-      (org-entry-put nil "CREW_ID" id)
-      (org-entry-put nil "OWNER" owner)
-      (org-entry-put nil "FROM" actor)
-      (ordo-crew--put-base root base base-branch)
-      (unless (ordo-crew--blank-p parent) (org-entry-put nil "PARENT" parent))
-      (unless (ordo-crew--blank-p request)
-        (org-entry-put nil "REQUEST" (ordo-crew--clean-line request)))
-      (unless (ordo-crew--blank-p evidence)
-        (org-entry-put nil "EVIDENCE" (ordo-crew--clean-line evidence)))
-      (unless (ordo-crew--blank-p ref)
-        (org-entry-put nil "REF" (ordo-crew--clean-line ref)))
-      (ordo-crew--put-outcome status branch)
-      (org-end-of-subtree t t)
-      (unless (bolp) (insert "\n"))
-      (unless (ordo-crew--blank-p brief)
-        (insert (ordo-crew--escape-body brief) "\n"))
-      (insert "** Log\n")
-      (ordo-crew--goto id)
-      (ordo-crew--log "created by %s for %s" actor owner))
+  (let ((id (ordo-crew--with-queue root
+              (ordo-crew--insert-item root actor title brief owner evidence ref parent
+                                      status branch base base-branch request))))
     (ordo-crew--changed root id 'create)
+    id))
+
+(defun ordo-crew--insert-item (root actor title brief owner evidence ref parent
+                                    status branch base base-branch request)
+  "Write a new item into the current queue buffer and return its id.
+The arguments are those of `ordo-crew-queue-create', which see.  A
+hand-off calls this inside its own write, so closing the source and
+opening the new item are one save."
+  (unless (ordo-crew--blank-p parent)
+    (let ((pos (or (org-find-property "CREW_ID" parent)
+                   (ordo-crew--fail "No crew item %s to be the parent" parent))))
+      ;; A child that closes can close its parent, so only whoever may
+      ;; close or cancel the parent may put an item under it.
+      (unless (member actor (list "human" (org-entry-get pos "OWNER")
+                                  (org-entry-get pos "FROM")))
+        (ordo-crew--fail
+         "%s cannot put an item under %s: a parent must be an item you own or created \
+\(it is owned by %s, created by %s).  Create the item without `parent', or ask its owner"
+         actor parent (org-entry-get pos "OWNER") (org-entry-get pos "FROM")))))
+  ;; The suffix is random, so a clash within one second is possible;
+  ;; this buffer is the only writer, so checking here makes it unique.
+  (let ((id (ordo-crew--new-id)))
+    (while (org-find-property "CREW_ID" id)
+      (setq id (ordo-crew--new-id)))
+    (goto-char (point-max))
+    (unless (bolp) (insert "\n"))
+    (insert (format "* PENDING %s :crew:\n" (ordo-crew--clean-line title)))
+    (forward-line -1)
+    (org-entry-put nil "CREW_ID" id)
+    (org-entry-put nil "OWNER" owner)
+    (org-entry-put nil "FROM" actor)
+    (ordo-crew--put-base root base base-branch)
+    (unless (ordo-crew--blank-p parent) (org-entry-put nil "PARENT" parent))
+    (unless (ordo-crew--blank-p request)
+      (org-entry-put nil "REQUEST" (ordo-crew--clean-line request)))
+    (unless (ordo-crew--blank-p evidence)
+      (org-entry-put nil "EVIDENCE" (ordo-crew--clean-line evidence)))
+    (unless (ordo-crew--blank-p ref)
+      (org-entry-put nil "REF" (ordo-crew--clean-line ref)))
+    (ordo-crew--put-outcome status branch)
+    (org-end-of-subtree t t)
+    (unless (bolp) (insert "\n"))
+    (unless (ordo-crew--blank-p brief)
+      (insert (ordo-crew--escape-body brief) "\n"))
+    (insert "** Log\n")
+    (ordo-crew--goto id)
+    (ordo-crew--log "created by %s for %s" actor owner)
     id))
 
 (defun ordo-crew--read-item ()
@@ -416,20 +474,22 @@ its parent's, so the child inherits it."
 
 (defun ordo-crew-queue-get (root id)
   "Return item ID from ROOT's queue as a plist."
+  (unless (ordo-crew--queue-p root) (ordo-crew--fail "No crew item %s" id))
   (ordo-crew--with-queue root
     (ordo-crew--goto id)
     (ordo-crew--read-item)))
 
 (defun ordo-crew-queue-list (root &optional owner)
   "Return ROOT's items in file order, only OWNER's when OWNER is non-nil."
-  (let ((items (ordo-crew--with-queue root
-                 (let (acc)
-                   (org-map-entries
-                    (lambda ()
-                      (when (org-entry-get nil "CREW_ID")
-                        (push (ordo-crew--read-item) acc)))
-                    "LEVEL=1")
-                   (nreverse acc)))))
+  (let ((items (and (ordo-crew--queue-p root)
+                    (ordo-crew--with-queue root
+                      (let (acc)
+                        (org-map-entries
+                         (lambda ()
+                           (when (org-entry-get nil "CREW_ID")
+                             (push (ordo-crew--read-item) acc)))
+                         "LEVEL=1")
+                        (nreverse acc))))))
     (if owner
         (seq-filter (lambda (item) (equal (plist-get item :owner) owner)) items)
       items)))
@@ -471,7 +531,7 @@ its parent's, so the child inherits it."
     (org-todo state)))
 
 (defconst ordo-crew--claim-question-options
-  "(1) land the blocking work now, then re-claim; (2) say to proceed in the dirty tree; (3) cancel this item"
+  "(1) the workspace will be put back on the item's base, then re-claim; (2) cancel this item"
   "The options a refused-claim question ends with, answerable by number.
 They are inline in the question because `ordo-crew-queue-park' has no
 field for them, and the human's decision prompt reads them out of it.")
@@ -491,7 +551,7 @@ the item on the human.  Working in a tree a claim refused leaves the
 item PENDING with its work finished, and the queue offers it again."
   (format "Claim refused: %s.  Item %s is still PENDING, not ACTIVE; put the workspace back on its base %s and claim again.
 
-Stop here.  Do not work in this tree, and do not claim again until its base is right: work done where a claim was refused leaves %s PENDING with its work finished, and the queue offers it again.  Park it on the human with crew_park, and wait for the answer.  The question: \"%s\"  Put this refusal in `evidence', and the item whose work is in the tree when you know which one it is."
+Stop here.  Do not work in this tree, and do not claim again until its base is right: work done where a claim was refused leaves %s PENDING with its work finished, and the queue offers it again.  Park it on the human with crew_park, and wait for the answer; it returns the item to PENDING, and you claim it again then, or cancel it with crew_done if that is the answer.  The question: \"%s\"  Put this refusal in `evidence', and the item whose work is in the tree when you know which one it is."
           why id base id (ordo-crew--claim-question id why)))
 
 (defun ordo-crew-queue-claim (root actor id)
@@ -511,7 +571,7 @@ changes is the refusal, never when a claim is refused."
   (ordo-crew--mutate root id 'claim
     (ordo-crew--require-owner actor)
     (ordo-crew--require-state "PENDING")
-    (when-let* ((why (ordo-crew--base-disagreement root actor)))
+    (when-let* ((why (ordo-crew--base-disagreement (ordo-crew--workdir root actor) actor)))
       (ordo-crew--fail
        "%s"
        (ordo-crew--claim-refusal
@@ -631,12 +691,21 @@ is the move the refusal asks for."
 
 (defun ordo-crew-queue-decide (root id decision)
   "Record the human's DECISION on parked item ID in ROOT's queue.
-Returns the item's owner, who should be told."
+Returns the item's owner, who should be told.  The item returns to
+ACTIVE, or to PENDING when it was never claimed: an item parked over a
+refused claim still has to pass the claim, so the answer cannot be a way
+round the base check."
   (when (ordo-crew--blank-p decision) (ordo-crew--fail "A decision needs text"))
   (ordo-crew--mutate root id 'decide
     (ordo-crew--require-state "PARKED")
     (org-entry-put nil "DECISION" (ordo-crew--clean-line decision))
-    (ordo-crew--set-state "ACTIVE")
+    (ordo-crew--set-state
+     ;; The claim's own log line, whole: a note that quotes one is not a claim.
+     (if (seq-some (lambda (line)
+                     (string-match-p "\\`\\[[^]]+\\] claimed by .+\\'" line))
+                   (plist-get (ordo-crew--read-item) :log))
+         "ACTIVE"
+       "PENDING"))
     (ordo-crew--log "decided by human: %s" (ordo-crew--clean-line decision))
     (org-entry-get nil "OWNER")))
 
@@ -662,19 +731,15 @@ queue's shape starts."
   (seq-find (lambda (link) (equal (nth 1 link) id)) links))
 
 (defun ordo-crew--state-of (id)
-  "Return the TODO state of item ID in the current queue buffer.
-A link carries the state of its child, so an item with no parent of its
-own -- the top of a chain -- has to be read rather than looked up."
-  (save-excursion
-    (ordo-crew--goto id)
-    (org-get-todo-state)))
-
-(defun ordo-crew--open-child-p (links parent)
-  "Return non-nil when LINKS show an open child of PARENT."
-  (seq-some (lambda (link)
-              (and (equal (nth 0 link) parent)
-                   (member (nth 2 link) ordo-crew--open-states)))
-            links))
+  "Return the TODO state of item ID in the current queue buffer, or nil.
+nil when the queue has no such item: a parent that was archived, or
+never existed.  A link carries the state of its child, so an item with
+no parent of its own -- the top of a chain -- has to be read rather than
+looked up."
+  (when-let* ((pos (org-find-property "CREW_ID" id)))
+    (save-excursion
+      (goto-char pos)
+      (org-get-todo-state))))
 
 (defun ordo-crew--open-descendants (id)
   "The open items below ID by `:PARENT:', deepest first, as (ID . OWNER).
@@ -695,15 +760,19 @@ Read from the current queue buffer."
 
 (defun ordo-crew--close-finished-ancestors (id actor)
   "Close the ancestors of ID whose work is finished, and return their ids.
-ID has just closed, so an ancestor with no open child left has nothing
-left to do: it closes as HANDED, with one log line, and the walk goes on
-above it, because a closed ancestor does not hold its own parent open.
+ID has just closed, so a PENDING ancestor with no open item left anywhere
+below it has nothing left to do: it closes as HANDED, with one log line,
+and the walk goes on above it, because a closed ancestor does not hold
+its own parent open.
 
-An ancestor with an open child is left alone, and so is a parked one,
-whose question is still the human's to answer: neither has finished its
-work.  Nothing above either of them can be finished while they are open,
-so the walk stops there.  A cycle in the parent links, which nothing
-should be able to make, is bounded rather than followed for ever."
+An ancestor with open work below it is left alone -- at any depth, since
+a hand-off's new item hangs under the item it closed -- and so is a
+parked one, whose question is still the human's to answer, and an ACTIVE
+one, which its owner claimed and is working.  Nothing above any of them
+can be finished while they are open, so the walk stops there, as it does
+at a parent the queue no longer holds.  A cycle in the parent links,
+which nothing should be able to make, is bounded rather than followed
+for ever."
   (let ((current id) (closed nil) (guard 0) (walking t))
     (while (and walking (< (setq guard (1+ guard)) 100))
       ;; Read afresh: closing an ancestor changes what the next step of
@@ -715,11 +784,13 @@ should be able to make, is bounded rather than followed for ever."
           (setq current (nth 0 link))
           (let ((state (ordo-crew--state-of current)))
             (cond
+             ;; Archived, or never there: nothing above it to find.
+             ((null state) (setq walking nil))
              ;; Already closed: leave it alone, and go on above it.
              ((not (member state ordo-crew--open-states)) nil)
-             ;; Waiting on the human, or still holding open work: stop.
-             ((or (equal state "PARKED")
-                  (ordo-crew--open-child-p links current))
+             ;; Claimed, waiting on the human, or still holding open work: stop.
+             ((or (not (equal state "PENDING"))
+                  (ordo-crew--open-descendants current))
               (setq walking nil))
              (t
               (ordo-crew--goto current)
@@ -754,7 +825,8 @@ An ancestor whose last open child ID was closes with it, as HANDED; see
         (ordo-crew--require-owner actor)
         (ordo-crew--require-state "PENDING" "ACTIVE"))
       (unless canceled
-        (when-let* ((why (ordo-crew--done-disagreement root reason branch)))
+        (when-let* ((why (ordo-crew--done-disagreement (ordo-crew--workdir root actor)
+                                                       reason branch)))
           (ordo-crew--fail
            "Done refused: %s.  Item %s was not closed and is still %s; put \
 the work back on the base and hand off again"
@@ -786,38 +858,28 @@ the owner was held to.  STATUS and BRANCH are as
 for `ordo-crew--put-outcome'.  REQUEST is stored on the new item;
 see `ordo-crew-queue-find-request'.
 
-An ancestor whose last open child ID was closes with it, as HANDED; see
-`ordo-crew--close-finished-ancestors'."
+Both happen in one write, so a failure leaves the source ACTIVE, never
+HANDED with nothing after it.  No ancestor closes here: the new item is
+open work below every one of them."
   (when (ordo-crew--blank-p to) (ordo-crew--fail "A hand-off needs a recipient"))
   (when (equal to actor) (ordo-crew--fail "%s cannot hand off to itself" actor))
   (when (ordo-crew--blank-p summary) (ordo-crew--fail "A hand-off needs a summary"))
-  ;; `let*', so the walk inside the mutate body sets the binding here
-  ;; rather than a free variable of the same name.
-  (let* (ancestors
-         (source (ordo-crew--mutate root id 'handoff
-                  (ordo-crew--require-owner actor)
-                  (ordo-crew--require-state "ACTIVE")
-                  (ordo-crew--set-state "HANDED")
-                  (ordo-crew--put-outcome status branch)
-                  (ordo-crew--log "handed to %s: %s" to (ordo-crew--clean-line summary))
-                  (let ((item (ordo-crew--read-item)))
-                    (setq ancestors (ordo-crew--close-finished-ancestors id actor))
-                    item))))
-    (dolist (ancestor ancestors) (ordo-crew--changed root ancestor 'done))
-    (ordo-crew-queue-create
-     root actor
-     :title (plist-get source :title)
-     :owner to
-     :parent id
-     :evidence (plist-get source :evidence)
-     :ref (plist-get source :ref)
-     :status (plist-get source :status)
-     :branch (plist-get source :branch)
-     :base (plist-get source :base)
-     :base-branch (plist-get source :base-branch)
-     :request request
-     :brief (concat "Handed off by " actor ": " summary
-                    (if (ordo-crew--blank-p brief) "" (concat "\n\n" brief))))))
+  (let ((new (ordo-crew--mutate root id 'handoff
+               (ordo-crew--require-owner actor)
+               (ordo-crew--require-state "ACTIVE")
+               (ordo-crew--set-state "HANDED")
+               (ordo-crew--put-outcome status branch)
+               (ordo-crew--log "handed to %s: %s" to (ordo-crew--clean-line summary))
+               (let ((source (ordo-crew--read-item)))
+                 (ordo-crew--insert-item
+                  root actor (plist-get source :title)
+                  (concat "Handed off by " actor ": " summary
+                          (if (ordo-crew--blank-p brief) "" (concat "\n\n" brief)))
+                  to (plist-get source :evidence) (plist-get source :ref) id
+                  (plist-get source :status) (plist-get source :branch)
+                  (plist-get source :base) (plist-get source :base-branch) request)))))
+    (ordo-crew--changed root new 'create)
+    new))
 
 (defun ordo-crew--file-root (file)
   "Return the project root recorded in queue FILE, or nil."
@@ -883,11 +945,15 @@ nil when nothing has been archived."
   (let ((file (ordo-crew-archive-file root)))
     (and (file-readable-p file) (ordo-crew--file-items file))))
 
+(defun ordo-crew--line-time (line)
+  "The time stamped at the start of log LINE, or nil."
+  (when (string-match "\\`\\[\\([^]]+\\)\\]" line)
+    (ignore-errors (org-time-string-to-time (match-string 1 line)))))
+
 (defun ordo-crew--item-last-time (item)
   "The time of ITEM's latest log line, or nil."
-  (when-let* ((line (car (last (plist-get item :log))))
-              ((string-match "\\`\\[\\([^]]+\\)\\]" line)))
-    (ignore-errors (org-time-string-to-time (match-string 1 line)))))
+  (when-let* ((line (car (last (plist-get item :log)))))
+    (ordo-crew--line-time line)))
 
 (defun ordo-crew--archivable (items days)
   "The ids among ITEMS to archive.
@@ -895,7 +961,7 @@ An item qualifies when it closed more than DAYS ago and no open item
 shares its ref."
   (let* ((cutoff (time-subtract nil (* days 86400)))
          (open-keys (delq nil (mapcar (lambda (i)
-                                        (and (member (plist-get i :state) '("PENDING" "ACTIVE" "PARKED"))
+                                        (and (member (plist-get i :state) ordo-crew--open-states)
                                              (or (plist-get i :ref) (plist-get i :id))))
                                       items))))
     (delq nil

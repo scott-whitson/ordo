@@ -1,6 +1,7 @@
 ;;; ordo-crew-rpc-test.el --- RPC tests -*- lexical-binding: t; -*-
 ;;; Commentary:
-;; Drives `ordo-crew-rpc' exactly as the MCP program does.
+;; Drives `ordo-crew-mcp-dispatch' exactly as `ordo crew-mcp' does: one
+;; JSON-RPC line, with the member and project beside it, never in it.
 ;;; Code:
 (require 'ert)
 (require 'json)
@@ -27,11 +28,23 @@
 (defvar crew-rpc-test--notified nil)
 
 (defun crew-rpc-test--call (actor root verb &optional args)
-  "Call the RPC as ACTOR in ROOT with VERB and ARGS; return the decoded reply."
-  (let* ((req `((actor . ,actor) (project . ,root) (verb . ,verb) (args . ,(or args (make-hash-table)))))
-         (payload (base64-encode-string (encode-coding-string (json-encode req) 'utf-8) t)))
-    (json-parse-string (decode-coding-string (base64-decode-string (ordo-crew-rpc payload)) 'utf-8)
-                       :object-type 'alist :null-object nil :false-object :false)))
+  "Call tool crew_VERB as ACTOR in ROOT with ARGS; return the decoded reply.
+The reply is ((ok . t) (result . RESULT)), or ((ok . :false) (error . TEXT))
+when the tool result is an error."
+  (let* ((line (json-encode `((jsonrpc . "2.0") (id . 1) (method . "tools/call")
+                              (params . ((name . ,(concat "crew_" verb))
+                                         (arguments . ,(or args (make-hash-table))))))))
+         (result (alist-get 'result
+                            (json-parse-string
+                             (decode-coding-string
+                              (ordo-crew-mcp-dispatch (encode-coding-string line 'utf-8) actor root)
+                              'utf-8)
+                             :object-type 'alist :null-object nil :false-object :false)))
+         (text (alist-get 'text (aref (alist-get 'content result) 0))))
+    (if (eq (alist-get 'isError result) t)
+        `((ok . :false) (error . ,text))
+      `((ok . t) (result . ,(json-parse-string text :object-type 'alist
+                                               :null-object nil :false-object :false))))))
 
 (ert-deftest crew-rpc-create-show-list ()
   (crew-rpc-test--with root
@@ -101,16 +114,7 @@
   (crew-rpc-test--with root
     (let ((reply (crew-rpc-test--call "owner@my-app" root "rm-rf")))
       (should (eq (alist-get 'ok reply) :false))
-      (should (string-match-p "Unknown verb" (alist-get 'error reply))))))
-
-(ert-deftest crew-rpc-malformed-input-never-signals ()
-  (dolist (payload (list "!!!not base64!!!"
-                         (base64-encode-string "not json" t)
-                         (base64-encode-string "{\"verb\":\"list\"}" t)))
-    (let ((reply (json-parse-string (base64-decode-string (ordo-crew-rpc payload))
-                                    :object-type 'alist :false-object :false)))
-      (should (eq (alist-get 'ok reply) :false))
-      (should (stringp (alist-get 'error reply))))))
+      (should (string-match-p "Unknown tool" (alist-get 'error reply))))))
 
 (ert-deftest crew-rpc-unicode-round-trip ()
   (crew-rpc-test--with root
@@ -407,10 +411,10 @@
       (crew-rpc-test--call "owner@my-app" root "mine")
       (crew-rpc-test--call "owner@my-app" root "show" `((id . ,id)))
       ;; Even a refused request shows the tools work.
-      (crew-rpc-test--call "owner@my-app" root "nonsense")
+      (crew-rpc-test--call "owner@my-app" root "claim" '((id . "c-none")))
       (should (equal (reverse heard)
                      `(("human" ,root nil) ("owner@my-app" ,root nil) ("owner@my-app" ,root ,id)
-                       ("owner@my-app" ,root nil)))))))
+                       ("owner@my-app" ,root "c-none")))))))
 
 (ert-deftest crew-rpc-new-work-is-expected-before-it-is-sent ()
   "Expected first, so the nudge's own submission starts its count."
@@ -521,5 +525,26 @@ Returns (ITEM-ID-HELD-BY-CHECK . LAST-REPLY)."
                     `((id . ,id) (to . "owner@my-app") (branch . "crew/9")
                       (summary . "ITEM x | HANDED | branch b | sha 1 | tests 1p/1f | next: fix")))))
         (should (eq (alist-get 'ok reply) :false))))))
+
+;;; Review of 2026-12-07
+
+(ert-deftest crew-rpc-a-decision-on-a-never-claimed-item-says-claim-it ()
+  (crew-rpc-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (ordo-crew-queue-park root "owner@my-app" id "Which? (1) a; (2) b")
+      (ordo-crew-queue-decide root id "1")
+      (should (string-match-p "PENDING again: claim it" (ordo-crew--decision-text root id "1")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-park root "owner@my-app" id "Which? (1) a; (2) b")
+      (ordo-crew-queue-decide root id "2")
+      (should-not (string-match-p "PENDING" (ordo-crew--decision-text root id "2"))))))
+
+(ert-deftest crew-rpc-create-refuses-a-parent-that-is-not-there ()
+  (crew-rpc-test--with root
+    (let ((reply (crew-rpc-test--call "owner@my-app" root "create"
+                                      '((title . "T") (brief . "b") (owner . "check@my-app")
+                                        (parent . "c-typo")))))
+      (should (eq (alist-get 'ok reply) :false))
+      (should (string-match-p "c-typo" (alist-get 'error reply))))))
 
 ;;; ordo-crew-rpc-test.el ends here

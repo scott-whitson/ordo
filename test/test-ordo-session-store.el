@@ -64,7 +64,7 @@ FROM sessions;"))))
     (let ((s (ass--session)) (backend (make-ordo-test-backend)))
       (ordo-session-save s)
       (clrhash ordo-session--registry)
-      (let ((ordo-session-backend-resolver (lambda (_name) backend)))
+      (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) backend)))
         (ordo-session-load-stored)
         (ordo-session-load-stored))      ; twice: no duplicates
       (let ((loaded (ordo-session-get (ordo-session-id s))))
@@ -138,7 +138,7 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
                 (ordo-test-fake-agent scenario log))))
     (ordo-session-save s)
     (clrhash ordo-session--registry)
-    (let ((ordo-session-backend-resolver (lambda (_name) backend)))
+    (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) backend)))
       (ordo-session-load-stored))
     (cons (ordo-session-get (ordo-session-id s)) log)))
 
@@ -213,6 +213,36 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
               (should (string-match-p "replayed question" text))
               (should (string-match-p "replayed answer" text))))
         (ass--cleanup s)))))
+
+(ert-deftest ass-a-shorter-replay-never-shrinks-the-transcript ()
+  ;; An agent may replay less than was stored, a compacted history say.
+  ;; The file holds two messages and the replay one, so it is added to.
+  (ass--with-persisting-store
+    (pcase-let ((`(,s . ,_) (ass--stored-and-reloaded
+                             (make-ordo-acp-backend :name "fake")
+                             '(:capabilities (:loadSession t)
+                               :load-updates
+                               ((:sessionUpdate "agent_message_chunk"
+                                 :content (:type "text" :text "a summary")))))))
+      (unwind-protect
+          (progn
+            (ordo-backend-resume (ordo-session-backend s) s)
+            (ordo-test-wait-until (lambda () (eq 'idle (ordo-session-status s))))
+            (should (ordo-session-stale s))
+            (let ((text (ass--file-text s)))
+              (should (string-match-p "hello agent" text))
+              (should (string-match-p "hello human" text))))
+        (ass--cleanup s)))))
+
+(ert-deftest ass-a-prompt-is-saved-as-it-is-sent ()
+  ;; A crash mid-turn loses the answer being streamed, not the prompt.
+  (ass--with-store
+    (let ((ordo-session-events-functions (list #'ordo-session--persist))
+          (s (ass--session)))
+      (ordo-session-turn-ended s nil)
+      (ordo-session-send s "asked before the crash")
+      (should (eq 'working (ordo-session-status s)))
+      (should (string-match-p "asked before the crash" (ass--file-text s))))))
 
 (ert-deftest ass-an-empty-replay-keeps-the-transcript ()
   (ass--with-persisting-store

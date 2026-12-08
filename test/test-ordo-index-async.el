@@ -176,7 +176,6 @@ hundreds in a buffer."
 (ert-deftest aia-async-reindex-indexes-every-source ()
   (aia-with-temp-db
    (let ((ordo-index-plan '(("m" . info)))
-         (ordo-index-info-cap nil)
          (fake (aia-fake-sources 5)))
      (cl-letf (((symbol-function 'ordo-get-builtin-manuals) (lambda () '("m")))
                ((symbol-function 'ordo-info-sources) (lambda (&rest _) fake)))
@@ -197,7 +196,6 @@ reason it was one (a written-id list is never complete mid-run) does
 not apply to an enumeration gathered before the first embedding."
   (aia-with-temp-db
    (let* ((ordo-index-plan '(("m" . info)))
-          (ordo-index-info-cap nil)
           (first-run (aia-fake-sources 3 "old"))
           (second-run (append (take 1 first-run) (aia-fake-sources 1 "new"))))
      (cl-letf (((symbol-function 'ordo-get-builtin-manuals) (lambda () '("m")))
@@ -346,7 +344,6 @@ more -- and, to prove this is a real bound and not an accident of a
 tiny corpus, at least that many really do overlap."
   (aia-with-temp-db
    (let ((ordo-index-plan '(("m" . info)))
-         (ordo-index-info-cap nil)
          (ordo-index-max-in-flight 2)
          (fake (aia-fake-sources 9)))
      (cl-letf (((symbol-function 'ordo-get-builtin-manuals) (lambda () '("m")))
@@ -379,7 +376,6 @@ very same 10 sources, cancel after only a few have settled, and assert
 every one of the original 10 survives with exactly one chunk."
   (aia-with-temp-db
    (let* ((ordo-index-plan '(("m" . info)))
-          (ordo-index-info-cap nil)
           (ordo-index-max-in-flight 2)
           (fake (aia-fake-sources 10)))
      ;; baseline: fully index all 10, uncancelled
@@ -862,9 +858,77 @@ downstream."
                  (funcall vector-callback (vector 0.1 0.2 0.3))
                  (funcall vector-callback (vector 0.7 0.8 0.9)))))
       (ordo--reindex-async-embed-chunk
+       '(:kind "file" :path "/tmp/x.txt")
        (list :text "hello" :line-start 1 :line-end 1)
        (lambda (&rest _) (cl-incf calls))))
     (should (= 1 calls))))
+
+(ert-deftest aia-the-async-path-embeds-the-locator-when-asked ()
+  "`ordo-embed-locator' reached only the synchronous path, so a vector
+depended on which path wrote it.  Both now embed `ordo--embed-text'."
+  (dolist (on '(nil t))
+    (let ((ordo-embed-locator on)
+          (seen nil))
+      (cl-letf (((symbol-function 'llm-embedding-async)
+                 (lambda (_provider text ok _err)
+                   (setq seen text)
+                   (funcall ok (vector 0.1 0.2 0.3)))))
+        (ordo--reindex-async-embed-chunk
+         '(:kind "file" :path "/srv/notes/disko.nix")
+         (list :text "hello" :line-start 1 :line-end 1)
+         #'ignore))
+      (should (eq (and (string-match-p "disko" seen) t) on))
+      (should (string-match-p "hello" seen)))))
+
+(ert-deftest aia-async-reindex-never-waits-in-nix-build ()
+  "The option collections' `nix build' ran synchronously inside the
+asynchronous reindex.  It is now started as a subprocess and the cell
+resumes from its callback; the blocking builder is never called."
+  (aia-with-temp-db
+   (let ((ordo-index-plan '(("nix options" . nixopt)))
+         (resume nil))
+     (cl-letf (((symbol-function 'ordo-nixopt-options-json-path)
+                (lambda (&rest _) (error "the async reindex blocked in nix build")))
+               ((symbol-function 'ordo-nixopt-options-json-path-async)
+                (lambda (kind callback)
+                  (should (eq kind 'nixopt))
+                  (setq resume callback)))
+               ((symbol-function 'ordo-collection-provenance-now) #'ignore))
+       (ordo-reindex-all nil t)
+       (should resume)
+       (should ordo--reindex-async-active)
+       (should (zerop (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))
+       (funcall resume (expand-file-name "test/fixtures/options-sample.json" aia-root))
+       (aia-drain-all)
+       (should-not ordo--reindex-async-active))
+     (should (= 2 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;")))))))
+
+(ert-deftest aia-cancel-kills-the-nix-build-and-silences-its-sentinel ()
+  "Cancelling while `nix build' ran left it running; a restart then ran a
+second build and the first one's sentinel reported into the new run.
+A stub `nix' stands in: no real build runs."
+  (aia-with-temp-db
+   (let* ((dir (make-temp-file "aia-nix" t))
+          (nix (expand-file-name "nix" dir))
+          (exec-path (cons dir exec-path))
+          (ordo-nixopt-flake dir)
+          (ordo-index-plan '(("nix options" . nixopt)))
+          (resumed nil))
+     (unwind-protect
+         (progn
+           (with-temp-file nix (insert "#!/bin/sh\nsleep 30\n"))
+           (set-file-modes nix #o755)
+           (cl-letf (((symbol-function 'ordo-nixopt-parse-json)
+                      (lambda (&rest _) (setq resumed t) nil)))
+             (ordo-reindex-all nil t)
+             (let ((process (plist-get ordo--reindex-async-active :process)))
+               (should (process-live-p process))
+               (ordo-reindex-cancel)
+               (with-timeout (5 (ert-fail "the build outlived the cancel"))
+                 (while (process-live-p process) (accept-process-output nil 0.05)))
+               (accept-process-output nil 0.1)
+               (should-not resumed))))
+       (delete-directory dir t)))))
 
 (provide 'test-ordo-index-async)
 ;;; test-ordo-index-async.el ends here

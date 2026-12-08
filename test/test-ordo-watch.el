@@ -175,6 +175,188 @@ never fires `after-save-hook'."
       (should (= 1 (ordo-watch-sweep))))
     (should (eq 'fresh (nth 2 (car (ordo-freshness-report)))))))
 
+(ert-deftest awa-a-node-that-lost-its-id-is-removed-by-the-watcher ()
+  "Removing an `:ID:' used to leave that node's source behind: still
+searchable, and holding the old hash, so `ordo-file-changed-p' called the
+file changed on every sweep and the rest of it was re-embedded each time."
+  (let* ((ordo-embedding-size 3)
+         (dir (make-temp-file "awa-org" t))
+         (f (expand-file-name "n.org" dir))
+         (node (lambda (id) (format "* %s\n:PROPERTIES:\n:ID: %s\n:END:\nbody of %s\n" id id id))))
+    (unwind-protect
+        (ordo-test-with-temp-db
+         (let ((ordo-collection-directory-alist (list (cons "vault" dir)))
+               (ordo-index-plan '(("vault" . org)))
+               (ordo-watch-async nil))
+           (cl-letf (((symbol-function 'llm-embedding) (lambda (_p _t) [0.1 0.2 0.3])))
+             (with-temp-file f (insert (funcall node "aaa") (funcall node "bbb")))
+             (ordo-watch-reindex-path f :quiet)
+             (should (= 2 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))
+             (with-temp-file f (insert (funcall node "aaa") "* bbb\nno id now\n"))
+             (ordo-watch-reindex-path f :quiet)
+             (should (equal '(("aaa"))
+                            (sqlite-select (ordo-db) "SELECT org_id FROM sources;")))
+             (should-not (ordo-file-changed-p f)))))
+      (delete-directory dir t))))
+
+(ert-deftest awa-a-second-change-waits-for-the-first-run ()
+  "Two async runs over one file finish in whichever order their
+embeddings do.  A path with a run outstanding is marked instead, and
+re-indexed when that run finishes."
+  (awa-with-corpus
+    (let ((ordo-watch-async t)
+          (ordo-watch--pending (make-hash-table :test 'equal))
+          (dones nil))
+      (cl-letf (((symbol-function 'ordo--reindex-async-collection)
+                 (lambda (_run _name _cid _sources _total done) (push done dones))))
+        (ordo-watch-reindex-path f :quiet)
+        (ordo-watch-reindex-path f :quiet)
+        (should (= 1 (length dones)))
+        (funcall (car dones) 1 0 nil)
+        (should (= 2 (length dones)))
+        (funcall (car dones) 1 0 nil)
+        (should (= 2 (length dones)))
+        (should (zerop (hash-table-count ordo-watch--pending)))))))
+
+(defmacro awa-with-nested-collections (&rest body)
+  "A temp db, `home' (file) over `dir' and `vault' (org) over dir/vault.
+The default layout: one collection's directory inside another's.  `f' is
+an org file in the vault holding one id-carrying heading."
+  (declare (indent 0))
+  `(let* ((ordo-embedding-size 3)
+          (dir (make-temp-file "awa-nest" t))
+          (vault (expand-file-name "vault" dir))
+          (f (expand-file-name "n.org" vault)))
+     (unwind-protect
+         (ordo-test-with-temp-db
+          (let ((ordo-collection-directory-alist
+                 (list (cons "home" dir) (cons "vault" vault)))
+                (ordo-index-plan '(("home" . file) ("vault" . org)))
+                (ordo-watch-async nil))
+            (make-directory vault)
+            (with-temp-file f
+              (insert "* aaa\n:PROPERTIES:\n:ID: aaa\n:END:\nbody\n"))
+            (cl-letf (((symbol-function 'llm-embedding) (lambda (_p _t) [0.1 0.2 0.3])))
+              ,@body)))
+       (delete-directory dir t))))
+
+(ert-deftest awa-dropping-departed-sources-stays-inside-the-collection ()
+  "`vault' sits inside `home', so one path can hold a `file' source in
+one and `org-node' sources in the other.  Re-indexing the org file used
+to delete every source at the path, `home''s included."
+  (awa-with-nested-collections
+    (ordo-index-source (ordo-file-source f) "home")
+    (ordo-watch-reindex-path f :quiet)
+    (should (equal '(("file") ("org-node"))
+                   (sqlite-select (ordo-db) "SELECT kind FROM sources ORDER BY kind;")))
+    (should (= 2 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data_embeddings;"))))))
+
+(ert-deftest awa-an-empty-yield-from-a-live-file-deletes-nothing ()
+  "A file caught mid-write, or an `:ID:' drawer broken mid-edit, yields
+nothing for a moment.  Its sources stay; an emptied file's do go."
+  (awa-with-nested-collections
+    (ordo-watch-reindex-path f :quiet)
+    (with-temp-file f (insert "* aaa\n:PROPERTIES:\n:I"))
+    (ordo-watch-reindex-path f :quiet)
+    (should (equal '(("aaa")) (sqlite-select (ordo-db) "SELECT org_id FROM sources;")))
+    (with-temp-file f)
+    (ordo-watch-reindex-path f :quiet)
+    (should (null (sqlite-select (ordo-db) "SELECT org_id FROM sources;")))
+    (should (zerop (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data_embeddings;"))))))
+
+(ert-deftest awa-a-sweep-during-a-run-does-not-re-embed-an-unchanged-file ()
+  "While a run is outstanding the recorded hash is still the old one, so
+a sweep tick sees the path as changed and marks it.  When the run lands
+the file matches what it wrote, and nothing is dispatched again."
+  (awa-with-corpus
+    (let ((ordo-watch-async t)
+          (ordo-watch--pending (make-hash-table :test 'equal))
+          (dones nil) (written nil))
+      (cl-letf (((symbol-function 'ordo--reindex-async-collection)
+                 (lambda (_run name _cid sources _total done)
+                   (setq written (cons name sources))
+                   (push done dones))))
+        (ordo-watch-reindex-path f :quiet)
+        (ordo-watch-reindex-path f :quiet)   ; the sweep's second look
+        (dolist (s (cdr written)) (ordo-index-source s (car written)))
+        (funcall (car dones) 1 0 nil)
+        (should (= 1 (length dones)))
+        (should (zerop (hash-table-count ordo-watch--pending)))))))
+
+(ert-deftest awa-a-deleted-file-is-removed-when-the-watcher-is-told ()
+  "A file deleted from disk stayed indexed until a full reindex.
+`ordo-watch-reindex-path' on a path that no longer exists removes it."
+  (awa-with-corpus
+    (with-temp-file (expand-file-name "other.txt" dir) (insert "stays"))
+    (ordo-watch-reindex-path f :quiet)
+    (delete-file f)
+    (should (null (ordo-watch-reindex-path f :quiet)))
+    (should (zerop (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))
+    (should (zerop (caar (sqlite-select (ordo-db) "SELECT count(*) FROM data_embeddings;"))))))
+
+(ert-deftest awa-the-sweep-removes-a-file-deleted-outside-emacs ()
+  (awa-with-corpus
+    (let ((g (expand-file-name "g.txt" dir)))
+      (with-temp-file g (insert "second"))
+      (ordo-watch-reindex-path f :quiet)
+      (ordo-watch-reindex-path g :quiet)
+      (delete-file g)
+      (let ((ordo-watch-sweep-batch 10) (ordo-watch--sweep-offset 0))
+        (ordo-watch-sweep))
+      (should (equal (list (list f))
+                     (sqlite-select (ordo-db) "SELECT path FROM sources;"))))))
+
+(ert-deftest awa-a-vanished-collection-root-deletes-nothing ()
+  "An unmounted disk or a sync that has not caught up makes every path
+read as deleted.  With the collection's directory missing or empty the
+watcher removes nothing, as `ordo--prune-departed' refuses an empty walk."
+  (awa-with-corpus
+    (ordo-watch-reindex-path f :quiet)
+    (delete-file f)
+    (let ((ordo-watch-sweep-batch 10) (ordo-watch--sweep-offset 0))
+      (ordo-watch-sweep))
+    (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;"))))))
+
+(ert-deftest awa-an-unmounted-subdirectory-deletes-nothing ()
+  "The collection root is $HOME for `home', and never empty.  A mount or
+sync folder below it that comes up empty makes every indexed path under
+it fail `file-exists-p'; the guard is the path's own directory."
+  (awa-with-corpus
+    (let* ((mnt (expand-file-name "mnt" dir))
+           (g (expand-file-name "g.txt" mnt)))
+      (make-directory mnt)
+      (with-temp-file g (insert "on the share"))
+      (ordo-watch-reindex-path f :quiet)
+      (ordo-watch-reindex-path g :quiet)
+      (delete-file g)                   ; the mount point is now empty
+      (let ((ordo-watch-sweep-batch 10) (ordo-watch--sweep-offset 0))
+        (ordo-watch-sweep))
+      (delete-directory mnt)            ; and now not there at all
+      (let ((ordo-watch-sweep-batch 10) (ordo-watch--sweep-offset 0))
+        (ordo-watch-sweep))
+      (should (= 2 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;")))))))
+
+(ert-deftest awa-a-settled-file-with-no-ids-left-loses-its-nodes ()
+  "An empty yield is doubted only while the file is fresh.  The last
+`:ID:' removed on purpose used to stay searchable, and the file was
+reparsed on every sweep."
+  (awa-with-nested-collections
+    (ordo-watch-reindex-path f :quiet)
+    (with-temp-file f (insert "* aaa\nthe id is gone on purpose\n"))
+    (set-file-times f (time-subtract (current-time) 60))
+    (ordo-watch-reindex-path f :quiet)
+    (should (null (sqlite-select (ordo-db) "SELECT org_id FROM sources;")))))
+
+(ert-deftest awa-a-change-during-a-full-reindex-is-deferred-not-raced ()
+  (awa-with-corpus
+    (let ((ordo-watch--deferred nil))
+      (let ((ordo--reindex-async-active (list :cancelled nil)))
+        (should (null (ordo-watch-reindex-path f :quiet)))
+        (should (zerop (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;")))))
+      (should (= 1 (ordo-watch--reindex-paths nil)))
+      (should (null ordo-watch--deferred))
+      (should (= 1 (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sources;")))))))
+
 (ert-deftest awa-mode-installs-and-removes-its-hook-and-timer ()
   (let ((ordo-watch-idle-seconds 300))
     (ordo-watch-mode 1)

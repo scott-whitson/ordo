@@ -310,7 +310,7 @@ BODY binds one."
   "Save SESSION to a store, forget it, and return its reloaded record."
   (ordo-session-save session)
   (clrhash ordo-session--registry)
-  (let ((ordo-session-backend-resolver (lambda (_name) (make-ordo-test-backend))))
+  (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) (make-ordo-test-backend))))
     (ordo-session-load-stored))
   (ordo-session-get (ordo-session-id session)))
 
@@ -339,7 +339,7 @@ BODY binds one."
             ;; A row written before the column held a value.
             (sqlite-execute (ordo-db) "UPDATE sessions SET updated = NULL;")
             (clrhash ordo-session--registry)
-            (let ((ordo-session-backend-resolver (lambda (_name) (make-ordo-test-backend))))
+            (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) (make-ordo-test-backend))))
               (ordo-session-load-stored))
             (let ((loaded (ordo-session-get (ordo-session-id s))))
               (should-not (ordo-session-updated loaded))
@@ -354,6 +354,9 @@ BODY binds one."
           (ordo-sessions)
           (with-current-buffer ordo-sessions--buffer-name
             (should (string-match-p "○" (buffer-string))))
+          ;; No redraw so recent that this one would wait it out.
+          (setq ordo-sessions--redrawn 0)
+          (ordo-session-set-status a 'working)
           (ordo-session-set-status a 'needs-you)
           (ordo-session-set-status a 'working)
           (ordo-session-set-status a 'needs-you)
@@ -377,6 +380,55 @@ BODY binds one."
              (lambda (&rest _) (error "boom"))))
     (let ((ordo-sessions--timer nil))
       (ordo-sessions--on-event nil 'created nil))))
+
+(ert-deftest asp-a-redraw-soon-after-another-waits-out-the-interval ()
+  ;; A streaming agent sends a burst many times a second.
+  (let ((ordo-sessions--timer nil)
+        (ordo-sessions--redrawn (float-time)))
+    (unwind-protect
+        (progn
+          (ordo-sessions--on-event nil 'entry-added nil)
+          (should (memq ordo-sessions--timer timer-list))
+          (should-not (memq ordo-sessions--timer timer-idle-list)))
+      (when ordo-sessions--timer (cancel-timer ordo-sessions--timer)))))
+
+(ert-deftest asp-a-redraw-lists-the-store-only-when-it-changed ()
+  (let ((ordo-session-directory (file-name-as-directory (make-temp-file "asp-store" t)))
+        (ordo-session--registry (make-hash-table :test #'equal))
+        (ordo-session-events-functions nil)
+        (ordo-sessions--listed nil)
+        (reads 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ordo-session-adopt-transcripts)
+                   (lambda () (cl-incf reads) 0)))
+          (ordo-sessions--rows)
+          (ordo-sessions--rows)
+          (should (= 1 reads))
+          ;; `g' reads it whatever its stamp says.
+          (ordo-sessions--forget-listing)
+          (ordo-sessions--rows)
+          (should (= 2 reads)))
+      (delete-directory ordo-session-directory t))))
+
+(ert-deftest asp-ret-resumes-a-failed-session ()
+  ;; An agent that died is started again, as one that ended is.
+  (asp-with-sessions ((a "/p/" failed 1.0))
+    (let (resumed)
+      (cl-letf (((symbol-function 'ordo-session--resume)
+                 (lambda (session) (push session resumed))))
+        (unwind-protect
+            (save-window-excursion
+              (delete-other-windows)
+              (ordo-sessions)
+              (with-current-buffer ordo-sessions--buffer-name
+                (goto-char (point-min))
+                (forward-line 3)
+                (should (eq (tabulated-list-get-id) a))
+                (ordo-sessions-open))
+              (should (equal resumed (list a))))
+          (when (get-buffer ordo-sessions--buffer-name)
+            (kill-buffer ordo-sessions--buffer-name))
+          (when-let* ((chat (ordo-chat-buffer a))) (kill-buffer chat)))))))
 
 (ert-deftest asp-ret-opens-the-session-buffer ()
   (asp-with-sessions ((a "/p/" idle 1.0))
@@ -541,23 +593,35 @@ BODY binds one."
       (delete-directory dir t))))
 
 (ert-deftest asp-kill-emacs-leaves-no-agent-process ()
-  (let ((ordo-session--registry (make-hash-table :test #'equal))
-        (ordo-session-events-functions nil)
-        (dir (file-name-as-directory (make-temp-file "asp-proj" t)))
-        (sessions nil))
-    (unwind-protect
-        (progn
-          (should (memq #'ordo-acp--stop-all kill-emacs-hook))
-          (push (asp-fake-session dir) sessions)
-          (push (asp-fake-session dir) sessions)
-          (should (cl-every (lambda (s) (process-live-p (asp-process s))) sessions))
-          (ordo-acp--stop-all)
-          (ordo-test-wait-until
-           (lambda () (not (cl-some (lambda (s) (process-live-p (asp-process s)))
-                                    sessions)))
-           2))
-      (dolist (s sessions) (ordo-session-end s))
-      (delete-directory dir t))))
+  (ordo-test-with-temp-db
+    (let ((ordo-session--registry (make-hash-table :test #'equal))
+          (ordo-session-events-functions nil)
+          (ordo-session-directory (file-name-as-directory (make-temp-file "asp-store" t)))
+          (dir (file-name-as-directory (make-temp-file "asp-proj" t)))
+          (sessions nil))
+      (unwind-protect
+          (progn
+            (should (memq #'ordo-acp--stop-all kill-emacs-hook))
+            (push (asp-fake-session dir) sessions)
+            (push (asp-fake-session dir) sessions)
+            (should (cl-every (lambda (s) (process-live-p (asp-process s))) sessions))
+            ;; What a turn still running has streamed is in memory only.
+            (ordo-session-add-entry (car sessions) '(:type agent :text "half an answer"))
+            (ordo-acp--stop-all)
+            (ordo-test-wait-until
+             (lambda () (not (cl-some (lambda (s) (process-live-p (asp-process s)))
+                                      sessions)))
+             2)
+            ;; A kill we asked for changes no status, so the exit itself
+            ;; must have saved it.
+            (should (string-match-p
+                     "half an answer"
+                     (with-temp-buffer
+                       (insert-file-contents (ordo-session-file (car sessions)))
+                       (buffer-string)))))
+        (dolist (s sessions) (ordo-session-end s))
+        (delete-directory ordo-session-directory t)
+        (delete-directory dir t)))))
 
 (ert-deftest asp-ending-a-session-stops-it-and-says-so ()
   (let ((ordo-session--registry (make-hash-table :test #'equal))

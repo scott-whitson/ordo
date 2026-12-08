@@ -24,10 +24,8 @@
 ;;; Commentary:
 
 ;; `ordo-crew-mcp-dispatch' is the crew's MCP server: `ordo crew-mcp'
-;; hands it each JSON-RPC line a member's agent sends.  `ordo-crew-rpc'
-;; is the older entry point, kept for outside scripts.  Its single
-;; argument is a base64-encoded JSON request, so no Lisp is ever built
-;; from text; it always returns base64-encoded JSON and never signals.
+;; hands it each JSON-RPC line a member's agent sends, with the member
+;; and project from its own environment, never from the message.
 
 ;;; Code:
 
@@ -64,16 +62,6 @@ does nothing.  See `ordo-crew--expect'.")
   (when function
     (condition-case nil (apply function args) (error nil))))
 
-(defun ordo-crew--rpc-closed (actor root id)
-  "Run `ordo-crew-rpc-closed-function' for ACTOR, ROOT and ID.
-Never signals."
-  (when ordo-crew-rpc-closed-function
-    (condition-case nil (funcall ordo-crew-rpc-closed-function actor root id)
-      (error nil))))
-
-(defun ordo-crew--rpc-encode (object)
-  "Return OBJECT as base64-encoded JSON."
-  (base64-encode-string (encode-coding-string (json-encode object) 'utf-8) t))
 
 (defvar ordo-crew-nudge-max-chars 4000
   "How much of an item's brief a nudge carries.
@@ -107,10 +95,6 @@ hand-off chains the same way; in pearl's queue 8 of 459 branches went
 back to their owner 5 or more times, one 11 times (2026-11-02).  Only
 the queue counts, not the archive, and only work with a branch.")
 
-(defun ordo-crew--line-time (line)
-  "The time stamped at the start of log LINE, or nil."
-  (when (string-match "\\`\\[\\([^]]+\\)\\]" line)
-    (ignore-errors (org-time-string-to-time (match-string 1 line)))))
 
 (defun ordo-crew--returns (root to branch)
   "How often TO has held BRANCH in ROOT's queue since the human decided on it.
@@ -177,11 +161,17 @@ Empty when BODY is nil or blank."
                         (when checkpoint (concat "\n\nCheckpoint: " checkpoint)))))))
 
 (defun ordo-crew--decision-text (root id decision)
-  "Return the nudge for DECISION on item ID in ROOT, with its question."
-  (concat (format "Decision on crew item %s: %s." id decision)
-          (ordo-crew--nudge-body
-           id (when-let* ((q (plist-get (ordo-crew-queue-get root id) :question)))
-                (concat "It answers: " q)))))
+  "Return the nudge for DECISION on item ID in ROOT, with its question.
+An item the decision returned to PENDING says so: it was never claimed,
+and has to be before it is worked."
+  (let ((item (ordo-crew-queue-get root id)))
+    (concat (format "Decision on crew item %s: %s." id decision)
+            (if (equal (plist-get item :state) "PENDING")
+                "  The item is PENDING again: claim it with crew_claim before you work on it."
+              "")
+            (ordo-crew--nudge-body
+             id (when-let* ((q (plist-get item :question)))
+                  (concat "It answers: " q))))))
 
 (defun ordo-crew--item-json (item)
   "Return ITEM, a plist, as an alist for `json-encode'."
@@ -300,7 +290,7 @@ when non-nil, is the item MEMBER is expected to act on; see
                                                        (funcall arg 'status) (funcall arg 'branch)
                                                        request)))
              (ordo-crew--rpc-notify to root (ordo-crew--nudge-text root new) nil new)
-             (ordo-crew--rpc-closed actor root (funcall arg 'id t))
+             (ordo-crew--rpc-call ordo-crew-rpc-closed-function actor root (funcall arg 'id t))
              `((id . ,new))))))
       ("checkpoint" (ordo-crew-queue-checkpoint root actor (funcall arg 'id t)
                                                        (funcall arg 'text t))
@@ -325,37 +315,10 @@ when non-nil, is the item MEMBER is expected to act on; see
               (cdr lost) root
               (format "Crew item %s was canceled by %s. Stop work on it." (car lost) actor)
               t)))
-         (when (equal owner actor) (ordo-crew--rpc-closed actor root id))
+         (when (equal owner actor)
+           (ordo-crew--rpc-call ordo-crew-rpc-closed-function actor root id))
          `((done . t) (canceled_children . ,(vconcat (mapcar #'car cascaded))))))
       (_ (ordo-crew--fail "Unknown verb: %s" verb)))))
-
-;;;###autoload
-(defun ordo-crew-rpc (payload)
-  "Handle one request from the crew MCP program.
-PAYLOAD is base64-encoded JSON with keys actor, project, verb and args.
-Returns base64-encoded JSON, {\"ok\": true, \"result\": ...} or
-{\"ok\": false, \"error\": ...}.  Never signals."
-  (ordo-crew--rpc-encode
-   (condition-case err
-       (let* ((request (json-parse-string
-                        (decode-coding-string (base64-decode-string payload) 'utf-8)
-                        :object-type 'alist :null-object nil :false-object nil))
-              (actor (alist-get 'actor request))
-              (root (alist-get 'project request))
-              (verb (alist-get 'verb request))
-              (args (alist-get 'args request)))
-         (unless (and (stringp actor) (not (string-empty-p actor)))
-           (ordo-crew--fail "Request has no actor"))
-         (unless (and (stringp root) (file-directory-p root))
-           (ordo-crew--fail "Request has no valid project"))
-         (unless (stringp verb) (ordo-crew--fail "Request has no verb"))
-         (ordo-crew--rpc-call ordo-crew-rpc-heard-function actor root
-                                     (let ((id (alist-get 'id args)))
-                                       (and (stringp id) (not (string-empty-p id)) id)))
-         `((ok . t) (result . ,(ordo-crew--rpc-dispatch actor root verb args))))
-     (ordo-crew-error `((ok . :json-false) (error . ,(cadr err))))
-     (error `((ok . :json-false)
-              (error . ,(format "Malformed request: %s" (error-message-string err))))))))
 
 ;;; The MCP server behind `ordo crew-mcp'
 
@@ -385,7 +348,7 @@ brief or log; crew_show gives the whole item.")
       "crew_create" "Create a crew item for a crew member, or for `human`."
       `(:title ,s :brief ,s :owner ,s :evidence ,s :ref ,s :status ,status :branch ,branch
                :parent (:type "string" :description "Optional id of the item this work \
-belongs to; cancelling that item cancels this one too.")
+belongs to, which must be one you own or created; cancelling that item cancels this one too.")
                :request_id ,request
                :allow_duplicate_ref (:type "boolean" :description "Create it even though an \
 open item already carries this ref.")
@@ -395,7 +358,8 @@ now: a declined steer interrupts their turn."))
       '("title" "brief" "owner"))
      (ordo-crew--mcp-tool "crew_claim" "Claim an item you own: PENDING to ACTIVE. A \
 refused claim means STOP: do not work in the tree, park the item on the human with the \
-question the refusal gives you, and wait for the answer."
+question the refusal gives you, and wait for the answer. The answer returns the item to \
+PENDING, so claim it again then."
                          `(:id ,s) '("id"))
      (ordo-crew--mcp-tool "crew_note" "Append a line to an item's log."
                          `(:id ,s :text ,s) '("id" "text"))
@@ -414,13 +378,16 @@ on a closed item."
                          '("id" "stage" "evidence"))
      (ordo-crew--mcp-tool "crew_park" "Park your item on the human with a question. End the \
 question with its options, written `(1) ...; (2) ...`, and keep other numbers in parentheses \
-out of it. Point `evidence` at a file the human should read. Call it again on an item that \
+out of it. Point `evidence` at a file the human should read, or give the text itself when \
+there is no file, as with a refused claim's refusal. Call it again on an item that \
 is already parked to REPLACE a question the situation has made stale."
                          `(:id ,s :question ,s :evidence ,s :status ,status)
                          '("id" "question"))
      (ordo-crew--mcp-tool "crew_done" "Close your item as DONE, or CANCELED when `canceled` is \
 true. The item's creator and the human may also cancel it. Cancelling also cancels every \
-open item below it (by parent), and their owners are told."
+open item below it (by parent), and their owners are told. `reason` is the protocol's line \
+of fields; a done is refused when the commit its `sha` field names, or else `branch`, does \
+not descend from the item's base."
                          `(:id ,s :reason ,s :canceled (:type "boolean") :status ,status
                                :branch ,branch)
                          '("id" "reason"))))

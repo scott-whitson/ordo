@@ -219,14 +219,3 @@ only prove the test file's load order."
       ;; non-whitespace output; warnings are not a failed probe.
       (should (string-suffix-p "ok" (string-trim (buffer-string)))))))
 
-(ert-deftest as-old-normalize-name-is-obsolete-not-gone ()
-  "This package is public; a moved function keeps a deprecation path."
-  (should (fboundp 'ordo-ask-normalize-scope))
-  (should (get 'ordo-ask-normalize-scope 'byte-obsolete-info))
-  (let ((ordo-enabled-collections '("vault")))
-    (should (equal (ordo-ask-normalize-scope nil)
-                   (ordo-scope :collections '("vault")))))
-  (should (equal (ordo-ask-normalize-scope '("vault" "home"))
-                 (ordo-scope :collections '("vault" "home"))))
-  (let ((scope (ordo-scope :collections '("home"))))
-    (should (equal (ordo-ask-normalize-scope scope) scope))))

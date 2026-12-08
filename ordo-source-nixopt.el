@@ -23,19 +23,12 @@
   "Build and return the path to options.json for HOST in FLAKE.
 Returns nil if the build fails.  This is a cache fetch, not an
 evaluation, on any host whose configuration is already in the binary
-cache."
-  (let* ((flake (expand-file-name (or flake ordo-nixopt-flake)))
-         (host (or host ordo-nixopt-host))
-         (attr (format "%s#nixosConfigurations.%s.config.system.build.manual.optionsJSON"
-                       flake host))
-         (out (with-temp-buffer
-                (if (zerop (call-process "nix" nil (list t nil) nil "build" "--no-link"
-                                         "--print-out-paths" attr))
-                    (string-trim (buffer-string))
-                  nil))))
-    (when out
-      (let ((f (expand-file-name "share/doc/nixos/options.json" out)))
-        (and (file-exists-p f) f)))))
+cache.  It blocks until `nix build' returns; the asynchronous reindex
+uses `ordo-nixopt-options-json-path-async' instead."
+  (let ((ordo-nixopt-flake (or flake ordo-nixopt-flake))
+        (ordo-nixopt-host (or host ordo-nixopt-host)))
+    (ordo-nixopt--options-file
+     'nixopt (ordo-nixopt--build (ordo-nixopt--installable 'nixopt)))))
 
 (defcustom ordo-hm-flake ordo-nixopt-flake
   "Flake whose home-manager input provides Home-Manager's options.json."
@@ -73,23 +66,79 @@ non-github input type rather than signalling."
                   (gethash "owner" locked) (gethash "repo" locked) (gethash "rev" locked))))
     (error nil)))
 
+(defun ordo-nixopt--installable (kind)
+  "Return the flake installable that builds KIND's options.json, or nil.
+KIND is `nixopt' or `hmopt'.  For `hmopt' it names Home-Manager's exact
+pinned revision, read from `ordo-hm-flake''s flake.lock -- see
+`ordo-hm--locked-flake-ref' -- and is nil when that cannot be read."
+  (pcase kind
+    ('nixopt (format "%s#nixosConfigurations.%s.config.system.build.manual.optionsJSON"
+                     (expand-file-name ordo-nixopt-flake) ordo-nixopt-host))
+    ('hmopt (when-let* ((ref (ordo-hm--locked-flake-ref (expand-file-name ordo-hm-flake))))
+              (format "%s#%s" ref ordo-hm-options-attr)))))
+
+(defun ordo-nixopt--options-file (kind out)
+  "Return KIND's options.json inside the build output OUT, or nil."
+  (when out
+    (pcase kind
+      ('nixopt (let ((f (expand-file-name "share/doc/nixos/options.json" out)))
+                 (and (file-exists-p f) f)))
+      ('hmopt (car (directory-files-recursively out "\\`options\\.json\\'"))))))
+
+(defun ordo-nixopt--build-args (installable)
+  "Return the `nix' arguments that build INSTALLABLE and print its path."
+  (list "build" "--no-link" "--print-out-paths" installable))
+
+(defun ordo-nixopt--build (installable)
+  "Build INSTALLABLE, blocking, and return its output path, or nil.
+Reads stdout only, so a build failure on stderr never becomes a
+spurious path."
+  (when installable
+    (with-temp-buffer
+      (when (zerop (apply #'call-process "nix" nil (list t nil) nil
+                          (ordo-nixopt--build-args installable)))
+        (string-trim (buffer-string))))))
+
+(defun ordo-nixopt-options-json-path-async (kind callback)
+  "Build KIND's options.json without blocking; call CALLBACK with its path.
+KIND is `nixopt' or `hmopt'.  CALLBACK gets nil when the build fails or
+cannot be named.  Return the process, or nil when none was started.
+`nix build' runs as a subprocess and CALLBACK from its sentinel, the
+way an embedding request's callback runs: a binary-cache
+miss means evaluating and building the options manual, minutes during
+which the synchronous `call-process' held the whole command loop."
+  (let ((installable (ordo-nixopt--installable kind)))
+    (if (null installable)
+        (progn (funcall callback nil) nil)
+      (let ((out (generate-new-buffer " *ordo-nix-build*"))
+            (err (generate-new-buffer " *ordo-nix-build-stderr*")))
+        (condition-case signal
+            (make-process
+             :name "ordo-nix-build" :buffer out :stderr err :noquery t
+         :connection-type 'pipe
+         :command (cons "nix" (ordo-nixopt--build-args installable))
+         :sentinel
+         (lambda (process _event)
+           (when (memq (process-status process) '(exit signal))
+             (let ((path (and (eq (process-status process) 'exit)
+                              (zerop (process-exit-status process))
+                              (with-current-buffer out (string-trim (buffer-string))))))
+               (kill-buffer out)
+               (kill-buffer err)
+               (funcall callback (ordo-nixopt--options-file kind path))))))
+          ;; No `nix' on PATH: nothing started, so no sentinel will ever
+          ;; kill the two buffers.
+          (error (kill-buffer out)
+                 (kill-buffer err)
+                 (signal (car signal) (cdr signal))))))))
+
 (defun ordo-hm-options-json-path (&optional flake)
   "Build and return the path to Home-Manager's options.json, or nil.
-FLAKE defaults to `ordo-hm-flake'.  Resolves Home-Manager's exact
-pinned revision from FLAKE's flake.lock and builds `ordo-hm-options-attr'
-in that revision -- see `ordo-hm--locked-flake-ref'.  Reads stdout only,
-so a build failure on stderr never becomes a spurious path."
-  (let* ((flake (expand-file-name (or flake ordo-hm-flake)))
-         (ref (ordo-hm--locked-flake-ref flake))
-         (out (and ref
-                   (with-temp-buffer
-                     (if (zerop (call-process "nix" nil (list t nil) nil "build" "--no-link"
-                                              "--print-out-paths"
-                                              (format "%s#%s" ref ordo-hm-options-attr)))
-                         (string-trim (buffer-string))
-                       nil)))))
-    (when out
-      (car (directory-files-recursively out "\\`options\\.json\\'")))))
+FLAKE defaults to `ordo-hm-flake'.  Blocks, like
+`ordo-nixopt-options-json-path'."
+  (let ((ordo-hm-flake (or flake ordo-hm-flake)))
+    (ordo-nixopt--options-file
+     'hmopt (ordo-nixopt--build (ordo-nixopt--installable 'hmopt)))))
 
 (defun ordo--nixopt-text (name spec)
   "Render option NAME with SPEC (a hash-table) as chunk text."

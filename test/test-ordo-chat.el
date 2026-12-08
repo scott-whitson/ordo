@@ -9,6 +9,7 @@
 (require 'ordo-test-helpers)
 (require 'ordo-acp)
 (require 'ordo-chat-parity)
+(require 'ordo-self)                     ; the only maker of proposals
 
 (defvar ach--shell-root (make-temp-file "ordo-chat-shell" t)
   "Scratch `ordo-shell-root-path', so the input ring is not written to the
@@ -81,8 +82,7 @@ transcript has the conversation."
              (setf (ordo-session-status live) 'idle)
              (ordo-session-save live)
              (clrhash ordo-session--registry)
-             (let ((ordo-session-backend-resolver
-                    (lambda (_name) (make-ordo-test-backend))))
+             (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) (make-ordo-test-backend))))
                (ordo-session-load-stored))
              (let* ((,(car vars) (ordo-session-get (ordo-session-id live)))
                     (,(cadr vars) (ordo-chat-open ,(car vars))))
@@ -285,7 +285,7 @@ JSON arrays arrive as vectors, so the entry's shape is the wire's."
     (search-forward "file body")
     (should (invisible-p (match-beginning 0)))
     (search-backward "Read it")
-    (ordo-chat-toggle)
+    (ordo-ui-toggle-fragment)
     (should-not (invisible-p (save-excursion (search-forward "file body")
                                              (match-beginning 0))))))
 
@@ -447,7 +447,7 @@ whichever buffer opened it."
 (ert-deftest achat-public-surface ()
   (dolist (f '(ordo-chat-open ordo-chat-buffer ordo-chat-draft-p
                ordo-chat--proposal-applicable-p ordo-chat--render
-               ordo-chat-send ordo-chat-cancel ordo-chat-steer ordo-chat-toggle
+               ordo-chat-send ordo-chat-cancel ordo-chat-steer
                ordo-chat-allow ordo-chat-always ordo-chat-deny
                ordo-chat-conflict-keep ordo-chat-conflict-take ordo-chat-conflict-diff
                ordo-chat-proposal-diff ordo-chat-proposal-approve ordo-chat-proposal-apply
@@ -528,17 +528,17 @@ whichever buffer opened it."
   (ach--with-chat (s b buf)
     (let ((finished 0))
       (add-hook 'ordo-shell-finish-output-hook (lambda () (cl-incf finished)) nil t)
-      (should-not (ordo-shell-busy))
+      (should-not ordo-shell--busy)
       (ordo-session-set-status s 'working)
-      (should (ordo-shell-busy))
+      (should ordo-shell--busy)
       (should (= finished 0))
       (ordo-session-set-status s 'needs-you)
-      (should-not (ordo-shell-busy))
+      (should-not ordo-shell--busy)
       (should (= finished 1))
       (ordo-session-set-status s 'working)
-      (should (ordo-shell-busy))
+      (should ordo-shell--busy)
       (ordo-session-set-status s 'idle)
-      (should-not (ordo-shell-busy))
+      (should-not ordo-shell--busy)
       (should (= finished 2))
       ;; One live prompt, at the end.
       (should (= (ach--count "Test> ") 1))
@@ -551,7 +551,7 @@ whichever buffer opened it."
     (let* ((s (ordo-session-create b "/proj" "mid"))
            (_ (ordo-session-set-status s 'working))
            (buf (ordo-chat-open s)))
-      (unwind-protect (with-current-buffer buf (should (ordo-shell-busy)))
+      (unwind-protect (with-current-buffer buf (should ordo-shell--busy))
         (kill-buffer buf)))))
 
 (ert-deftest achat-draft-survives-stream ()
@@ -1044,7 +1044,7 @@ CAPABILITIES are the agent's, as its startup reported them."
                               (get-text-property (string-search "Sonnet" header-line-format)
                                                  'help-echo header-line-format)))
       ;; While the agent works, the busy frame ends the header.
-      (setq ordo-chat--heartbeat '((:status . busy) (:value . 1)))
+      (setq ordo-chat--busy-beat 1)
       (ordo-chat--update-header)
       (should (string-suffix-p "$0.43 ░░  " header-line-format)))))
 
@@ -1052,12 +1052,12 @@ CAPABILITIES are the agent's, as its startup reported them."
   ;; The busy indicator runs while the session works and stops after.
   (ach--with-chat (s b buf)
     (ordo-session-send s "go")
-    (should (timerp (map-elt ordo-chat--heartbeat :heartbeat-timer)))
+    (should (timerp ordo-chat--busy-timer))
     (ordo-session-turn-ended s "end_turn")
-    (should-not (map-elt ordo-chat--heartbeat :heartbeat-timer))
-    (should (eq (map-elt ordo-chat--heartbeat :status) 'ended))
+    (should-not ordo-chat--busy-timer)
+    (should-not ordo-chat--busy-beat)
     (ordo-session-send s "go")
-    (let ((timer (map-elt ordo-chat--heartbeat :heartbeat-timer)))
+    (let ((timer ordo-chat--busy-timer))
       (kill-buffer buf)
       (should-not (memq timer timer-list)))))
 
@@ -1303,8 +1303,7 @@ VARS is (SESSION DIRECTORY)."
   ;; chevron: "Test|> ".  It goes when the turn ends.
   (ach--with-chat (s b buf)
     (ordo-session-send s "go")
-    (map-put! ordo-chat--heartbeat :status 'busy)
-    (map-put! ordo-chat--heartbeat :value 2)
+    (setq ordo-chat--busy-beat 2)
     (ordo-chat--animate-busy-prompt)
     (let ((overlay ordo-chat--busy-prompt-overlay))
       (should (equal (overlay-get overlay 'before-string) "-"))
@@ -1591,5 +1590,132 @@ Remove: M-x ordo-chat-queue-remove")
             (ordo-chat--ensure-gitignore wt)
             (should-not (string-match-p "\\.ordo" (shell-command-to-string "git status --porcelain")))))
       (delete-directory base t))))
+
+;;;; Review fixes: stream cost, late updates, failed draws
+
+(ert-deftest achat-paused-stream-renders-its-raw-tail ()
+  ;; A render held back is drawn when its throttle window ends, with no
+  ;; other event; killing the buffer cancels a timer still waiting.
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (let* ((ordo-chat--stream-render-interval 0.05)
+           (key (cons ordo-chat--turn "m")))
+      (ordo-chat--render-chunk (list (car key) "m" "one " t))
+      (setq ordo-chat--render-cost (list key (float-time) 0.02))
+      (ordo-chat--render-chunk (list (car key) "m" "**two**\n" nil))
+      (should (string-match-p (regexp-quote "**two**") (ach--text)))
+      (should (timerp ordo-chat--stale-timer))
+      (ordo-test-wait-until (lambda () (not ordo-chat--stale-bodies)) 2)
+      (should-not (string-match-p (regexp-quote "**two**") (ach--text)))
+      (should-not ordo-chat--stale-timer)
+      (setq ordo-chat--render-cost (list key (float-time) 5.0))
+      (ordo-chat--render-chunk (list (car key) "m" "**three**\n" nil))
+      (let ((timer ordo-chat--stale-timer))
+        (should (memq timer timer-list))
+        (kill-buffer buf)
+        (should-not (memq timer timer-list))))))
+
+(ert-deftest achat-costly-stream-render-is-spaced ()
+  ;; A body whose last render was costly is not rendered again on the
+  ;; next flush: the text is inserted raw, and the turn's end renders it.
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (let* ((ordo-chat--stream-render-interval 0.05)
+           (key (cons ordo-chat--turn "m"))
+           (renders 0)
+           (orig (symbol-function 'ordo-markdown-replace-markup)))
+      (ordo-chat--render-chunk (list (car key) "m" "| a | b |\n|---|---|\n| 1 | 2 |\n" t))
+      (should (string-match-p "│ 1 │ 2 │" (ach--text)))
+      (setq ordo-chat--render-cost (list key (float-time) 5.0))
+      (cl-letf (((symbol-function 'ordo-markdown-replace-markup)
+                 (lambda (&rest args) (cl-incf renders) (apply orig args))))
+        (ordo-chat--render-chunk (list (car key) "m" "| 3 | 4 |\n" nil))
+        (should (= renders 0))
+        (should (string-match-p "^| 3 | 4 |$" (ach--text)))
+        (should (equal ordo-chat--stale-bodies (list key)))
+        (ordo-chat--turn-over)
+        (should (> renders 0)))
+      (should (string-match-p "│ 3 │ 4 │" (ach--text)))
+      (should-not ordo-chat--stale-bodies))))
+
+(ert-deftest achat-cheap-stream-render-is-not-spaced ()
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (let* ((ordo-chat--stream-render-interval 0.05)
+           (key (cons ordo-chat--turn "m")))
+      (ordo-chat--render-chunk (list (car key) "m" "one " t))
+      (setq ordo-chat--render-cost (list key (float-time) 0.001))
+      (ordo-chat--render-chunk (list (car key) "m" "**two**\n" nil))
+      (should-not ordo-chat--stale-bodies)
+      (should-not (string-match-p (regexp-quote "**two**") (ach--text))))))
+
+(ert-deftest achat-deferred-markup-starts-at-the-settled-mark ()
+  ;; The turn-end pass does not walk the turns it already settled, and a
+  ;; block updated above the mark is due the pass again.
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (ordo-session-add-entry s '(:type agent :text "first answer"))
+    (ordo-session-turn-ended s "end_turn")
+    (save-excursion
+      (goto-char (point-min))
+      (search-forward "first answer")
+      (let ((inhibit-read-only t))
+        (insert-and-inherit "\n- raw item")))
+    (ordo-chat--render-deferred-markup)
+    (should (string-match-p "^- raw item$" (ach--text)))
+    (ordo-chat--update-fragment :namespace-id ordo-chat--turn
+                               :block-id "1-agent_message_chunk"
+                               :body "first answer\n- raw item"
+                               :navigation 'never)
+    (ordo-chat--render-deferred-markup)
+    (should-not (string-match-p "^- raw item$" (ach--text)))))
+
+(ert-deftest achat-late-tool-update-finds-its-card ()
+  ;; A tool call still running when the next prompt is drawn keeps its
+  ;; card: the update that ends it redraws that card, not a second one.
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (let ((tool (ordo-session-add-entry
+                 s '(:type tool :toolCallId "t1" :title "Run job"
+                     :kind "execute" :status "pending"))))
+      (ordo-session-add-entry s '(:type user :text "next"))
+      (ordo-session-update-entry s (plist-get tool :id) '(:status "completed"))
+      (should (= (ach--count "Run job") 1))
+      (should (string-match-p "✓ Command Run job" (ach--text)))
+      (should-not (string-match-p "◔" (ach--transcript))))))
+
+(ert-deftest achat-open-that-fails-leaves-no-buffer ()
+  (let* ((ordo-session-events-functions nil)
+         (ordo-shell-root-path ach--shell-root)
+         (s (ordo-session-create (make-ordo-test-backend) "/proj" "t")))
+    (setf (ordo-session-status s) 'idle)
+    (cl-letf (((symbol-function 'ordo-chat--draw-startup)
+               (lambda () (error "boom"))))
+      (should-error (ordo-chat-open s)))
+    (should-not (ordo-chat-buffer s))
+    (should-not ordo-session-events-functions)
+    (let ((buf (ordo-chat-open s)))
+      (unwind-protect (should (buffer-live-p buf))
+        (kill-buffer buf)))))
+
+(ert-deftest achat-failed-chunk-is-drawn-again ()
+  ;; A batch that fails to draw is not counted as drawn: the message's
+  ;; next change draws its whole text.
+  (ach--with-chat (s b buf)
+    (ordo-session-set-status s 'working)
+    (let* ((ordo-chat--stream-render-interval 0.05)
+           (e (ordo-session-add-entry s '(:type agent :text "Hello"))))
+      (cl-letf (((symbol-function 'ordo-ui-update-fragment)
+                 (lambda (&rest _) (error "boom"))))
+        (should-error (ordo-chat--flush-stream)))
+      (ordo-session-update-entry s (plist-get e :id) '(:text "Hello world"))
+      (ordo-chat--flush-stream)
+      (should (= (ach--count "Hello world") 1)))))
+
+(ert-deftest achat-mode-change-unsubscribes ()
+  (ach--with-chat (s b buf)
+    (should (memq ordo-chat--subscriber ordo-session-events-functions))
+    (fundamental-mode)
+    (should-not ordo-session-events-functions)))
 
 (provide 'test-ordo-chat)

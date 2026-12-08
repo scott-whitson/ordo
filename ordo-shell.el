@@ -34,36 +34,13 @@
 
 ;;; Code:
 
-(defconst ordo-shell-version "0.98.3")
-
 (require 'cl-lib)
 (require 'comint)
-(require 'json)
 (require 'map)
 (require 'seq)
 (require 'shell)
 (require 'view)
 
-(declare-function json-pretty-print "ext:json" (begin end &optional minimize))
-
-(defcustom ordo-shell-display-function #'pop-to-buffer-same-window
-  "Function to display the shell.  Set to `display-buffer' or custom function."
-  :type '(choice (function-item :tag "Pop to Buffer" pop-to-buffer-same-window)
-                 (function-item :tag "Display Buffer" display-buffer)
-                 function)
-  :group 'ordo-shell)
-
-(defcustom ordo-shell-read-string-function (lambda (prompt history)
-                                              (read-string prompt nil history))
-  "Function to read strings from user.
-
-To use `completing-read', it can be done with something like:
-
-\(setq `ordo-shell-read-string-function'
-      (lambda (prompt history)
-        (completing-read prompt (symbol-value history) nil nil nil history)))"
-  :type 'function
-  :group 'ordo-shell)
 
 (defcustom ordo-shell-logging nil
   "Logging disabled by default (slows things down).
@@ -101,13 +78,6 @@ For example:
   :type 'directory
   :group 'ordo-shell)
 
-(defcustom ordo-shell-curl-executable "curl"
-  "Path to the curl executable.
-Can be a simple command name like \"curl\" if it's in PATH,
-or an absolute path like \"/usr/local/bin/curl\"."
-  :type 'string
-  :group 'ordo-shell)
-
 (defcustom ordo-shell-forget-file-after-clear nil
   "If non-nil, reset file path after clear command."
   :type 'boolean
@@ -135,22 +105,7 @@ or an absolute path like \"/usr/local/bin/curl\"."
 
 (defvar-local ordo-shell--file nil)
 
-(defvar-local ordo-shell--request-process nil)
-
 (defvar-local ordo-shell--buffer-name-override nil)
-
-(defmacro ordo-shell--with-buffer-if (wrap buffer &rest body)
-  "If WRAP, wrap BODY `with-current-buffer' BUFFER."
-  `(if ,wrap
-       (with-current-buffer ,buffer ,@body)
-     ,@body))
-
-(defmacro ordo-shell--with-temp-buffer-if (wrap &rest body)
-  "If WRAP, wrap BODY `with-temp-buffer'."
-  (declare (indent 1) (debug t))
-  `(if ,wrap
-       (with-temp-buffer ,@body)
-     ,@body))
 
 (defvar-keymap ordo-shell-mode-map
   :parent comint-mode-map
@@ -159,99 +114,6 @@ or an absolute path like \"/usr/local/bin/curl\"."
   "<remap> <rename-buffer>" #'ordo-shell-rename-buffer
   "<remap> <save-buffer>" #'ordo-shell-save-session-transcript
   "C-M-h" #'ordo-shell-mark-output)
-
-(cl-defun ordo-shell-start-v2 (&key config no-focus welcome-function new-session
-                                     buffer-name mode-line-name (alias-commands t))
-  "Start a shell with CONFIG.
-
-Specify NO-FOCUS if started shell should not be focused.
-
-Set WELCOME-FUNCTION to create and show a welcome message.
-
-Set NEW-SESSION to start a new session.
-
-Set BUFFER-NAME to override the buffer name.
-
-Set MODE-LINE-NAME to override the mode line name.
-
-When ALIAS-COMMANDS is non-nil (the default), define the namespaced
-shell commands (e.g. `NAMESPACE-shell-submit') as aliases.  Pass nil
-to skip this so the caller can define its own commands under those
-names without them being clobbered on every shell start."
-  (ordo-shell--with-temp-buffer-if new-session ;; Avoid picking up buffer-local vars from current buffer
-    (let* ((old-point)
-           (namespace (downcase (ordo-shell-config-name config)))
-           (welcome-message)
-           (default-directory (cond ((file-directory-p default-directory)
-                                     default-directory)
-                                    ((file-directory-p (expand-file-name "~/"))
-                                     (expand-file-name "~/"))
-                                    (t
-                                     (error "Could not set default directory")))))
-      (unless buffer-name
-        (setq buffer-name (ordo-shell-buffer-default-name
-                           (ordo-shell-config-name config))))
-      (when new-session
-        (setq buffer-name (generate-new-buffer-name buffer-name)))
-      ;; Alias with concrete shell symbols.
-      (when alias-commands
-        (fset (intern (concat namespace "-shell-clear-buffer")) #'ordo-shell-clear-buffer)
-        (fset (intern (concat namespace "-shell-previous-input")) #'comint-previous-input)
-        (fset (intern (concat namespace "-shell-next-input")) #'comint-next-input)
-        (fset (intern (concat namespace "-shell-submit")) #'ordo-shell-submit)
-        (fset (intern (concat namespace "-shell-save-session-transcript"))
-              #'ordo-shell-save-session-transcript)
-        (fset (intern (concat namespace "-shell-search-history")) #'ordo-shell-search-history)
-        (fset (intern (concat namespace "-shell-newline")) #'newline)
-        (fset (intern (concat namespace "-shell-rename-buffer")) #'ordo-shell-rename-buffer)
-        (fset (intern (concat namespace "-shell-delete-interaction-at-point")) #'ordo-shell-delete-interaction-at-point)
-        (fset (intern (concat namespace "-shell-restore-session-from-transcript")) #'ordo-shell-restore-session-from-transcript))
-      (eval
-       (macroexpand
-        `(define-derived-mode ,(ordo-shell-major-mode config) comint-mode
-           ,(or mode-line-name (ordo-shell-config-name config))
-           ,(format "Major mode for %s shell." (ordo-shell-config-name config))
-           (keymap-set ordo-shell-mode-map "<remap> <comint-delchar-or-maybe-eof>" #'delete-char)
-           (keymap-set ordo-shell-mode-map "<remap> <comint-send-input>" #'ordo-shell-submit)
-           (keymap-set ordo-shell-mode-map "<remap> <comint-interrupt-subjob>" #'ordo-shell-interrupt)
-           (keymap-set ordo-shell-mode-map "<remap> <comint-history-isearch-backward-regexp>" #'ordo-shell-search-history))))
-
-      (unless (comint-check-proc buffer-name)
-        (with-current-buffer (get-buffer-create buffer-name)
-          (funcall (ordo-shell-major-mode config))
-          (setq-local ordo-shell--busy nil)
-          (unless (equal (ordo-shell-buffer-name config)
-                         buffer-name)
-            (setq-local ordo-shell--buffer-name-override buffer-name))
-          (unless (zerop (buffer-size))
-            (setq old-point (point)))
-          (when welcome-function
-            (setq welcome-message
-                  (funcall welcome-function config)))
-          (when welcome-message
-            (insert welcome-message)
-            (insert (propertize "\n<ordo-shell-failed-command>\n"
-                                'ordo-shell--marker t
-                                'invisible (not ordo-shell--show-invisible-markers))))
-          (ordo-shell--initialize config)))
-      (unless no-focus
-        (funcall ordo-shell-display-function buffer-name))
-      (when old-point
-        (push-mark old-point))
-      (get-buffer buffer-name))))
-
-(defun ordo-shell-start (config &optional no-focus welcome-function new-session buffer-name mode-line-name)
-  "Start a shell with CONFIG.
-
-Backward-compatible wrapper over `ordo-shell-start-v2' (which also
-takes an ALIAS-COMMANDS keyword).  NO-FOCUS, WELCOME-FUNCTION,
-NEW-SESSION, BUFFER-NAME and MODE-LINE-NAME are as documented there."
-  (ordo-shell-start-v2 :config config
-                        :no-focus no-focus
-                        :welcome-function welcome-function
-                        :new-session new-session
-                        :buffer-name buffer-name
-                        :mode-line-name mode-line-name))
 
 (defun ordo-shell-define-major-mode (config &optional mode-map)
   "Define the major mode for the shell using CONFIG.
@@ -272,23 +134,6 @@ Optionally use MODE-MAP."
                ,(ordo-shell-config-name config)
                ,(format "Major mode for %s shell." (ordo-shell-config-name config))
                (use-local-map ,mode-map-symbol))))))
-
-(defun ordo-shell-welcome-message (config)
-  "Return a welcome message to be printed using CONFIG."
-  (format
-   "\n\n\n     Welcome to %s shell\n\n\n       Type %s and press %s for details.\n\n       Like this package? Consider ✨%s✨\n\n\n\n\n"
-   (propertize (ordo-shell-config-name config)
-               'font-lock-face 'font-lock-comment-face)
-   (propertize "help" 'font-lock-face 'italic)
-   (ordo-shell--propertize-key-binding "-shell-submit" config)
-   (ordo-shell-make-button-text "sponsoring"
-                                 (lambda ()
-                                   (browse-url "https://github.com/sponsors/xenodium")
-                                   (message "Thank you!")))))
-
-(defun ordo-shell-local-config ()
-  "Return the shell buffer local config."
-  ordo-shell--config)
 
 (defun ordo-shell--initialize (config)
   "Initialize shell using CONFIG."
@@ -475,19 +320,6 @@ Of the form:
     (delete-region (comint-line-beginning-position) (point-max))
     (insert candidate)))
 
-(defun ordo-shell-last-output ()
-  "Get the last command output from the shell."
-  (let ((proc (get-buffer-process (current-buffer))))
-    (save-excursion
-      (let* ((pmark (progn (goto-char (process-mark proc))
-                           (forward-line 0)
-                           (point-marker)))
-             (output (buffer-substring-no-properties comint-last-input-end pmark))
-             (items (split-string output "<ordo-shell-end-of-prompt>")))
-        (if (> (length items) 1)
-            (nth 1 items)
-          (nth 0 items))))))
-
 ;; Thanks to https://www.n16f.net/blog/making-ielm-more-comfortable
 (defun ordo-shell--read-input-ring-history (config)
   "Read input ring history from file using CONFIG."
@@ -546,57 +378,6 @@ yields a ring with elements:
               (seq-filter #'stringp (reverse (ring-elements ring)))))
     plain))
 
-(defun ordo-shell-busy ()
-  "Non-nil if shell is currently busy.
-
-Error if invoked from non-shell buffer."
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (error "Not in a shell"))
-  ordo-shell--busy)
-
-(defun ordo-shell--output-at-point ()
-  "Output at point range with cons of start and end."
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (let ((current-pos (point))
-        (revert-pos)
-        (start)
-        (end)
-        (prompt-pos (save-excursion
-                      (goto-char (process-mark
-                                  (get-buffer-process (current-buffer))))
-                      (point))))
-    (when (>= (point) prompt-pos)
-      (goto-char prompt-pos)
-      (forward-line 0))
-    (save-excursion
-      (unless
-          (cond
-           ((re-search-backward "<ordo-shell-end-of-prompt>" nil t)
-            (forward-char (length "<ordo-shell-end-of-prompt>"))
-            t)
-           ((re-search-backward
-             (ordo-shell-prompt-regexp ordo-shell--config) nil t)
-            (if (re-search-forward "<ordo-shell-end-of-prompt>" nil t)
-                t
-              (end-of-line))
-            t)
-           (t
-            nil))
-        (setq revert-pos t))
-      (setq start (point)))
-    (save-excursion
-      (unless (re-search-forward
-               (ordo-shell-prompt-regexp ordo-shell--config)  nil t)
-        (goto-char current-pos)
-        (setq revert-pos t))
-      (beginning-of-line)
-      (setq end (point)))
-    (when revert-pos
-      (goto-char current-pos)
-      (user-error "Not available"))
-    (cons start end)))
-
 (defun ordo-shell--re-search-forward-prompt (prompt-regexp &optional bound)
   "Search forward for a real prompt matching PROMPT-REGEXP before BOUND.
 
@@ -625,34 +406,6 @@ text has `comint-highlight-prompt' face."
            (point-max)
          (ordo-shell--prompt-begin-position))))))
 
-
-(defun ordo-shell-delete-interaction-at-point ()
-  "Delete interaction (request and response) at point."
-  (interactive)
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (save-excursion
-    (save-restriction
-      (let ((inhibit-read-only t)
-            (prompt-pos (save-excursion
-                          (goto-char (process-mark
-                                      (get-buffer-process (current-buffer))))
-                          (point))))
-        ;; Go to previous response if at last/empty prompt.
-        (when (>= (point) prompt-pos)
-          (goto-char prompt-pos)
-          (forward-line -1)
-          (end-of-line))
-        ;; Removing `insert-in-front-hooks' from text, prior
-        ;; to deleting region, ensures comint runs neither
-        ;; `comint--mark-as-output' nor `comint--mark-yanked-as-output'
-        ;; if user undoes the deletion, which breaks `comint' navigation.
-        (remove-text-properties (point-min)
-                                (point-max)
-                                '(insert-in-front-hooks nil))
-        (ordo-shell-narrow-to-prompt)
-        (delete-region (point-min) (point-max)))))
-  (end-of-line))
 
 (defun ordo-shell--prompt-end-position ()
   "Based on `shell--prompt-end-position'."
@@ -727,56 +480,6 @@ Otherwise mark current output at location."
              (point)
            (point-min)))))))
 
-(defun ordo-shell-save-output ()
-  "If at latest prompt, save last output.
-Otherwise save current output at location."
-  (interactive)
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (let ((orig-point (point))
-        (orig-region-active (region-active-p))
-        (orig-region-start (region-beginning))
-        (orig-region-end (region-end)))
-    (unwind-protect
-        (progn
-          (ordo-shell-mark-output)
-          (write-region (region-beginning)
-                        (region-end)
-                        (read-file-name "Write file: ")))
-      (if orig-region-active
-          (progn
-            (set-mark orig-region-start)
-            (goto-char orig-region-end))
-        (setq mark-active nil)
-        (goto-char orig-point)))))
-
-(defun ordo-shell-interrupt (treat-as-failure)
-  "Interrupt current request.
-
-With prefix TREAT-AS-FAILURE, mark as failed."
-  (interactive "P")
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (with-current-buffer (ordo-shell-buffer ordo-shell--config)
-    ;; Increment id, so in-flight request is ignored.
-    (ordo-shell--increment-request-id)
-    (goto-char (point-max))
-    (unless treat-as-failure
-      (ordo-shell--output-filter (ordo-shell--process)
-                                  (propertize "\n<ordo-shell-interrupted-command>\n"
-                                              'ordo-shell--marker t
-                                              'invisible (not ordo-shell--show-invisible-markers))))
-    (when (process-live-p ordo-shell--request-process)
-      (kill-process ordo-shell--request-process))
-    (when ordo-shell--busy
-      (message "%s: interrupted!"
-               (ordo-shell-config-name ordo-shell--config)))
-    (comint-send-input) ;; Sets ordo-shell--input
-    (ordo-shell--output-filter
-     (ordo-shell--process)
-     (concat "\n" (ordo-shell-prompt ordo-shell--config)))
-    (setq ordo-shell--busy nil)))
-
 (cl-defun ordo-shell--clear-input-for-execution (&key input on-output)
   "Clear INPUT prior to shell execution.
 
@@ -848,461 +551,6 @@ Return t if INPUT us cleared.  nil otherwise."
      (t
       t))))
 
-(defun ordo-shell--announce-response (buffer)
-  "Announce response if BUFFER is not active."
-  (unless (eq buffer (window-buffer (selected-window)))
-    (message "%s responded" (buffer-name buffer))))
-
-(cl-defun ordo-shell--execute-command-sync (&key command filter)
-  "Execute COMMAND list (command + params).
-
-FILTER: An optional function filter command output.  Use it for convertions.
-
-  (lambda (raw-text)
-    ;; Must return either a string
-    ;; or
-    ;; an alist of the form:
-    \='((:filtered . \"filtered response string\")
-        (:pending . \"pending string\")))
-
-Return filtered response."
-  (unless command
-    (error "Missing mandatory :command param"))
-  (unless filter
-    (setq filter #'identity))
-  (with-temp-buffer
-    (let* ((buffer (current-buffer))
-           (stderr-file (make-temp-file "stderr-"))
-           (exit-status (apply #'call-process (seq-first command) nil (list buffer stderr-file) nil (cdr command)))
-           (data (buffer-substring-no-properties (point-min) (point-max)))
-           (filtered (funcall filter (list (cons :pending data))))
-           (text (or (map-elt filtered :filtered)
-                     (map-elt filtered :pending)
-                     (when (stringp filtered)
-                       filtered)
-                     (with-temp-buffer
-                       (insert-file-contents stderr-file)
-                       (string-trim (buffer-string)))
-                     "")))
-      (list
-       (cons :exit-status exit-status)
-       (cons :output text)))))
-
-(cl-defun ordo-shell--execute-command-async (&key command filter on-output on-incoming-requests on-finished log)
-  "Execute COMMAND list (command + params) asynchronously.
-
-FILTER: An optional function filter command output.  Use it for convertions.
-
-  (lambda (raw-text)
-    ;; Must return either a string
-    ;; or
-    ;; an alist of the form:
-    \='((:filtered . \"filtered response string\")
-        (:pending . \"pending string\"))
-
-ON-OUTPUT: A function to notify of output.
-
-  (lambda (response))
-
-ON-FINISHED: A function to notify when command is finished.
-
-  (lambda (success)).
-
-ON-INCOMING-REQUESTS: To handle incoming requests.
-
-  (lambda (incoming-requests))
-
-LOG: A function to log to.
-
-  (lambda (format &rest))."
-  (unless command
-    (error "Missing mandatory :command param"))
-  (unless filter
-    (setq filter #'identity))
-  (unless log
-    (error "Missing mandatory :log param"))
-  (let* ((process-name (make-temp-name "ordo-shell--execute-command-async-"))
-         (logs)
-         (state))
-    (cl-flet ((flush-logs ()
-                (apply log (list logs)))
-              (log (format &rest args)
-                (when format
-                  (setq logs (concat logs (apply #'format (append (list format) args)) "\n")))))
-      (log "Async Command v2")
-      (log "%s" command)
-      (setq ordo-shell--request-process
-            (make-process
-             :name process-name
-             :buffer nil
-             :command command
-             :filter (lambda (_process raw-output)
-                       ;; Start - Comment out to get stack traces.
-                       (condition-case err
-                       ;; End - Comment out to get stack traces.
-                           (progn
-                             (log "Filter pending")
-                             (log "Filter output")
-                             (log "%s" raw-output)
-                             (log "Filter combined")
-                             (log "%s" raw-output)
-                             (setf (map-elt state :pending)
-                                   (concat (map-elt state :pending)
-                                           raw-output))
-                             (let ((filtered (funcall filter state)))
-                               (map-elt filtered :filtered)
-                               (cond ((null filtered)
-                                      (log "Ignored nil filtered"))
-                                     ((map-elt filtered :incoming-requests)
-                                      (when on-incoming-requests
-                                        (funcall on-incoming-requests
-                                                 (map-elt filtered :incoming-requests)))
-                                      ;; Override state with latest filtered values.
-                                      (mapc (lambda (item)
-                                              (setf (map-elt state (car item))
-                                                    (cdr item)))
-                                            filtered))
-                                     ((and (consp filtered) ;; partial extraction
-                                           (or (seq-contains-p (map-keys filtered) :filtered)
-                                               (seq-contains-p (map-keys filtered) :pending)))
-                                      ;; Override state with latest filtered values.
-                                      (mapc (lambda (item)
-                                              (setf (map-elt state (car item))
-                                                    (cdr item)))
-                                            filtered)
-                                      (when (and on-output (map-elt state :filtered))
-                                        (funcall on-output (map-elt state :filtered)))
-                                      (setf (map-elt state :output)
-                                            (concat (map-elt state :output)
-                                                    (map-elt state :filtered)))
-                                      (setf (map-elt state :filtered) nil))
-                                     ((stringp filtered)
-                                      (setf (map-elt state :filtered)
-                                            (concat (map-elt state :filtered) filtered))
-                                      (when (and on-output (map-elt state :filtered))
-                                        (funcall on-output (map-elt state :filtered)))
-                                      (setf (map-elt state :output)
-                                            (concat (map-elt state :output)
-                                                    (map-elt state :filtered)))
-                                      (setf (map-elt state :filtered) nil))
-                                     (t
-                                      (setf (map-elt state :filtered)
-                                            (concat (map-elt state :filtered)
-                                                    (format "\"%s\"" filtered)))
-                                      (setf (map-elt state :output)
-                                            (concat (map-elt state :output)
-                                                    (map-elt state :filtered)))
-                                      (when on-output
-                                        (funcall on-output
-                                                 (concat "\n\n:filter output must be either a string, "
-                                                         "nil, or an alist of the form: \n\n"
-                                                         "'((:filtered . \"...\"))\n"
-                                                         "  (:pending . \"{...\")\n\n"
-                                                         (format "But received (%s):\n\n" (type-of filtered))
-                                                         (format "\"%s\"" filtered))))))))
-                         ;; Start - Comment out to get stack traces.
-                         (error
-                          (when on-output
-                            (funcall on-output (format "\n\n%s" err)))))
-                         ;; End - Comment out to get stack traces.
-                       )
-             :stderr (make-pipe-process
-                      :name (concat process-name "-stderr")
-                      :filter (lambda (_process raw-output)
-                                (log "Stderr")
-                                (log "%s" raw-output)
-                                (setf (map-elt state :filtered)
-                                      (concat (map-elt state :filtered)
-                                              raw-output))
-                                (when on-output
-                                  (funcall on-output (string-trim (map-elt state :filtered))))
-                                (setf (map-elt state :filtered) nil))
-                      :sentinel (lambda (process _event)
-                                  (kill-buffer (process-buffer process))))
-             :sentinel (lambda (process _event)
-                         ;; Start - Comment out to get stack traces.
-                         (condition-case err
-                         ;; End - Comment out to get stack traces.
-                             (let ((exit-status (process-exit-status process)))
-                               (log "Sentinel")
-                               (log "Exit status: %d" exit-status)
-                               (log "Exit state: %s" state)
-                               (when (and on-finished
-                                          ;; Don't finish shell request if
-                                          ;; there are pending incoming requests
-                                          (null (map-elt state :incoming-requests)))
-                                 (funcall on-finished (list
-                                                       (cons :exit-status exit-status)
-                                                       (cons :output (map-elt state :output)))))
-                               (setf (map-elt state :filtered) nil)
-                               (flush-logs))
-                           ;; Start - Comment out to get stack traces.
-                           (error
-                            (when on-output
-                              (funcall on-output (format "\n\n%s" err)))))
-                           ;; End - Comment out to get stack traces.
-                         )))
-      ordo-shell--request-process)))
-
-(cl-defun ordo-shell-make-http-request (&key async url data encoding timeout proxy
-                                              headers fields filter on-output
-                                              on-incoming-requests on-finished shell)
-  "Make HTTP request at URL.
-
-Optionally set:
-
-ASYNC: Non-nil if request should be asynchronous.
-DATA: Any data to be posted.
-ENCODING: Defaults to ='utf-8 (as per `coding-system-for-write').
-HEADERS: As a list of strings
-
-  (\"header1: value1\")
-   \"header2: value2\")
-
-FIELDS: As a list of strings
-
-  (\"field1=value1\")
-   \"field2=value2\")
-
-TIMEOUT: defaults to 600ms.
-FILTER: An optional function filter command output.  Use it for convertions.
-
-  (lambda (raw-text)
-    ;; Must return either a string
-    ;; or
-    ;; an alist of the form:
-    \='((:filtered . \"filtered response string\")
-        (:pending . \"pending string\")))
-
-ON-OUTPUT: (lambda (output))
-ON-FINISHED: (lambda (result))."
-  (unless url
-    (error "Missing mandatory :url param"))
-  (let ((result (ordo-shell-execute-command
-                 :async async
-                 :command (ordo-shell-make--curl-command :url url
-                                                          :data data
-                                                          :encoding encoding
-                                                          :timeout timeout
-                                                          :headers headers
-                                                          :fields fields
-                                                          :proxy proxy)
-                 :filter filter
-                 :on-output on-output
-                 :on-incoming-requests on-incoming-requests
-                 :on-finished on-finished
-                 :shell shell)))
-    (when (and (listp result)
-               (map-elt result :exit-status))
-      (list
-       (cons :success (eq (map-elt result :exit-status) 0))
-       (cons :output (map-elt result :output))))))
-
-(cl-defun ordo-shell-make--curl-command (&key url data encoding timeout headers fields proxy)
-  "Build curl command list using URL.
-
-Optionally, add:
-
-DATA: To send.
-ENCODING: Defaults to ='utf-8 (as per `coding-system-for-write').
-HEADERS: As a list of strings
-
-  (\"header1: value1\")
-   \"header2: value2\")
-
-FIELDS: As a list of strings
-
-  (\"field1=value1\")
-   \"field2=value2\")
-
-PROXY: Set when needing an http proxy.
-
-and TIMEOUT: defaults to 600ms."
-  (unless encoding
-    (setq encoding 'utf-8))
-  (unless timeout
-    (setq timeout 600))
-  (let ((data-file (when data
-                     (ordo-shell--temp-file "curl-data"))))
-    (when data
-      (with-temp-file data-file
-        (setq-local coding-system-for-write encoding)
-        (insert (ordo-shell--json-encode data))))
-    (append (list ordo-shell-curl-executable url
-                  "--fail-with-body"
-                  "--no-progress-meter"
-                  "-m" (number-to-string timeout))
-            (when proxy
-              (list "--proxy" proxy))
-            (apply #'append
-                   (mapcar (lambda (header)
-                             (list "-H" header))
-                           headers))
-            (apply #'append
-                   (mapcar (lambda (field)
-                             (list "-F" field))
-                           fields))
-            (when data
-              (list "-d" (format "@%s" data-file))))))
-
-(cl-defun ordo-shell-execute-command (&key async command filter on-output on-incoming-requests on-finished shell log)
-  "Execute COMMAND list (command + params).
-
-ASYNC: Optionally execute COMMAND asynchronously.
-
-FILTER: An optional function filter command output.  Use it for conversions.
-
-  (lambda (raw-text)
-    ;; Must return either a string
-    ;; or
-    ;; an alist of the form:
-    \='((:filtered . \"filtered response string\")
-        (:pending . \"pending string\")))
-
-For directing output use:
-
-ON-OUTPUT: (lambda (output))
-
-ON-FINISHED: (lambda (result))
-
-or use send to the shell using the object exposed via :execute-command
-
-SHELL: The shell context to write command output to.
-
-LOG: A function to log to (lambda (format &rest))."
-  (unless command
-    (error "Missing mandatory :command param"))
-  (unless (or log (map-elt shell :log))
-    (setq log (lambda (_format &rest _args))))
-  (if async
-      (ordo-shell--execute-command-async
-       :command command
-       :filter filter
-       :log (or log (map-elt shell :log))
-       :on-output (lambda (output)
-                    (when (map-elt shell :write-output)
-                      (funcall (map-elt shell :write-output) output))
-                    (when on-output
-                      (funcall on-output output)))
-       :on-incoming-requests (lambda (incoming-requests)
-                    (when on-incoming-requests
-                      (funcall on-incoming-requests incoming-requests)))
-       :on-finished (lambda (result)
-                      (when (map-elt shell :finish-output)
-                        (funcall (map-elt shell :finish-output)
-                                 (equal 0 (map-elt result :exit-status))))
-                      (when on-finished
-                        (funcall on-finished result))))
-    (when (or shell
-              on-output
-              on-finished)
-      (error ":shell, :on-output or :on-finished need :async t"))
-    (ordo-shell--execute-command-sync
-     :command command
-     :filter filter)))
-
-;; TODO: Remove and rely on ordo-shell-execute-command.
-(defun ordo-shell-async-shell-command (command streaming extract-response callback error-callback &optional preprocess-response)
-  "Run shell COMMAND asynchronously (deprecated).
-
-Use `ordo-shell-execute-command'.
-
-Set STREAMING to enable it.  Calls PREPROCESS-RESPONSE prior to invoking
-EXTRACT-RESPONSE to extract the response and feeds it to CALLBACK or
-ERROR-CALLBACK accordingly."
-  (let* ((buffer (ordo-shell-buffer ordo-shell--config))
-         (request-id (ordo-shell--increment-request-id))
-         (output-buffer (generate-new-buffer " *temp*"))
-         (config ordo-shell--config)
-         (request-process (condition-case err
-                              (apply #'start-process (append (list
-                                                              (ordo-shell-buffer-name ordo-shell--config)
-                                                              (buffer-name output-buffer))
-                                                             command))
-                            (error
-                             (with-current-buffer buffer
-                               (funcall error-callback (error-message-string err)))
-                             nil)))
-         (preparsed)
-         (remaining-text)
-         (process-connection-type nil))
-    (when request-process
-      (setq ordo-shell--request-process request-process)
-      (ordo-shell--log config "Async Command v1")
-      (ordo-shell--log config command)
-      (when streaming
-        (set-process-filter
-         request-process
-         (lambda (process output)
-           (condition-case nil
-               (when (and (eq request-id (with-current-buffer buffer
-                                           (ordo-shell--current-request-id)))
-                          (buffer-live-p buffer))
-                 (ordo-shell--log config "Filter output")
-                 (ordo-shell--log config output)
-                 (setq remaining-text (concat remaining-text output))
-                 (when preprocess-response
-                   (setq remaining-text (funcall preprocess-response remaining-text)))
-                 (setq preparsed (ordo-shell--preparse-json remaining-text))
-                 (if (car preparsed)
-                     (mapc (lambda (obj)
-                             (with-current-buffer buffer
-                               (funcall callback (funcall extract-response obj) t)))
-                           (car preparsed))
-                   (with-current-buffer buffer
-                     (let ((curl-exit-code (when (string-match (rx "curl: (" (group (one-or-more digit)) ")")
-                                                               (cdr preparsed))
-                                             (string-to-number (match-string 1 (cdr preparsed))))))
-                       (cond ((eq 0 curl-exit-code)
-                              (funcall callback (cdr preparsed) t))
-                             ((numberp curl-exit-code)
-                              (funcall error-callback (string-trim (cdr preparsed))))))))
-                 (setq remaining-text (cdr preparsed)))
-             (error (delete-process process))))))
-      (set-process-sentinel
-       request-process
-       (lambda (process _event)
-         (condition-case nil
-             (let ((active (and (eq request-id (with-current-buffer buffer
-                                                 (ordo-shell--current-request-id)))
-                                (buffer-live-p buffer)))
-                   (output (with-current-buffer (process-buffer process)
-                             (buffer-string)))
-                   (exit-status (process-exit-status process)))
-               (ordo-shell--log config "Response (%s)" (if active "active" "inactive"))
-               (ordo-shell--log config "Exit status: %d" exit-status)
-               (ordo-shell--log config output)
-               (with-current-buffer buffer
-                 (if (= exit-status 0)
-                     (funcall callback
-                              (if (string-empty-p (string-trim output))
-                                  output
-                                (funcall extract-response output))
-                              nil)
-                   (if-let* ((error (if (string-empty-p (string-trim output))
-                                        output
-                                      (funcall extract-response output))))
-                       (funcall error-callback error)
-                     (funcall error-callback output)))))
-           (kill-buffer output-buffer)
-           (error (delete-process process))))))))
-
-(defun ordo-shell--json-parse-string-filtering (json regexp)
-  "Attempt to parse JSON.  If unsuccessful, attempt after removing REGEXP."
-  (let ((json-object nil)
-        (curl-lines-removed-str json))
-    ;; Try parsing JSON string as is
-    (condition-case nil
-        (setq json-object (json-read-from-string json))
-      (error nil))
-    ;; If parsing fails, remove curl lines and try again
-    (when (null json-object)
-      (setq curl-lines-removed-str (replace-regexp-in-string regexp "" json))
-      (condition-case nil
-          (setq json-object (json-read-from-string curl-lines-removed-str))
-        (error nil)))
-    json-object))
-
 (defun ordo-shell--increment-request-id ()
   "Increment variable `ordo-shell--current-request-id'."
   (unless (or (boundp 'ordo-shell--current-request-id)
@@ -1343,60 +591,6 @@ ERROR-CALLBACK accordingly."
                           (match-beginning 0)
                         (point-max)))))
       (string-trim (buffer-substring start end)))))
-
-(defun ordo-shell--json-encode (obj)
-  "Serialize OBJ to json.  Use fallback if `json-serialize' isn't available."
-  (if (fboundp 'json-serialize)
-      (json-serialize obj)
-    (json-encode obj)))
-
-(defun ordo-shell--split-text (text)
-  "Splits TEXT text into chunks.
-
-RESPONSE is of the form:
-
-\"
-data: text1
-data: text2
-text3
-\"
-
-returned list is of the form:
-
-  (((:key . \"data:\")
-    (:value . \"text1\"))
-   ((:key . \"data:\")
-    (:value . \"text2\"))
-   ((:key . nil)
-    (:value . \"text3\")))"
-  (if (string-prefix-p "{" text) ;; starts with { keep whole.
-      (list `((:key . nil)
-              (:value . ,text)))
-    (let ((lines (split-string text "\n"))
-          (result '()))
-      (dolist (line lines)
-        (if (string-match (rx (group (+ (not (any " " ":"))) ":")
-                              (group (* nonl)))
-                          line)
-            (let* ((key (match-string 1 line))
-                   (value (string-trim (match-string 2 line))))
-              (push (list (cons :key key)
-                          (cons :value value)) result))
-          (when-let* ((value (string-trim line))
-                      (non-empty (not (string-empty-p value))))
-            (push (list (cons :key nil)
-                        (cons :value value)) result))))
-      (reverse result))))
-
-(defun ordo-shell--json-parse-string (json)
-  "Parse JSON and return the parsed data structure, nil otherwise."
-  (if (fboundp 'json-parse-string)
-      (condition-case nil
-          (json-parse-string json :object-type 'alist)
-        (error nil))
-    (condition-case _err
-        (json-read-from-string json)
-      (error nil))))
 
 (cl-defun ordo-shell--write-partial-reply (&key config reply on-output)
   "Write partial REPLY to CONFIG shell.
@@ -1550,43 +744,6 @@ disarming auto-scroll while the user is in fact at the bottom."
                                 field output
                                 inhibit-line-move-field-capture t))))))
 
-(defun ordo-shell--preparse-json (json)
-  "Preparse JSON and return a cons of parsed objects vs unparsed text."
-  (let ((parsed)
-        (remaining)
-        (loc))
-    ;; TODO: Remove and rely on preprocess-response
-    ;; from `ordo-shell-async-shell-command'.
-    (setq json (replace-regexp-in-string (rx bol "data:") "" json))
-    (with-temp-buffer
-      (erase-buffer)
-      (insert json)
-      (goto-char (point-min))
-      (setq loc (point))
-      (while (when-let*
-                 ((data (ignore-errors (json-read))))
-               (setq parsed (append parsed (list data)))
-               (setq loc (point))))
-      (setq remaining (buffer-substring-no-properties loc (point-max)))
-      (cons parsed
-            (string-trim remaining)))))
-
-(cl-defun ordo-shell--command-and-response-at-point (&key (trimmed t))
-  "Extract the current command and response in buffer.
-
-When TRIMMED is non-nil (the default), surrounding whitespace is
-stripped from both command and response.  Pass nil to receive raw
-substrings — useful when the caller wants property-aware trimming."
-  (save-excursion
-    (save-restriction
-      (ordo-shell-narrow-to-prompt)
-      (let ((items (ordo-shell--extract-history
-                    (ordo-shell-prompt ordo-shell--config)
-                    :trimmed trimmed)))
-        (cl-assert (or (seq-empty-p items)
-                       (eq (length items) 1)))
-        (seq-first items)))))
-
 (defun ordo-shell--log (config format &rest args)
   "Write FORMAT with ARGS, using CONFIG."
   (unless format
@@ -1601,14 +758,6 @@ substrings — useful when the caller wants property-aware trimming."
                                                     (ordo-shell-process-name config)))
       (goto-char (point-max))
       (insert format))))
-
-(defun ordo-shell--temp-file (&rest components)
-  "Create an absolute temp file path for COMPONENTS."
-  (let* ((components (cons "ordo-shell" components))
-         (relative-path (apply #'file-name-concat components))
-         (temp-file (expand-file-name relative-path temporary-file-directory)))
-    (make-directory (file-name-directory temp-file) t)
-    temp-file))
 
 (defun ordo-shell--process nil
   "Get shell buffer process."
@@ -1636,146 +785,6 @@ substrings — useful when the caller wants property-aware trimming."
         (write-file path t))
       (setq ordo-shell--file path)
       (set-buffer-modified-p nil))))
-
-(defun ordo-shell-restore-session-from-transcript (&optional history)
-  "Restore session from file transcript (or HISTORY)."
-  (interactive)
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (let* ((dir (when ordo-shell-transcript-default-path
-                (file-name-as-directory ordo-shell-transcript-default-path)))
-         (path (unless history
-                 (read-file-name "Restore from: " dir nil t)))
-         (config ordo-shell--config)
-         (history (or history
-                      (with-temp-buffer
-                        (insert-file-contents path)
-                        (ordo-shell--extract-history
-                         (ordo-shell-prompt-regexp config)
-                         ;; prompts from plain text.
-                         :propertized nil))))
-         (execute-command (ordo-shell-config-execute-command
-                           config))
-         (validate-command (ordo-shell-config-validate-command
-                            config))
-         (entry)
-         (failed))
-    ;; Momentarily overrides request handling to replay all commands
-    ;; read from file so comint treats all commands/outputs like
-    ;; any other command.
-    (unwind-protect
-        (progn
-          (setf (ordo-shell-config-validate-command config) nil)
-          (setf (ordo-shell-config-execute-command config)
-                (lambda (_command shell)
-                  (when entry
-                    (unless (consp entry)
-                      (setq failed t)
-                      (user-error "Invalid transcript"))
-                    (funcall (map-elt shell :write-output) (cdr entry))
-                    (funcall (map-elt shell :finish-output) t)
-                    (setq entry (car history))
-                    (setq history (cdr history))
-                    (when entry
-                      (goto-char (point-max))
-                      (insert (car entry))
-                      (ordo-shell-submit)))))
-          (goto-char (point-max))
-          (comint-clear-buffer)
-          (setq entry (car history))
-          (setq history (cdr history))
-          (when entry
-            (unless (consp entry)
-              (setq failed t)
-              (user-error "Invalid transcript"))
-            (goto-char (point-max))
-            (insert (car entry))
-            (ordo-shell-submit)))
-      (if failed
-          (setq ordo-shell--file nil)
-        (setq ordo-shell--file path))
-      (setq ordo-shell--busy nil)
-      (setf (ordo-shell-config-validate-command config)
-            validate-command)
-      (setf (ordo-shell-config-execute-command config)
-            execute-command)))
-  (goto-char (point-max)))
-
-(cl-defun ordo-shell-next-command-and-response (&optional backwards &key (trimmed t))
-  "Move to next prompt and return interaction.  Return a command/response cons.
-
-If BACKWARDS is non-nil, move backwards.
-When TRIMMED is non-nil (the default), surrounding whitespace is
-stripped from both command and response.  Pass nil to receive raw
-substrings — useful when the caller wants property-aware trimming."
-  (when-let* ((point-before (point))
-              (point-after (save-excursion
-                             (comint-previous-prompt (if backwards 1 -1))
-                             ;; Point could be away from current prompt.
-                             (when (eq (line-number-at-pos point-before)
-                                       (line-number-at-pos (point)))
-                               (comint-previous-prompt (if backwards 1 -1)))
-                             ;; Try going back again if on the last response.
-                             (when-let* ((going-back backwards)
-                                         (response (cdr (ordo-shell--command-and-response-at-point)))
-                                         (same (equal (string-trim response)
-                                                      (string-trim (ordo-shell-last-output)))))
-                               (comint-previous-prompt (if backwards 1 -1)))
-                             (point)))
-              (moved (and (not (eq point-before point-after))
-                          (not (eq (line-number-at-pos point-before)
-                                   (line-number-at-pos point-after))))))
-    (goto-char point-after)
-    (ordo-shell--command-and-response-at-point :trimmed trimmed)))
-
-(defun ordo-shell-history-position ()
-  "Return position in history as alist with :current and :total.
-
-Walks the buffer in a single pass counting valid exchanges and
-tracking which one contains point.
-
-With point on the 3rd exchange in a buffer with 5 exchanges:
-
-  (ordo-shell-history-position)
-  ;; => ((:current . 3) (:total . 5))
-
-Returns nil when there is no history."
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (let ((prompt-regexp (ordo-shell-prompt-regexp ordo-shell--config))
-        (total 0)
-        (current 0)
-        (orig (point)))
-    (save-excursion
-      (goto-char (point-min))
-      (while (ordo-shell--re-search-forward-prompt prompt-regexp)
-        (let ((prompt-start (match-beginning 0))
-              (chunk-end (save-excursion
-                           (if (ordo-shell--re-search-forward-prompt
-                                prompt-regexp)
-                               (match-beginning 0)
-                             (point-max)))))
-          (when (ordo-shell--find-marker
-                 "<ordo-shell-end-of-prompt>" chunk-end)
-            (setq total (1+ total))
-            (when (<= prompt-start orig)
-              (setq current total))))))
-    (when (> total 0)
-      (list (cons :current (max 1 current))
-            (cons :total total)))))
-
-(defun ordo-shell-history ()
-  "Get all buffer commands along with respective outputs."
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  (ordo-shell--extract-history
-   (ordo-shell-prompt-regexp ordo-shell--config)))
-
-(cl-defun ordo-shell-append-history (&key items)
-  "Append ITEMS to current shell buffer history."
-  (ordo-shell-restore-session-from-transcript
-   (append (ordo-shell-history)
-           items)))
 
 (cl-defun ordo-shell--extract-history (prompt-regexp &key (propertized t) (trimmed t))
   "Extract command/response history by walking the current buffer.
@@ -1863,36 +872,6 @@ text property), ignoring identical text in LLM responses."
                   (get-text-property (match-beginning 0) 'ordo-shell--marker))
           (setq found (cons (match-beginning 0) (point)))))
       found)))
-
-(defun ordo-shell--parse-history-chunk (chunk)
-  "Parse a single exchange CHUNK into a (command . response) cons.
-
-CHUNK is the text between two prompts, containing the command,
-a `<ordo-shell-end-of-prompt>' marker, and the response.
-
-  (ordo-shell--parse-history-chunk
-   \"hello<ordo-shell-end-of-prompt>Hi there\")
-  ;; => (\"hello\" . \"Hi there\")
-
-Returns nil if the exchange should be excluded (failed commands)
-or if both command and response are empty."
-  (let* ((values (split-string chunk "<ordo-shell-end-of-prompt>"))
-         (command (string-trim (car values)))
-         (response (string-trim
-                    (if (> (length values) 1)
-                        (nth 1 values)
-                      (string-join
-                       (cdr (split-string chunk "\n")) "\n")))))
-    (when (or (not (string-match "<ordo-shell-failed-command>" response))
-              (string-match "<ordo-shell-interrupted-command>" response))
-      (setq response (string-trim (replace-regexp-in-string
-                                   "<ordo-shell-[^>]+>" "" response)))
-      (setq command (string-trim (replace-regexp-in-string
-                                  "<ordo-shell-[^>]+>" "" command)))
-      (when (or (not (string-empty-p command))
-                (not (string-empty-p response)))
-        (cons (unless (string-empty-p command) command)
-              (unless (string-empty-p response) response))))))
 
 (defun ordo-shell-insert-end-of-prompt-marker ()
   "Insert the `<ordo-shell-end-of-prompt>' delimiter at the process mark.
@@ -2078,22 +1057,6 @@ should ever reach."
     (rename-buffer new-name t)
     (setq ordo-shell--buffer-name-override (buffer-name (current-buffer)))))
 
-(defun ordo-shell-set-prompt (prompt prompt-regexp)
-  "Set internal config's PROMPT and PROMPT-REGEXP."
-  (unless (eq major-mode (ordo-shell-major-mode ordo-shell--config))
-    (user-error "Not in a shell"))
-  ;; Make a copy so pointed config isn't modified.
-  (let ((config (copy-sequence ordo-shell--config)))
-    (setf (ordo-shell-config-prompt config)
-          prompt)
-    (setf (ordo-shell-config-prompt-regexp config)
-          prompt-regexp)
-    (setq ordo-shell--config config))
-  ;; Prevents fontifying streamed response as prompt.
-  (setq comint-prompt-regexp prompt-regexp)
-  (setq-local imenu-generic-expression
-              `((nil ,(concat "\\(" prompt-regexp "\\)" "\\(.*\\)") 2))))
-
 (defun ordo-shell-prompt-regexp (config)
   "Get prompt regexp from CONFIG."
   (if (ordo-shell-config-prompt-regexp config)
@@ -2234,23 +1197,6 @@ If KEEP-IN-HISTORY, don't mark to ignore it."
        (ordo-shell--process)
        (concat "\n" (ordo-shell-prompt ordo-shell--config))))))
 
-(defun ordo-shell-align-columns (rows)
-  "Align columns in ROWS."
-  (let* ((columns (length (car rows)))
-         (max-widths (cl-mapcar (lambda (column)
-                                  (apply #'max
-                                         (mapcar (lambda (row)
-                                                   (length (format "%s" (nth column row))))
-                                                 rows)))
-                                (number-sequence 0 (1- columns))))
-         (fmt (mapconcat
-               (lambda (w)
-                 (format "%%-%ds" w))
-               max-widths "   ")))
-    (mapconcat
-     (lambda (row) (apply #'format fmt row))
-     rows "\n")))
-
 (defun ordo-shell--make-ret-binding-map (fun)
   "Make (kbd \"RET\") binding map to FUN."
   (let ((map (make-sparse-keymap)))
@@ -2282,14 +1228,6 @@ If KEEP-IN-HISTORY, don't mark to ignore it."
     (symbol-function (intern (concat (downcase (ordo-shell-config-name config)) symbol-suffix)))
     (symbol-value (ordo-shell-major-mode-map config))) " or "))
 
-(defun ordo-shell--buffers-with-local-var (var)
-  "Get a list of buffers with a local value for VAR."
-  (delq nil
-        (mapcar (lambda (buffer)
-                  (when (local-variable-p var buffer)
-                    buffer))
-                (buffer-list))))
-
 (defun ordo-shell--dump-config (config)
   "Dump CONFIG to a string."
   (concat
@@ -2300,15 +1238,6 @@ If KEEP-IN-HISTORY, don't mark to ignore it."
    (propertize "\n<ordo-shell-failed-command>\n"
                'invisible (not ordo-shell--show-invisible-markers))
    "\n\n"))
-
-(defun ordo-shell-make-button-text (text action)
-  "Make button with TEXT and ACTION."
-  (with-temp-buffer
-    (insert-text-button text
-                        'action
-                        (lambda (_)
-                          (funcall action)))
-    (buffer-string)))
 
 (cl-defun ordo-shell--eval-input-on-buffer-v2 (&key input config on-output on-finished)
   "Evaluate INPUT in CONFIG's shell buffer.

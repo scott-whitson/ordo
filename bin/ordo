@@ -317,22 +317,39 @@ case "$cmd" in
       # check that keeps the count honest.
       form="(let ((response (progn (require 'ordo-tool) (ordo-tool-mcp-dispatch $(elisp_string "$line"))))) (if response (decode-coding-string response 'utf-8) \"\"))"
       out=$(evaluate "$form"); status=$?
-      if [ $status -eq 3 ]; then
-        # A busy daemon fails this request, not the server: exiting here would
-        # end a persistent MCP session over one slow call. The id is read with
-        # jq when it is installed; without it the error carries id null rather
-        # than an id cut out of JSON by a shell pattern. A notification (no id)
-        # gets no response, as JSON-RPC requires.
+      if [ $status -ne 0 ]; then
+        # No answer from the dispatcher. The request still gets one: without
+        # it the client waits on an id nobody will ever answer, or sees only
+        # a closed pipe. The id is read with jq. A notification (no id) gets
+        # no response, as JSON-RPC requires.
+        #
+        # Without jq a request cannot be told from a notification. A busy
+        # daemon then answers with id null, as it always has, because the
+        # session goes on and a request left unanswered would hang its
+        # caller. A session that is about to end says nothing instead: the
+        # closing pipe already tells a request's caller, and an error sent to
+        # a notification is the one thing the protocol forbids.
         id=null
         if command -v jq >/dev/null 2>&1; then
           id=$(printf '%s' "$line" | jq -r 'if type == "object" and has("id") then (.id | tojson) else "absent" end' 2>/dev/null) || id=null
           [ -n "$id" ] || id=null
+        elif [ $status -ne 3 ]; then
+          id=absent
         fi
-        [ "$id" = absent ] && continue
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"ordo daemon busy; retry"}}\n' "$id"
-        continue
+        case $status in
+          3) message="ordo daemon busy; retry" ;;
+          2) message="ordo: emacs daemon not running" ;;
+          *) message="ordo: the daemon could not run the request; see the server's stderr" ;;
+        esac
+        [ "$id" = absent ] ||
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"%s"}}\n' "$id" "$message"
+        # A busy daemon fails this request, not the server: exiting would end
+        # a persistent MCP session over one slow call. Anything else will
+        # fail the next request the same way, so the session ends here,
+        # after the answer.
+        [ $status -eq 3 ] && continue
+        exit $status
       fi
-      [ $status -eq 0 ] || exit $status
       [ -n "$out" ] && printf '%s\n' "$out"
     done
     exit 0 ;;

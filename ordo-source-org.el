@@ -131,7 +131,8 @@ The id comes from `ordo--org-file-id', so either the `:ID:' drawer or the
 
 (defun ordo--org-heading-nodes (path)
   "Return node plists for every ID-carrying heading in the current buffer."
-  (let (nodes)
+  (let ((hash (ordo-file-hash path))
+        nodes)
     (org-map-entries
      (lambda ()
        (let ((id (org-entry-get (point) "ID")))
@@ -147,7 +148,7 @@ The id comes from `ordo--org-file-id', so either the `:ID:' drawer or the
                          ;; org nodes and plain files, and one staleness rule
                          ;; beats two. A file edit marks all its nodes stale,
                          ;; which is correct -- any of them may have moved.
-                         :hash (ordo-file-hash path)
+                         :hash hash
                          :mtime (truncate (float-time
                                            (file-attribute-modification-time
                                             (file-attributes path))))
@@ -170,8 +171,13 @@ Factored out of `ordo-org-nodes' so re-indexing one saved file parses it
 exactly as a full walk does."
   (with-temp-buffer
     (insert-file-contents path)
+    ;; `delay-mode-hooks': this buffer exists to be parsed.  Without it
+    ;; every indexed file, and every file the freshness probe opens, ran
+    ;; the operator's `org-mode-hook', `text-mode-hook' and
+    ;; `after-change-major-mode-hook' -- org-roam, flyspell, whatever
+    ;; they hold -- thousands of times a reindex, some of them prompting.
     (let ((org-inhibit-startup t))
-      (org-mode))
+      (delay-mode-hooks (org-mode)))
     (append (delq nil (list (ordo--org-file-node path)))
             (ordo--org-heading-nodes path))))
 

@@ -21,15 +21,11 @@
 
 ;;; Commentary:
 ;;
-;; Convert a Markdown string into propertized text:
-;;
-;;   (ordo-markdown-convert "hello **world**")
-;;
-;; Or rewrite the current buffer in place:
+;; Rewrite the Markdown in the current buffer in place:
 ;;
 ;;   (ordo-markdown-replace-markup)
 ;;
-;; Both remove the markup characters and leave behind face text
+;; It removes the markup characters and leaves behind face text
 ;; properties.  Supported markup:
 ;;
 ;;   bold        `**X**' / `__X__'        face `ordo-markdown-bold'
@@ -108,62 +104,62 @@
 
 (defface ordo-markdown-bold
   '((t :inherit bold))
-  "Face for bold text rendered by `ordo-markdown-convert'."
+  "Face for bold text rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-italic
   '((t :inherit italic))
-  "Face for italic text rendered by `ordo-markdown-convert'."
+  "Face for italic text rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-strikethrough
   '((t :strike-through t))
-  "Face for strikethrough text rendered by `ordo-markdown-convert'."
+  "Face for strikethrough text rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-inline-code
   '((t :inherit org-code))
-  "Face for inline code rendered by `ordo-markdown-convert'."
+  "Face for inline code rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-link
   '((t :inherit link))
-  "Face for link titles rendered by `ordo-markdown-convert'."
+  "Face for link titles rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-blockquote
   '((t :inherit font-lock-comment-face))
-  "Face for blockquoted text rendered by `ordo-markdown-convert'."
+  "Face for blockquoted text rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-1
   '((t :inherit org-level-1))
-  "Face for level-1 headers rendered by `ordo-markdown-convert'."
+  "Face for level-1 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-2
   '((t :inherit org-level-2))
-  "Face for level-2 headers rendered by `ordo-markdown-convert'."
+  "Face for level-2 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-3
   '((t :inherit org-level-3))
-  "Face for level-3 headers rendered by `ordo-markdown-convert'."
+  "Face for level-3 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-4
   '((t :inherit org-level-4))
-  "Face for level-4 headers rendered by `ordo-markdown-convert'."
+  "Face for level-4 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-5
   '((t :inherit org-level-5))
-  "Face for level-5 headers rendered by `ordo-markdown-convert'."
+  "Face for level-5 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-header-6
   '((t :inherit org-level-6))
-  "Face for level-6 headers rendered by `ordo-markdown-convert'."
+  "Face for level-6 headers rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defface ordo-markdown-table
@@ -215,7 +211,7 @@ window edge."
 
 (defface ordo-markdown-list-marker
   '((t :inherit default))
-  "Face for list markers rendered by `ordo-markdown-convert'.
+  "Face for list markers rendered by `ordo-markdown-replace-markup'.
 
 Covers list bullets, task checkboxes, and ordered-list numbers.  Plain
 by default; restyle this face to colour or emphasise list markers."
@@ -224,7 +220,7 @@ by default; restyle this face to colour or emphasise list markers."
 (defface ordo-markdown-list-done
   '((t :inherit shadow :strike-through t))
   "Face for the text of a completed task-list item (`- [x]')
-rendered by `ordo-markdown-convert'."
+rendered by `ordo-markdown-replace-markup'."
   :group 'ordo-markdown)
 
 (defvar ordo-markdown-image-max-width 0.4
@@ -336,28 +332,6 @@ For example, a renderer holding the frontier behind an open `$$'
 at position 1200 returns:
 
   ((:watermark . 1200))")
-
-(cl-defun ordo-markdown-convert (markdown &key tracking-file)
-  "Convert MARKDOWN string into propertized text.
-
-Bold, italic, strikethrough, headers, and inline code are
-rendered as text properties on the inner text; the markup
-characters are removed.  See `ordo-markdown-replace-markup' for
-the in-buffer equivalent.
-
-TRACKING-FILE enables link tracking labels, recording opened links
-there (see `ordo-markdown-replace-markup').
-
-For example:
-
-  (ordo-markdown-convert \"_my_ **text**\")
-  => #(\"my text\" 0 2 (face italic) 3 7 (face bold))"
-  (ordo-with-work-buffer
-    (insert markdown)
-    ;; A complete string, not a stream: force a final render so trailing
-    ;; constructs (e.g. an image at end of buffer) aren't held back.
-    (ordo-markdown-replace-markup :force t :tracking-file tracking-file)
-    (buffer-string)))
 
 (cl-defun ordo-markdown-replace-markup (&key force
                                                     complete
@@ -1151,38 +1125,6 @@ visits foo.el at line 12, column 5."
       (ordo-markdown--track-link-open
        :url url :tracking-file tracking-file))
     (ordo-markdown--open-link url)))
-
-(defun ordo-markdown-xref-backend ()
-  "Return `ordo-markdown' when point is on a link to a local file.
-
-For `xref-backend-functions', so \\[xref-find-definitions] on a rendered
-`path:line[:col]' citation visits it.  Returns nil anywhere else, web
-and binary file links included, leaving point to the next backend.
-
-For example, on a rendered \"foo.el:12:5\" returns `ordo-markdown'
-and \\[xref-find-definitions] visits foo.el at line 12, column 5."
-  (when-let* ((url (ordo-markdown-link-url-at-point))
-              (parsed (ordo-markdown--parse-local-link url))
-              ((not (ordo-markdown--binary-file-p (map-elt parsed :file)))))
-    'ordo-markdown))
-
-(cl-defmethod xref-backend-identifier-at-point ((_backend (eql ordo-markdown)))
-  "Return the link target at point, as in \"foo.el:12:5\"."
-  (ordo-markdown-link-url-at-point))
-
-(cl-defmethod xref-backend-definitions ((_backend (eql ordo-markdown)) identifier)
-  "Return where IDENTIFIER, a link target such as \"foo.el:12:5\", points."
-  (when-let* ((parsed (ordo-markdown--parse-local-link identifier)))
-    (list (xref-make identifier
-                     (xref-make-file-location
-                      (map-elt parsed :file)
-                      (or (map-elt parsed :line-start) 1)
-                      ;; Agents count columns from 1, xref from 0.
-                      (max 0 (1- (or (map-elt parsed :column) 1))))))))
-
-(cl-defmethod xref-backend-identifier-completion-table ((_backend (eql ordo-markdown)))
-  "Return nil, links having no fixed set of targets to complete."
-  nil)
 
 (cl-defun ordo-markdown--apply-link-properties (&key start end url tracking-file)
   "Make [START, END) a rendered link to URL.
@@ -3904,8 +3846,8 @@ for pixel-accurate padding of non-ASCII content.
 
 Each cell on the first physical line of a wrapped row carries
 `ordo-markdown-table-cell-start' on its leading padding char so
-`ordo-markdown-table-next-cell' / `-previous-cell' can navigate
-logical rows (skipping the visual continuation lines)."
+motion commands can navigate logical rows (skipping the visual
+continuation lines)."
   (let* ((pipe (if ordo-markdown-table-use-unicode-borders "│" "|"))
          (styled-pipe (propertize pipe 'face 'ordo-markdown-table-border))
          (wrapped (seq-mapn
@@ -4050,9 +3992,7 @@ rendered region from inheriting either of our two properties."
          (table-end (map-elt table :end))
          (window (get-buffer-window (current-buffer) t))
          ;; The window pixel width column widths were measured against
-         ;; (nil when off-screen / string-width).  Stashed so
-         ;; `ordo-markdown-rerender-tables' can re-lay out only the
-         ;; tables whose width no longer matches the display.
+         ;; (nil when off-screen / string-width).
          (width (and window (window-body-width window t)))
          (rendered (ordo-markdown--render-table-source
                     :source source :window window))
@@ -4080,8 +4020,7 @@ rendered region from inheriting either of our two properties."
       ;; region fontified, so the rendered table survives font-lock
       ;; re-fontification on its own.  `ordo-markdown-replace-markup'
       ;; does this globally after streaming, but a standalone re-render
-      ;; (`ordo-markdown-rerender-tables' on resize) has no such
-      ;; follow-up pass and would otherwise render mostly greyed out.
+      ;; has no such follow-up pass and would otherwise render mostly greyed out.
       (ordo-markdown--mirror-face-to-font-lock-face table-start end)
       (put-text-property table-start end 'fontified t)
       ;; A table echoes no hint of its own, but the blanket
@@ -4092,117 +4031,11 @@ rendered region from inheriting either of our two properties."
       (ordo-markdown--add-rear-nonsticky
        table-start end 'cursor-sensor-functions))))
 
-(defun ordo-markdown-rerender-tables ()
-  "Re-lay out tables whose stored width no longer matches the display.
-
-Each rendered table carries its markdown on
-`ordo-markdown-table-source' and the window pixel width its
-columns were measured against on `ordo-markdown-table-width'
-\(see `ordo-markdown--render-table').  This re-renders from
-the stashed source, at the current window width, only the tables
-whose stored width differs.  A table first laid out off-screen
-\(string-width) or at another width is realigned once shown, while
-tables already correct for the current width are left untouched.
-
-A no-op when the buffer isn't displayed (nothing to measure
-against) or when every table is already at the current width, so it
-is safe to call on display and on resize."
-  (when-let* ((window (get-buffer-window (current-buffer) t))
-              (width (window-body-width window t)))
-    (let ((regions nil))
-      ;; Collect the stale tables' bounds (as markers, so re-rendering
-      ;; one doesn't invalidate the others) and stashed source.
-      (save-excursion
-        (goto-char (point-min))
-        (let (match)
-          (while (setq match (text-property-search-forward
-                              'ordo-markdown-table-source))
-            (let ((beg (prop-match-beginning match)))
-              (unless (eql width (get-text-property
-                                  beg 'ordo-markdown-table-width))
-                (push (list (cons :source (get-text-property
-                                           beg 'ordo-markdown-table-source))
-                            (cons :start (copy-marker beg))
-                            (cons :end (copy-marker (prop-match-end match))))
-                      regions))))))
-      (ordo-markdown--relayout-tables (nreverse regions)))))
-
-(defun ordo-markdown--relayout-tables (tables)
-  "Lay out TABLES again from their markdown, without it being an edit.
-
-Each of TABLES is an alist of :source, the markdown to lay out, and
-:start and :end, markers bounding the rendered table.  The markers
-are released once used.
-
-The re-layout ignores `read-only', stays off the undo list and
-leaves the buffer's modified flag as it was.  Point is preserved.
-
-For example, TABLES as
-
-  (((:source . \"| A |\\n|---|\\n| 1 |\\n\")
-    (:start . #<marker at 1>)
-    (:end . #<marker at 34>)))
-
-lays out that one table over [1, 34)."
-  (when tables
-    (let ((inhibit-read-only t)
-          (buffer-undo-list t)
-          (modified (buffer-modified-p)))
-      ;; Preserve point (`ordo-markdown--render-table' moves point
-      ;; and can be triggered at arbitrary times).
-      (save-excursion
-        (dolist (table tables)
-          (ordo-markdown--render-table
-           (list (cons :source (map-elt table :source))
-                 (cons :start (marker-position (map-elt table :start)))
-                 (cons :end (marker-position (map-elt table :end)))))
-          (set-marker (map-elt table :start) nil)
-          (set-marker (map-elt table :end) nil)))
-      (restore-buffer-modified-p modified))))
-
-(cl-defun ordo-markdown-rerender-table (&key position source)
-  "Lay out the table at POSITION again, and return its markdown source.
-
-A rendered table is laid out from the markdown stored on it (see
-`ordo-markdown-rerender-tables').  With SOURCE, a
-propertized markdown table string, it is laid out from SOURCE
-instead, and SOURCE becomes the stored markdown, so a later
-re-layout, such as one on a resize, keeps it.  Without SOURCE, it
-is laid out from the stored markdown.  Columns are measured
-against the window showing the buffer now.
-
-For a render function whose output appears after the table was
-laid out: an image put on an equation's text later is not in the
-stored markdown, and the columns were measured without it.  The
-render function adds the image to a copy of the returned source
-and passes the copy back.
-
-The re-layout is not an edit: it ignores `read-only', stays off
-the undo list and leaves the buffer's modified flag as it was.
-Return nil, changing nothing, when no rendered table covers
-POSITION.
-
-For example, with point inside a table rendered from
-\"| A |\\n|---|\\n| 1 |\\n\":
-
-  (ordo-markdown-rerender-table
-   :position (point)
-   :source \"| A |\\n|---|\\n| 123 |\\n\")
-
-lays the table out with 123 in place of 1 and returns the new
-source."
-  (when-let* ((table (ordo-markdown-table-at position)))
-    (ordo-markdown--relayout-tables
-     (list (list (cons :source (or source (map-elt table :source)))
-                 (cons :start (copy-marker (map-elt table :start)))
-                 (cons :end (copy-marker (map-elt table :end))))))
-    (or source (map-elt table :source))))
-
 (defun ordo-markdown-table-at (position)
   "Return the rendered table at POSITION, or nil when there is none.
 
 The table is an alist of :source, the markdown it was laid out
-from (see `ordo-markdown-rerender-table'), and :start and
+from, and :start and
 :end, the bounds of its rendered text.
 
 For example, with a table rendered over [120, 168) from
@@ -4785,26 +4618,6 @@ For example:
                       source)
     (length (match-string 1 source))))
 
-(defun ordo-markdown-deepest-header (beg end)
-  "Return the deepest heading level rendered between BEG and END, or nil.
-
-Callers nesting the text under headings of their own use this to work
-out how far they can push the agent's headings down before running past
-the six levels markdown allows.
-
-For example, over a region rendering \"# Top\" and \"#### Deep\" returns 4,
-leaving room to push everything down two levels."
-  (let ((deepest nil)
-        (pos beg))
-    (while (< pos end)
-      (when-let* ((source (get-text-property pos 'ordo-markdown-source))
-                  (level (ordo-markdown-header-level source)))
-        (setq deepest (max level (or deepest 0))))
-      (setq pos (or (next-single-property-change
-                     pos 'ordo-markdown-source nil end)
-                    end)))
-    deepest))
-
 (defun ordo-markdown--deepen-header (source levels)
   "Return SOURCE with its heading pushed down LEVELS, or SOURCE unchanged.
 SOURCE keeps its text when it opens no heading."
@@ -4870,24 +4683,6 @@ The renderer stamps `[title](url)' links with the target URL on the
 can recover the link once the `(url)' markup is gone from the buffer.
 Returns nil when POS is not on a rendered link."
   (get-text-property (or pos (point)) 'ordo-markdown-url))
-
-(defun ordo-markdown-source-block-at-point (&optional pos)
-  "Return the rendered fenced code block body at POS (or point), when available.
-
-Returns the code body (without the fences or the language label) when
-POS lands on a rendered block's body, the region the renderer tags
-with `ordo-markdown-source-block-body'.  Returns nil otherwise;
-the language label above the body copies its own body via RET."
-  (setq pos (or pos (point)))
-  (when (get-text-property pos 'ordo-markdown-source-block-body)
-    (buffer-substring-no-properties
-     (or (previous-single-property-change
-          (min (1+ pos) (point-max))
-          'ordo-markdown-source-block-body)
-         (point-min))
-     (or (next-single-property-change
-          pos 'ordo-markdown-source-block-body)
-         (point-max)))))
 
 (cl-defun ordo-markdown--render-table-source (&key source window)
   "Render SOURCE (markdown table text) to a propertized string.
@@ -5020,52 +4815,6 @@ rendering inside cells is provided for free."
                               :avoid-ranges avoid-ranges
                               :complete complete)))
       (ordo-markdown--render-table table))))
-
-(defun ordo-markdown-table-next-cell ()
-  "Move point to the start of the next table cell.
-Wraps from the end of a row to the first cell of the next row.
-Skips the separator row.  Signals `No more cells left' when
-point is at or past the last cell of the table at point.
-
-For example, with point inside cell `A' of:
-
-  │ A │ B │
-  ├───┼───┤
-  │ 1 │ 2 │
-
-a single call lands point on `B', another lands on `1', another
-on `2', and a fourth signals `No more cells left'."
-  (interactive)
-  (ordo-markdown-table--move-cell :forward))
-
-(defun ordo-markdown-table-previous-cell ()
-  "Move point to the start of the previous table cell.
-Wraps from the start of a row to the last cell of the previous
-row.  Skips the separator row.  Signals `No more cells left'
-when point is at or before the first cell of the table at point.
-
-Inverse of `ordo-markdown-table-next-cell'."
-  (interactive)
-  (ordo-markdown-table--move-cell :backward))
-
-(defun ordo-markdown-table--move-cell (direction)
-  "Move point to the next or previous cell in the table at point.
-DIRECTION is `:forward' or `:backward'.  Signals `user-error' when
-there's no cell in that direction, that is at the table's edges (its
-last cell going forward, its first going backward) and outside a table."
-  (if-let* ((cells (ordo-markdown-table--cell-starts))
-            ;; Cells at or before point, the last of them being the one
-            ;; point is in.  None of them when point sits ahead of the
-            ;; first cell (on the table's top border, say), so
-            ;; `:forward' lands on that first cell.
-            (target (+ (seq-count (lambda (cell)
-                                    (<= cell (point)))
-                                  cells)
-                       (if (eq direction :forward) 0 -2)))
-            ((<= 0 target))
-            (position (nth target cells)))
-      (goto-char position)
-    (user-error "No more cells left")))
 
 (cl-defun ordo-markdown-table--entry-position (&key position from)
   "Return where navigating to POSITION lands, with point coming FROM.
@@ -5995,8 +5744,7 @@ sits on, not as a buffer position, so it survives the text moving:
 rendering anything above shifts every position below it, and a
 stored position would then point somewhere else entirely (a scan
 could start mid-markup and skip it).  An offset also keeps meaning
-when callers shuttle the text into another buffer via
-`ordo-markdown-convert'."
+when callers shuttle the text into another buffer."
   (let ((stored (and (> (point-max) (point-min))
                      (get-text-property (point-min)
                                         'ordo-markdown-watermark))))
@@ -6445,34 +6193,6 @@ one range covering the body \"code\"."
                   ranges)))
         (forward-line 1)))
     (nreverse ranges)))
-
-(defun ordo-markdown--deconstruct (text)
-  "Return TEXT broken into (SUBSTRING FACES) runs.
-
-Each element is a contiguous run of characters with the same
-`face' property: SUBSTRING is the run text, FACES is a list of
-face symbols (a single symbol is wrapped, an unfaced run gets an
-empty list).  Runs are returned in left-to-right order and cover
-TEXT in full.
-
-For example:
-
-  (ordo-markdown--deconstruct
-   (ordo-markdown-convert \"_my_ **text**\"))
-  => ((\"my\" (italic)) (\" \" nil) (\"text\" (bold)))"
-  (let ((runs '())
-        (pos 0)
-        (len (length text)))
-    (while (< pos len)
-      (let ((face (get-text-property pos 'face text))
-            (next (or (next-single-property-change pos 'face text) len)))
-        (push (list (substring-no-properties text pos next)
-                    (cond ((null face) nil)
-                          ((listp face) face)
-                          (t (list face))))
-              runs)
-        (setq pos next)))
-    (nreverse runs)))
 
 (provide 'ordo-markdown)
 

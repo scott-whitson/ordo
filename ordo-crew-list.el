@@ -67,7 +67,7 @@ Blue, not the stalled red: nothing is wrong, the member waits on a clock."
 
 (defun ordo-crew-list--open-p (item)
   "Non-nil when ITEM still needs someone."
-  (member (plist-get item :state) '("PENDING" "ACTIVE" "PARKED")))
+  (member (plist-get item :state) ordo-crew--open-states))
 
 (defun ordo-crew-list--rows (root &optional all-items)
   "Return the rows for ROOT's crew as plists (:member :status :item).
@@ -201,13 +201,8 @@ Returns the list buffer."
 
 (defun ordo-crew-list--refresh-root (root &rest _)
   "Refresh every crew list showing ROOT."
-  (let ((root (ordo-crew--normal-root root)))
-    (dolist (buffer (buffer-list))
-      (when (and (eq (buffer-local-value 'major-mode buffer) 'ordo-crew-list-mode)
-                 (equal (buffer-local-value 'ordo-crew-list--root buffer) root))
-        (with-current-buffer buffer
-          (ordo-crew-list--refresh)
-          (tabulated-list-print t))))))
+  (ordo-crew--refresh-views 'ordo-crew-list-mode 'ordo-crew-list--root root
+                            #'ordo-crew-list--refresh))
 
 (add-hook 'ordo-crew-changed-hook #'ordo-crew-list--refresh-root)
 (add-hook 'ordo-crew-session-changed-hook #'ordo-crew-list--refresh-root)
@@ -238,20 +233,22 @@ Worse than working, better than waiting on you: a limit needs the clock."
 (defconst ordo-crew--health-rank '(stalled attention limited working idle)
   "Health states, worst first.")
 
-(defcustom ordo-crew-run-regexp "scripts/check\\.sh"
-  "Regexp matching the command line of a long run a member waits on.
+(defcustom ordo-crew-run-regexp nil
+  "Regexp matching the command line of a long run a member waits on, or nil.
 A member that starts a gate run and goes idle until it finishes is not
 stuck: while a process matching this regexp runs in the member's working
-directory, the member counts as working."
-  :type 'regexp
+directory, the member counts as working.  \"scripts/check\\\\.sh\" is
+one project's.  nil looks for no runs."
+  :type '(choice (const :tag "None" nil) regexp)
   :group 'ordo-crew)
 
-(defcustom ordo-crew-run-claim-regexp "\\bgate running\\b"
-  "Regexp an item's checkpoint matches when its owner waits on a run.
+(defcustom ordo-crew-run-claim-regexp nil
+  "Regexp an item's checkpoint matches when its owner waits on a run, or nil.
 When the owner is idle, no run is alive in its directory, and the
 checkpoint still matches, the run died without a result: the crew is
-stalled, and the health says which item."
-  :type 'regexp
+stalled, and the health says which item.  \"\\\\bgate running\\\\b\" is
+one project's.  nil checks no checkpoint."
+  :type '(choice (const :tag "None" nil) regexp)
   :group 'ordo-crew)
 
 (defvar ordo-crew-runs-function #'ordo-crew--live-runs
@@ -261,8 +258,28 @@ stalled, and the health says which item."
   "The working directory of process PID, or nil where it cannot be read."
   (ignore-errors (file-name-as-directory (file-truename (format "/proc/%d/cwd" pid)))))
 
+(defvar ordo-crew--runs-cache nil
+  "Alist of (ROOT TIME . RUNS): each crew's live runs as last scanned.")
+
+(defvar ordo-crew--runs-max-age 30
+  "Seconds a scan for live runs is trusted before the next one.")
+
 (defun ordo-crew--live-runs (root)
   "Live runs in ROOT's members' directories, as (MEMBER . DESCRIPTION).
+None without `ordo-crew-run-regexp'.  The scan reads every process on
+the machine and the health dot asks on each redraw, so an answer is kept
+for `ordo-crew--runs-max-age' seconds."
+  (when ordo-crew-run-regexp
+    (let ((hit (alist-get root ordo-crew--runs-cache nil nil #'equal)))
+      (if (and hit (< (float-time (time-subtract nil (car hit))) ordo-crew--runs-max-age))
+          (cdr hit)
+        (let ((runs (ordo-crew--scan-runs root)))
+          (setf (alist-get root ordo-crew--runs-cache nil nil #'equal)
+                (cons (current-time) runs))
+          runs)))))
+
+(defun ordo-crew--scan-runs (root)
+  "Scan for the live runs in ROOT's members' directories.
 A run is a process whose command line matches `ordo-crew-run-regexp'
 and whose working directory is the member's own, or below it."
   (let ((dirs (delq nil (mapcar (lambda (session)
@@ -336,15 +353,31 @@ REASON is one line saying why.  ALL-ITEMS is as for
          (crew-work (seq-remove (lambda (r) (equal (plist-get r :member) "human")) open))
          (title (lambda (r) (plist-get (plist-get r :item) :title)))
          (runs (ignore-errors (funcall ordo-crew-runs-function root)))
+         (claimed-dead
+          (lambda ()
+            (seq-find (lambda (r)
+                        (let ((owner (plist-get r :member))
+                              (checkpoint (plist-get (plist-get r :item) :checkpoint)))
+                          (and checkpoint ordo-crew-run-claim-regexp
+                               (string-match-p ordo-crew-run-claim-regexp checkpoint)
+                               (not (member owner working))
+                               (not (assoc owner runs)))))
+                      crew-work)))
+         ;; A run started since the last scan is not dead: when the scan
+         ;; predates the checkpoint that claims the run, look again before
+         ;; saying so.  Log times are to the minute, so "predates" allows
+         ;; a minute; a run dead for longer costs no extra scans.
+         (dead-run (when-let* ((dead (funcall claimed-dead)))
+                     (let* ((scanned (car (alist-get root ordo-crew--runs-cache nil nil #'equal)))
+                            (line (seq-find (lambda (l) (string-match-p "\\] checkpoint by " l))
+                                            (reverse (plist-get (plist-get dead :item) :log))))
+                            (claimed (and line (ordo-crew--line-time line))))
+                       (if (and scanned claimed (time-less-p (time-add claimed 60) scanned))
+                           dead
+                         (let ((ordo-crew--runs-max-age 0))
+                           (setq runs (ignore-errors (funcall ordo-crew-runs-function root)))
+                           (funcall claimed-dead))))))
          (running (seq-remove (lambda (run) (member (car run) working)) runs))
-         (dead-run (seq-find (lambda (r)
-                               (let ((owner (plist-get r :member))
-                                     (checkpoint (plist-get (plist-get r :item) :checkpoint)))
-                                 (and checkpoint
-                                      (string-match-p ordo-crew-run-claim-regexp checkpoint)
-                                      (not (member owner working))
-                                      (not (assoc owner runs)))))
-                             crew-work))
          (at-stage (and ordo-crew-waiting-function
                         (ignore-errors (funcall ordo-crew-waiting-function root)))))
     (cond
@@ -422,8 +455,14 @@ the reason; clicking opens the board.  Never signals."
   (condition-case nil
       (when-let* ((roots (ordo-crew--running-roots)))
         (let* ((healths (mapcar (lambda (root)
-                                  (cons root (ordo-crew-health
-                                              root (ordo-crew--cached-items root))))
+                                  (cons root
+                                        ;; A queue that cannot be read -- unsaved
+                                        ;; edits in its buffer -- stops every member,
+                                        ;; so the dot says so instead of vanishing.
+                                        (condition-case err
+                                            (ordo-crew-health
+                                             root (ordo-crew--cached-items root))
+                                          (ordo-crew-error (cons 'stalled (cadr err))))))
                                 roots))
                (worst (car (seq-sort-by (lambda (h) (seq-position ordo-crew--health-rank
                                                                    (cadr h)))

@@ -19,10 +19,10 @@
 ;; cannot.  Splitting them is what makes the loop usable without making the
 ;; editor unusable.
 ;;
-;; WHY IT IS NOT THE INSTALLED ordo.  An accepted patch is applied to the file
-;; `ordo-loop--repo-root' names, which is the directory `ordo' was loaded from.
-;; A package installed into the store is read-only and is not a git checkout,
-;; so a daemon started on that copy can propose and gate and can never apply.
+;; WHY IT IS NOT THE INSTALLED ordo.  An applied proposal is reloaded here
+;; from the git checkout.  A package installed into the store is read-only and
+;; is not a git checkout, so a daemon started on that copy would keep serving
+;; the code from before the proposal.
 ;; This file is meant to be loaded with the checkout on `load-path', ahead of
 ;; any installed copy -- which is why the unit passes `-L' and why the socket
 ;; is not the interactive daemon's.
@@ -56,16 +56,15 @@
 
 ;;; Code:
 
-;; The CLI's verbs, the gate, and the proposer.  `ordo-watch' is deliberately
+;; The CLI's verbs and the gate.  `ordo-watch' is deliberately
 ;; absent: a serving process must not reindex a file because somebody saved it
 ;; in another Emacs, and the interactive one already does that.
 (require 'ordo)
 (require 'ordo-tool)
 (require 'ordo-loop)
-(require 'ordo-agent)
 
 ;; A daemon has no frame of its own, so `pop-to-buffer' -- which
-;; `ordo-agent--append' calls on every task -- would raise one on the operator's
+;; `ordo-loop-journal' calls -- would raise one on the operator's
 ;; desktop, from a process nobody is looking at.  These buffers are a
 ;; transcript to be read with `C-x b', and the command also returns its row, so
 ;; displaying them is not worth a window appearing unbidden.  `allow-no-window'
@@ -75,8 +74,7 @@
              '("\\`\\*ordo-" (display-buffer-no-window) (allow-no-window . t)))
 
 ;; The one thing this process writes is the loop's journal row, which is the
-;; record of what a candidate measured, and an accepted setting's baseline
-;; entry.  Everything else it does is a read.  The database is opened read-only
+;; record of what a candidate measured.  Everything else it does is a read.  The database is opened read-only
 ;; by the *gate*, not here: the score gate loads a candidate's code, so the
 ;; driver it generates sets `ordo-db-read-only' for that child, and a daemon
 ;; that did the same could not record a verdict at all.

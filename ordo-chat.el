@@ -56,7 +56,6 @@
 (require 'seq)
 (require 'subr-x)
 (require 'ordo-faces)
-(require 'ordo-chat-heartbeat)
 (require 'ordo-chat-completion)
 (require 'ordo-chat-diff)
 (require 'ordo-chat-elicit)
@@ -95,6 +94,15 @@ As agent-shell's `:last-entry-type'.")
 (defvar-local ordo-chat--stream-pending nil
   "Streamed text not drawn yet: (NAMESPACE BLOCK-ID BODY CREATE-NEW).")
 (defvar-local ordo-chat--stream-timer nil "Timer that draws `ordo-chat--stream-pending'.")
+(defvar-local ordo-chat--render-cost nil
+  "The last markdown render of a streamed body: (KEY END-TIME SECONDS).
+KEY is (NAMESPACE . BLOCK-ID).  See `ordo-chat--render-throttled-p'.")
+(defvar-local ordo-chat--stale-bodies nil
+  "Keys, (NAMESPACE . BLOCK-ID), of bodies holding streamed text not rendered yet.")
+(defvar-local ordo-chat--stale-timer nil
+  "Timer that renders `ordo-chat--stale-bodies' if the stream goes quiet.")
+(defvar-local ordo-chat--settled nil
+  "Marker: bodies above it have had `ordo-chat--render-deferred-markup'.")
 (defvar-local ordo-chat--bootstrapped nil
   "Non-nil once the session left `starting': entries are drawn as they come.")
 (defvar-local ordo-chat--ready nil "Non-nil once the bootstrap block says Ready.")
@@ -128,9 +136,12 @@ this only chooses what is drawn."
                  (const :tag "Full replay" full))
   :group 'ordo)
 
-(defvar ordo-status-kind-label-function #'ordo--icon-and-kind-status-kind-label
-  "Function rendering a tool call's status and kind, as agent-shell's.
-Called with STATUS and KIND, either nil; see ordo-styles.el for others.")
+(defvar ordo-chat--render-throttle-factor 10
+  "A streamed body waits this many times its last render before the next.
+A render that re-lays out a whole table, or re-frames a body with no
+blank line in it, costs the body so far.  Spacing renders by their own
+cost keeps them to a fixed share of the time a stream takes, however
+long the body grows.")
 
 (defvar ordo-chat--stream-render-interval 0.05
   "Seconds to gather streamed chunks before drawing them, or nil.
@@ -200,7 +211,7 @@ remote images it fetches here."
 
 (defun ordo-chat--status-kind-label (status &optional kind)
   "Return the label of STATUS and KIND."
-  (funcall ordo-status-kind-label-function status kind))
+  (ordo--icon-and-kind-status-kind-label status kind))
 
 (defun ordo-chat--align (rows separator joiner)
   "Return ROWS, lists of cells, aligned in columns.
@@ -373,12 +384,15 @@ Point keeps its place in the text."
 (cl-defun ordo-chat--update-fragment (&key namespace-id block-id label-left label-right
                                           body append create-new navigation expanded
                                           group-id group-label (group-expanded t)
-                                          (markdown t))
+                                          (markdown t) throttle)
   "Draw or update fragment BLOCK-ID above the prompt.
 As `agent-shell--update-fragment', in the persistent prompt's buffer.
 NAMESPACE-ID defaults to `ordo-chat--turn'.  MARKDOWN nil leaves the
-body as it is, for ordo's own blocks whose text carries their keys."
+body as it is, for ordo's own blocks whose text carries their keys.
+THROTTLE, for streamed text, skips a body render that comes too soon
+after a costly one; see `ordo-chat--render-throttled-p'."
   (ordo-chat--flush-stream)
+  (ordo-chat--render-stale-bodies (cons (or namespace-id ordo-chat--turn) block-id))
   (when label-right
     (setq label-right (string-trim label-right)))
   ;; A multiline single-backtick span becomes a fence the renderer knows.
@@ -412,7 +426,14 @@ body as it is, for ordo's own blocks whose text carries their keys."
                            :expanded expanded
                            :no-undo t)))
          (save-restriction
-           (let ((inhibit-read-only t))
+           (let ((inhibit-read-only t)
+                 (key (cons (or namespace-id ordo-chat--turn) block-id)))
+             ;; A block changed above the settled mark is due the turn
+             ;; end's pass again.
+             (when-let* ((settled ordo-chat--settled)
+                         (start (map-nested-elt range '(:block :start)))
+                         ((< start settled)))
+               (set-marker settled start))
              (ordo-chat--tag-untagged-output
               (or (map-nested-elt range '(:padding :start))
                   (map-nested-elt range '(:block :start)))
@@ -428,7 +449,19 @@ body as it is, for ordo's own blocks whose text carries their keys."
                (narrow-to-region body-start body-end)
                ;; A folded body is rendered when it is unfolded.
                (unless (ordo-ui--body-invisible-p (point-min) (point-max))
-                 (ordo-chat--render-markdown))
+                 (if (and throttle (ordo-chat--render-throttled-p key))
+                     (progn
+                       (cl-pushnew key ordo-chat--stale-bodies :test #'equal)
+                       (ordo-chat--arm-stale-timer))
+                   (let ((start (float-time)))
+                     (ordo-chat--render-markdown)
+                     (setq ordo-chat--stale-bodies
+                           (delete key ordo-chat--stale-bodies))
+                     (ordo-chat--cancel-stale-timer)
+                     (when throttle
+                       (let ((end (float-time)))
+                         (setq ordo-chat--render-cost
+                               (list key end (- end start))))))))
                (widen))
              (when-let* ((start (map-nested-elt range '(:label-right :start)))
                          (end (map-nested-elt range '(:label-right :end))))
@@ -447,12 +480,105 @@ body as it is, for ordo's own blocks whose text carries their keys."
 
 ;;;; Streaming
 
+(defun ordo-chat--render-throttled-p (key)
+  "Return non-nil when streamed body KEY was rendered too recently.
+That is within `ordo-chat--render-throttle-factor' times what its last
+render took.  The text is inserted either way; a skipped render is
+caught up by the next one, by `ordo-chat--render-stale-bodies' when
+another block is drawn, or at the turn's end."
+  (pcase ordo-chat--render-cost
+    (`(,(pred (equal key)) ,end ,seconds)
+     ;; A render under 10ms is never held back: at the stream's 50ms
+     ;; batches it is a fifth of the time at most, and ordinary prose
+     ;; keeps rendering on every batch.
+     (and (>= seconds 0.01)
+          (< (- (float-time) end) (* ordo-chat--render-throttle-factor seconds))))))
+
+(defun ordo-chat--cancel-stale-timer ()
+  "Cancel the stale-body timer once no body is stale."
+  (when (and ordo-chat--stale-timer (not ordo-chat--stale-bodies))
+    (cancel-timer ordo-chat--stale-timer)
+    (setq ordo-chat--stale-timer nil)))
+
+(defun ordo-chat--arm-stale-timer ()
+  "Render the stale bodies when the throttle window ends, unless drawn sooner.
+A stream that pauses mid-turn would otherwise leave its raw tail on
+screen until the next event.  One batch interval is added, so a stream
+still running renders through its own flush and cancels this."
+  (unless ordo-chat--stale-timer
+    (pcase-let ((`(,_ ,end ,seconds) ordo-chat--render-cost)
+                (buffer (current-buffer)))
+      (setq ordo-chat--stale-timer
+            (run-at-time
+             (max 0 (+ (- (+ end (* ordo-chat--render-throttle-factor seconds))
+                          (float-time))
+                       (or ordo-chat--stream-render-interval 0)))
+             nil
+             (lambda ()
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (setq ordo-chat--stale-timer nil)
+                   (condition-case err
+                       (ordo-chat--render-stale-bodies)
+                     (error (message "ordo-chat: %s"
+                                     (error-message-string err))))))))))))
+
+(defun ordo-chat--body-range (key)
+  "Return the body range, (:start :end), of the fragment KEY, or nil.
+KEY is (NAMESPACE . BLOCK-ID)."
+  (save-excursion
+    (goto-char (point-max))
+    (when-let* ((qualified (format "%s-%s" (car key) (cdr key)))
+                (match (text-property-search-backward
+                        'ordo-ui-state nil
+                        (lambda (_ state)
+                          (equal (map-elt state :qualified-id) qualified))
+                        t))
+                (block (ordo-ui--block-range :position (prop-match-beginning match))))
+      (ordo-ui--nearest-range-matching-property
+       :property 'ordo-ui-section :value 'body
+       :from (map-elt block :start) :to (map-elt block :end)))))
+
+(defun ordo-chat--render-stale-bodies (&optional except)
+  "Render the streamed bodies whose last render was skipped.
+The body with key EXCEPT is left for the update about to draw it."
+  (dolist (key ordo-chat--stale-bodies)
+    (unless (equal key except)
+      (setq ordo-chat--stale-bodies (delete key ordo-chat--stale-bodies))
+      (when-let* ((body (ordo-chat--body-range key)))
+        (let ((inhibit-read-only t)
+              (buffer-undo-list t))
+          (save-excursion
+            (save-restriction
+              (narrow-to-region (map-elt body :start) (map-elt body :end))
+              ;; A folded body is rendered when it is unfolded.
+              (unless (ordo-ui--body-invisible-p (point-min) (point-max))
+                (ordo-chat--render-markdown))))))))
+  (ordo-chat--cancel-stale-timer))
+
 (defun ordo-chat--render-chunk (chunk)
-  "Append CHUNK, (NAMESPACE BLOCK-ID BODY CREATE-NEW), to its fragment."
+  "Append CHUNK, (NAMESPACE BLOCK-ID BODY CREATE-NEW), to its fragment.
+A chunk that fails to draw is forgotten as drawn, so the next change to
+its message draws the whole text rather than only what follows the gap."
   (pcase-let ((`(,namespace ,block-id ,body ,create-new) chunk))
-    (ordo-chat--update-fragment :namespace-id namespace :block-id block-id
-                               :body body :append t :create-new create-new
-                               :navigation 'never)))
+    (condition-case err
+        (ordo-chat--update-fragment :namespace-id namespace :block-id block-id
+                                   :body body :append t :create-new create-new
+                                   :navigation 'never
+                                   ;; Text drawn at once is rendered at once.
+                                   :throttle (and ordo-chat--stream-render-interval t))
+      (error
+       (ordo-chat--forget-drawn-text namespace block-id)
+       (signal (car err) (cdr err))))))
+
+(defun ordo-chat--forget-drawn-text (namespace block-id)
+  "Mark the message drawn as BLOCK-ID of NAMESPACE as not matching its text.
+`ordo-chat--draw-text' then draws its whole body again."
+  (maphash (lambda (id drawn)
+             (when (and (equal (plist-get drawn :namespace) namespace)
+                        (equal (plist-get drawn :block) block-id))
+               (puthash id (plist-put drawn :stale t) ordo-chat--drawn)))
+           ordo-chat--drawn))
 
 (defun ordo-chat--flush-stream ()
   "Draw the streamed text not drawn yet."
@@ -507,7 +633,15 @@ gathered for `ordo-chat--stream-render-interval' and drawn together."
   (let ((old (alist-get id ordo-chat--tool-calls nil nil #'equal))
         (new (seq-filter #'cdr fields)))
     (setf (alist-get id ordo-chat--tool-calls nil nil #'equal)
-          (if old (map-merge 'alist old new) new))))
+          (if old
+              (map-merge 'alist old new)
+            ;; Its blocks are drawn in the turn that first saw it, and
+            ;; an update that comes after a later prompt finds them there.
+            (cons (cons :namespace ordo-chat--turn) new)))))
+
+(defun ordo-chat--tool-namespace (id)
+  "Return the namespace of tool call ID's blocks: the turn that first saw it."
+  (or (map-elt (ordo-chat--tool-call id) :namespace) ordo-chat--turn))
 
 (defun ordo-chat--tool-call (id)
   "Return the tool call ID."
@@ -608,10 +742,12 @@ As `agent-shell-activity-group-descriptive-label', the default."
       (propertize (ordo-chat--group-descriptive-text members thought)
                   'font-lock-face 'ordo-secondary)))))
 
-(defun ordo-chat--refresh-group-header (group-id)
-  "Relabel GROUP-ID's header from its members."
+(defun ordo-chat--refresh-group-header (group-id &optional namespace-id)
+  "Relabel GROUP-ID's header from its members.
+NAMESPACE-ID is its namespace."
   (when-let* ((label (ordo-chat--group-label group-id)))
-    (ordo-chat--update-fragment :block-id group-id :label-left label)))
+    (ordo-chat--update-fragment :namespace-id namespace-id :block-id group-id
+                               :label-left label)))
 
 (defun ordo-chat--collapse-expanded-group ()
   "Fold the activity group left expanded, if any."
@@ -885,17 +1021,20 @@ As `agent-shell-make-tool-call-label'."
   (let* ((id (plist-get entry :toolCallId))
          (_ (ordo-chat--save-tool-call id (ordo-chat--tool-fields entry)))
          (labels (ordo-chat--tool-call-label id))
-         (group-id (ordo-chat--tool-group-id id)))
-    (ordo-chat--update-fragment :block-id id
+         (group-id (ordo-chat--tool-group-id id))
+         (namespace (ordo-chat--tool-namespace id)))
+    (ordo-chat--update-fragment :namespace-id namespace
+                               :block-id id
                                :label-left (map-elt labels :status)
                                :label-right (map-elt labels :title)
                                :group-id group-id
                                :group-label ordo-chat--activity-group-label
                                :group-expanded t)
-    (ordo-chat--refresh-group-header group-id)
-    (ordo-chat--sync-group-fold group-id)
+    (ordo-chat--refresh-group-header group-id namespace)
+    (ordo-chat--sync-group-fold group-id namespace)
     (when-let* ((plan (plist-get (plist-get entry :rawInput) :plan)))
-      (ordo-chat--update-fragment :block-id (concat id "-plan")
+      (ordo-chat--update-fragment :namespace-id namespace
+                                 :block-id (concat id "-plan")
                                  :label-left (propertize "Proposed plan" 'font-lock-face
                                                          'ordo-section-heading)
                                  :body (ordo-chat--format-plan plan)
@@ -910,8 +1049,10 @@ As `agent-shell-make-tool-call-label'."
     (when (map-elt (ordo-chat--tool-call id) :permission)
       (ordo-chat--draw-permission-card id))
     (when (member (plist-get entry :status) '("completed" "failed"))
-      (ordo-chat--delete-fragment ordo-chat--turn (format "permission-%s" id)))
+      (ordo-chat--delete-fragment (ordo-chat--tool-namespace id)
+                                 (format "permission-%s" id)))
     (let* ((tool-call (ordo-chat--tool-call id))
+           (namespace (ordo-chat--tool-namespace id))
            (output (concat "\n\n" (ordo-chat--tool-output-markdown entry) "\n\n"))
            (diff-text (ordo-chat--format-diffs (map-elt tool-call :diffs)))
            (body-text (ordo-chat--truncate-tool-output
@@ -925,6 +1066,7 @@ As `agent-shell-make-tool-call-label'."
                                    (not (ordo-chat--questionnaire-p input)))
                           (ordo-chat--format-tool-input input))))
       (ordo-chat--update-fragment
+       :namespace-id namespace
        :block-id id
        :label-left (map-elt labels :status)
        :label-right (map-elt labels :title)
@@ -935,8 +1077,8 @@ As `agent-shell-make-tool-call-label'."
                                     (string-trim body-text)))
                    (input-block (concat input-block "\n\n" (string-trim body-text)))
                    (t (string-trim body-text))))
-      (ordo-chat--refresh-group-header group-id)
-      (ordo-chat--sync-group-fold group-id))
+      (ordo-chat--refresh-group-header group-id namespace)
+      (ordo-chat--sync-group-fold group-id namespace))
     (when newly-grouped
       (setq ordo-chat--last-type "tool_call_update"))))
 
@@ -1102,6 +1244,7 @@ question card the numbered prompt answers; see
 deletes it the way it deletes a permission card."
   (let ((call (ordo-chat--tool-call id)))
     (ordo-chat--update-fragment
+     :namespace-id (ordo-chat--tool-namespace id)
      :block-id (format "permission-%s" id)
      :body (if-let* ((question (map-elt call :question)))
                (ordo-chat--card "Question" question "")
@@ -1128,7 +1271,8 @@ the numbered prompt answers it; see `ordo-chat-elicit'."
             (setf (alist-get :permission call) nil)
             ;; As agent-shell: a diff opened for the request goes with it.
             (ordo-diff-kill-buffer (map-elt call :diff-buffer)))
-          (ordo-chat--delete-fragment ordo-chat--turn (format "permission-%s" id))
+          (ordo-chat--delete-fragment (ordo-chat--tool-namespace id)
+                                     (format "permission-%s" id))
           ;; As agent-shell after an answer: to the next buttons, or the end.
           (when (ordo-chat--jump-to-permission-p)
             (or (ordo-chat-jump-to-latest-permission-button-row)
@@ -1149,7 +1293,8 @@ the numbered prompt answers it; see `ordo-chat-elicit'."
                     (list (cons :locations locations)))
                   (when-let* ((diffs (ordo-chat--diff-infos tool))) (list (cons :diffs diffs)))))
       (when-let* ((plan (plist-get (plist-get tool :rawInput) :plan)))
-        (ordo-chat--update-fragment :block-id (concat id "-plan")
+        (ordo-chat--update-fragment :namespace-id (ordo-chat--tool-namespace id)
+                                   :block-id (concat id "-plan")
                                    :label-left (propertize "Proposed plan" 'font-lock-face
                                                            'ordo-section-heading)
                                    :body (ordo-chat--format-plan plan)
@@ -1289,13 +1434,14 @@ TITLE goes between the icons, TEXT below it and KEYS, a string, last."
     "A" #'ordo-chat-proposal-apply)
   "Keys of a proposal entry, attached to its text.")
 
+(declare-function ordo-self--applicable-p "ordo-self")
+
 (defun ordo-chat--proposal-applicable-p (entry)
-  "Return non-nil when proposal ENTRY may be applied now."
-  (let ((status (plist-get (plist-get entry :verdict) :status)))
-    (and (or (equal status "accepted")
-             (and (equal status "needs-you") (plist-get entry :approved)))
-         (not (plist-get entry :superseded))
-         (not (plist-get entry :applied)))))
+  "Return non-nil when proposal ENTRY may be applied now.
+`ordo-self--applicable-p' decides.  ordo-self.el requires this file and
+is the only maker of proposals, so it is loaded wherever one is drawn."
+  (and (fboundp 'ordo-self--applicable-p)
+       (ordo-self--applicable-p entry)))
 
 (defun ordo-chat--proposal-text (entry)
   "Return the body of proposal ENTRY: files, verdict, note and keys."
@@ -1388,19 +1534,19 @@ Its Details button shows RAW, the error as received."
 (defun ordo-chat--draw-text (drawn markdown wrap)
   "Draw MARKDOWN, a message's text so far, in DRAWN's fragment.
 DRAWN is the message's plist in `ordo-chat--drawn'.  Text that extends
-what is drawn is streamed; text that changed otherwise replaces the
-body.  WRAP returns the text to draw from markdown.  Return DRAWN
-updated."
+what is drawn is streamed; text that changed otherwise, or whose last
+chunk failed to draw (`:stale'), replaces the body.  WRAP returns the
+text to draw from markdown.  Return DRAWN updated."
   (let ((old (or (plist-get drawn :text) ""))
         (namespace (plist-get drawn :namespace))
         (block (plist-get drawn :block)))
-    (cond ((equal markdown old))
-          ((string-prefix-p old markdown)
+    (cond ((and (equal markdown old) (not (plist-get drawn :stale))))
+          ((and (string-prefix-p old markdown) (not (plist-get drawn :stale)))
            (ordo-chat--stream namespace block (funcall wrap (substring markdown (length old)))
                              (plist-get drawn :fresh)))
           (t (ordo-chat--update-fragment :namespace-id namespace :block-id block
                                         :body (funcall wrap markdown) :navigation 'never)))
-    (plist-put (plist-put drawn :text markdown) :fresh nil)))
+    (plist-put (plist-put (plist-put drawn :text markdown) :fresh nil) :stale nil)))
 
 (defun ordo-chat--draw-chunks (entry fresh)
   "Draw agent ENTRY's text not drawn yet; FRESH when ENTRY is new here."
@@ -1632,7 +1778,9 @@ the bootstrap block, as agent-shell draws a replay after its load."
   "Render the markup streaming held back, the turn being over.
 As `agent-shell--render-deferred-markup'."
   (save-excursion
-    (goto-char (point-min))
+    ;; Bodies above the settled mark had this pass at an earlier turn's end.
+    (goto-char (or (and ordo-chat--settled (marker-position ordo-chat--settled))
+                   (point-min)))
     (let ((inhibit-read-only t)
           (buffer-undo-list t)
           (regexp (ordo-markdown--link-markup-regexp :as-image? t))
@@ -1664,6 +1812,9 @@ As `agent-shell--render-deferred-markup'."
                                (not (get-text-property (1- (point-max))
                                                        'ordo-markdown-table-source))))))
             (ordo-chat--render-markdown :complete t))))))
+  (unless ordo-chat--settled
+    (setq ordo-chat--settled (make-marker)))
+  (set-marker ordo-chat--settled (or (ordo-chat--prompt-start) (point-max)))
   (ordo-chat--reset-undo-history))
 
 (defun ordo-chat--turn-over ()
@@ -1672,6 +1823,7 @@ Streamed text is drawn, a replay ending on a prompt is closed, finished
 tool calls are forgotten, the expanded activity group folds and
 held-back markup renders."
   (ordo-chat--flush-stream)
+  (ordo-chat--render-stale-bodies)
   (ordo-chat--close-replayed-prompt t)
   (setq ordo-chat--tool-calls
         (let ((unfinished (seq-filter (lambda (pair) (member (map-elt (cdr pair) :status)
@@ -2499,8 +2651,12 @@ every heartbeat tick, so keep it cheap."
                  (function :tag "Function"))
   :group 'ordo)
 
-(defvar-local ordo-chat--heartbeat nil
-  "The busy indicator's heartbeat, from `ordo-heartbeat-make'.")
+(defvar-local ordo-chat--busy-timer nil
+  "The busy indicator's timer, ten beats a second, or nil when idle.")
+(defvar-local ordo-chat--busy-beat nil
+  "The busy indicator's beat count, or nil when idle.")
+(defvar-local ordo-chat--busy-drawn nil
+  "The busy frames last drawn, so a beat that changes neither draws nothing.")
 
 (defvar-local ordo-chat--header-base nil
   "The header from the last full update, without its busy frame.
@@ -2510,7 +2666,6 @@ Heartbeat ticks reuse it, as agent-shell's reuse its header model.")
   "Return the busy frame, or nil when not busy.
 As `agent-shell--busy-indicator-frame'."
   (when-let* ((ordo-show-busy-indicator)
-              ((eq 'busy (map-elt ordo-chat--heartbeat :status)))
               (frames (pcase (if (functionp ordo-busy-indicator-frames)
                                  (funcall ordo-busy-indicator-frames)
                                ordo-busy-indicator-frames)
@@ -2522,7 +2677,7 @@ As `agent-shell--busy-indicator-frame'."
                         ((and (pred stringp) frame) (list frame))
                         ((and (or (pred listp) (pred vectorp)) frames) frames)
                         (_ '("▁" "▂" "▃" "▄" "▅" "▆" "▇" "█" "▇" "▆" "▅" "▄" "▃" "▂"))))
-              (value (map-elt ordo-chat--heartbeat :value)))
+              (value ordo-chat--busy-beat))
     (concat " " (seq-elt frames (mod value (length frames))))))
 
 (defvar projectile-mode)
@@ -2649,14 +2804,14 @@ See `ordo-chat--animate-busy-prompt'.")
   "Return the prompt's busy frame for the heartbeat's beat, or nil when idle.
 As `agent-shell-chat--busy-frame'."
   (when-let* ((ordo-show-busy-indicator)
-              ((eq (map-elt ordo-chat--heartbeat :status) 'busy))
+              (ordo-chat--busy-beat)
               (frames (if (functionp ordo-prompt-busy-frames)
                           (funcall ordo-prompt-busy-frames)
                         ordo-prompt-busy-frames))
               ((not (seq-empty-p frames))))
     (if (stringp frames)
         frames
-      (seq-elt frames (mod (map-elt ordo-chat--heartbeat :value) (seq-length frames))))))
+      (seq-elt frames (mod ordo-chat--busy-beat (seq-length frames))))))
 
 (defun ordo-chat--animate-busy-prompt ()
   "Draw the heartbeat's busy frame ahead of the live prompt's chevron.
@@ -2689,23 +2844,26 @@ As `agent-shell--animate-busy-prompt': \"Claude> \" shows as
     (delete-overlay ordo-chat--busy-prompt-overlay)
     (setq ordo-chat--busy-prompt-overlay nil)))
 
-(defun ordo-chat--make-heartbeat-handler (buffer)
-  "Return a heartbeat handler redrawing BUFFER's header and busy prompt.
-As `agent-shell--make-heartbeat-handler': a tick redraws only a buffer
-that shows and whose frames changed, and the last tick always redraws."
-  (let ((drawn nil))
-    (lambda (_value status)
-      (when (buffer-live-p buffer)
-        (if (or (eq status 'ended) (get-buffer-window buffer t))
-            (let ((frames (with-current-buffer buffer
-                            (list (ordo-chat--busy-indicator-frame)
-                                  (ordo-chat--prompt-busy-frame)))))
-              (unless (and (eq status 'busy) (equal frames drawn))
-                (setq drawn frames)
-                (with-current-buffer buffer
-                  (ordo-chat--update-header (eq status 'busy))
-                  (ordo-chat--animate-busy-prompt))))
-          (setq drawn nil))))))
+(defun ordo-chat--draw-busy ()
+  "Redraw the header and the busy prompt for the current beat.
+As `agent-shell--make-heartbeat-handler': a beat redraws only a buffer
+that shows and whose frames changed, and an idle one always redraws."
+  (if (or (not ordo-chat--busy-beat) (get-buffer-window (current-buffer) t))
+      (let ((frames (list (ordo-chat--busy-indicator-frame)
+                          (ordo-chat--prompt-busy-frame))))
+        (unless (and ordo-chat--busy-beat (equal frames ordo-chat--busy-drawn))
+          (setq ordo-chat--busy-drawn frames)
+          (ordo-chat--update-header (and ordo-chat--busy-beat t))
+          (ordo-chat--animate-busy-prompt)))
+    (setq ordo-chat--busy-drawn nil)))
+
+(defun ordo-chat--busy-tick (buffer)
+  "Count a beat in BUFFER and draw it."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when ordo-chat--busy-beat
+        (cl-incf ordo-chat--busy-beat)
+        (ordo-chat--draw-busy)))))
 
 (defun ordo-chat--follow-heartbeat ()
   "Run the busy indicator while the session starts or works.
@@ -2713,14 +2871,21 @@ As agent-shell's heartbeat, which runs from a prompt's send, or the
 agent's start, until the turn or the start ends."
   (if (and ordo-show-busy-indicator
            (memq (ordo-session-status ordo-chat--session) '(starting working needs-you)))
-      (ordo-heartbeat-start :heartbeat ordo-chat--heartbeat)
-    (when (map-elt ordo-chat--heartbeat :heartbeat-timer)
-      (ordo-heartbeat-stop :heartbeat ordo-chat--heartbeat))))
+      (unless ordo-chat--busy-timer
+        (ordo-chat--draw-busy)
+        (setq ordo-chat--busy-beat 0
+              ordo-chat--busy-timer (run-at-time 0 0.1 #'ordo-chat--busy-tick
+                                                 (current-buffer))))
+    (when ordo-chat--busy-timer
+      (ordo-chat--stop-heartbeat)
+      (ordo-chat--draw-busy))))
 
 (defun ordo-chat--stop-heartbeat ()
-  "Stop the busy indicator's timer, for `kill-buffer-hook'."
-  (when-let* ((timer (map-elt ordo-chat--heartbeat :heartbeat-timer)))
-    (cancel-timer timer)))
+  "Stop the busy indicator's timer, as for `kill-buffer-hook'."
+  (when ordo-chat--busy-timer
+    (cancel-timer ordo-chat--busy-timer))
+  (setq ordo-chat--busy-timer nil
+        ordo-chat--busy-beat nil))
 
 ;;;; Events
 
@@ -2897,6 +3062,8 @@ they are queued like any prompt."
              (maphash (lambda (_id marker) (set-marker marker nil)) ordo-chat--starts)
              (clrhash ordo-chat--starts)
              (clrhash ordo-chat--drawn)
+             (setq ordo-chat--stale-bodies nil)
+             (ordo-chat--cancel-stale-timer)
              ;; The cleared transcript is not the input's to bring back.
              (ordo-chat--reset-undo-history))))))
 
@@ -2932,11 +3099,6 @@ Prompts queued behind it are sent next or kept, as the person answers:
 see `ordo-chat--interrupt'."
   (interactive)
   (ordo-chat--interrupt))
-
-(defun ordo-chat-toggle ()
-  "Expand or collapse the block at point."
-  (interactive)
-  (ordo-ui-toggle-fragment))
 
 (defun ordo-chat--answer (choice)
   "Answer the head permission request with CHOICE."
@@ -3667,19 +3829,12 @@ The current buffer when it is one, else `ordo-chat--region-target''s."
   (let ((message-log-max nil))
     (apply #'message format-string args)))
 
-(defun ordo-steering-supported-p ()
-  "Return t: every ordo session can be steered.
-`ordo-session-steer' uses the backend's steer, or failing that cancels
-the turn and sends the text first."
-  t)
-
 (defun ordo-chat--submit (text)
   "Send TEXT now, as a prompt submitted at the prompt is: it joins the ring."
   (comint-add-to-input-history text)
   (ordo-shell--write-input-ring-history ordo-shell--config)
   (ordo-session-send ordo-chat--session text))
 
-(defvar projectile-mode)
 (declare-function projectile-project-p "projectile")
 (declare-function projectile-current-project-files "projectile")
 
@@ -3761,64 +3916,88 @@ question."
     (with-current-buffer buffer (and (ordo-chat--input) t))))
 
 (defun ordo-chat-open (session)
-  "Return SESSION's chat buffer, creating it and drawing its entries first."
+  "Return SESSION's chat buffer, creating it and drawing its entries first.
+A buffer that fails to draw is killed, so the next call starts afresh
+rather than return it half made."
   (or (ordo-chat-buffer session)
-      (with-current-buffer
-          (generate-new-buffer (ordo-chat--buffer-name session))
-        (ordo-chat-mode)
-        (let ((prompt (ordo-chat--prompt
-                       (ordo-backend-name (ordo-session-backend session)))))
-          (setq-local ordo-shell--buffer-name-override (buffer-name)
-                      ordo-shell-prompt-before-killing-buffer nil)
-          (ordo-shell--initialize (make-ordo-shell-config
-                                  :name ordo-chat--shell-name
-                                  :prompt prompt
-                                  :prompt-regexp (regexp-quote prompt))))
-        ;; As agent-shell: the prompt ordo-shell printed goes, and the
-        ;; prompt comes back after its hidden failed-command marker.
-        (let ((inhibit-read-only t))
-          (erase-buffer))
-        (set-marker (process-mark (ordo-shell--process)) (point-max))
-        ;; As agent-shell, whose buffer runs in its cwd.  Only a directory
-        ;; that exists: processes started here (diff, git) need one.
-        (let ((project (file-name-as-directory (ordo-session-project session))))
-          (when (file-directory-p project)
-            (setq default-directory project)))
-        (setq ordo-chat--session session
-              ordo-chat--starts (make-hash-table)
-              ordo-chat--drawn (make-hash-table)
-              ordo-chat--heartbeat (ordo-heartbeat-make
-                                   :on-heartbeat (ordo-chat--make-heartbeat-handler
-                                                  (current-buffer))))
-        (ordo-ui-mode +1)
-        (setq-local filter-buffer-substring-function #'ordo-chat--filter-buffer-substring)
-        (setq-local beginning-of-defun-function #'ordo--beginning-of-block)
-        (setq-local end-of-defun-function #'ordo--end-of-block)
-        (ordo-chat-completion--setup)
-        ;; The queue outlives the buffer, in the session, but not Emacs.
-        (add-hook 'kill-emacs-query-functions #'ordo-chat--queue-confirm-kill-emacs)
-        (add-hook 'ordo-ui-post-expand-fragment-at-point-hook
-                  #'ordo-chat--render-markdown nil t)
-        (ordo-shell-finish-output :config ordo-shell--config :success nil)
-        (let ((ordo-shell-inhibit-auto-scroll t)
-              (status (ordo-session-status session)))
-          (ordo-chat--draw-startup)
-          (unless (eq status 'starting)
-            ;; Draws every entry, with all it holds.
-            (ordo-chat--bootstrap-done status))
-          (unless (memq status '(starting working needs-you))
-            (ordo-chat--turn-over)))
-        (setq ordo-shell--busy (eq (ordo-session-status session) 'working))
-        (ordo-chat--update-header)
-        (ordo-chat--follow-heartbeat)
-        (setq ordo-chat--subscriber (ordo-chat--make-subscriber (current-buffer) session))
-        (add-hook 'ordo-session-events-functions ordo-chat--subscriber)
-        (add-hook 'kill-buffer-hook #'ordo-chat--unsubscribe nil t)
-        (add-hook 'kill-buffer-hook #'ordo-chat--stop-heartbeat nil t)
-        (set-buffer-modified-p nil)
-        (goto-char (point-max))
-        (ordo-chat--reset-undo-history)
-        (current-buffer))))
+      (ordo-chat--make-buffer session)))
+
+(defun ordo-chat--make-buffer (session)
+  "Return a new chat buffer of SESSION, its entries drawn."
+  (let ((buffer (generate-new-buffer (ordo-chat--buffer-name session)))
+        (made nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (ordo-chat--set-up-buffer session)
+          (setq made t)
+          buffer)
+      (unless made
+        (kill-buffer buffer)))))
+
+(defun ordo-chat--stop-following ()
+  "Stop this buffer's subscription, its heartbeat and its stale-body timer.
+For `kill-buffer-hook', and for `change-major-mode-hook': another major
+mode drops the buffer's state and its local hooks, and the subscriber on
+the global hook would outlive both."
+  (ordo-chat--unsubscribe)
+  (ordo-chat--stop-heartbeat)
+  (when ordo-chat--stale-timer
+    (cancel-timer ordo-chat--stale-timer)))
+
+(defun ordo-chat--set-up-buffer (session)
+  "Make the current, new buffer the chat buffer of SESSION."
+  (ordo-chat-mode)
+  (let ((prompt (ordo-chat--prompt
+                 (ordo-backend-name (ordo-session-backend session)))))
+    (setq-local ordo-shell--buffer-name-override (buffer-name)
+                ordo-shell-prompt-before-killing-buffer nil)
+    (ordo-shell--initialize (make-ordo-shell-config
+                            :name ordo-chat--shell-name
+                            :prompt prompt
+                            :prompt-regexp (regexp-quote prompt))))
+  ;; As agent-shell: the prompt ordo-shell printed goes, and the
+  ;; prompt comes back after its hidden failed-command marker.
+  (let ((inhibit-read-only t))
+    (erase-buffer))
+  (set-marker (process-mark (ordo-shell--process)) (point-max))
+  ;; As agent-shell, whose buffer runs in its cwd.  Only a directory
+  ;; that exists: processes started here (diff, git) need one.
+  (let ((project (file-name-as-directory (ordo-session-project session))))
+    (when (file-directory-p project)
+      (setq default-directory project)))
+  (setq ordo-chat--session session
+        ordo-chat--starts (make-hash-table)
+        ordo-chat--drawn (make-hash-table))
+  ;; Before anything is drawn, so a buffer killed for failing to
+  ;; draw leaves no timer behind.
+  (add-hook 'kill-buffer-hook #'ordo-chat--stop-following nil t)
+  (add-hook 'change-major-mode-hook #'ordo-chat--stop-following nil t)
+  (ordo-ui-mode +1)
+  (setq-local filter-buffer-substring-function #'ordo-chat--filter-buffer-substring)
+  (setq-local beginning-of-defun-function #'ordo--beginning-of-block)
+  (setq-local end-of-defun-function #'ordo--end-of-block)
+  (ordo-chat-completion--setup)
+  ;; The queue outlives the buffer, in the session, but not Emacs.
+  (add-hook 'kill-emacs-query-functions #'ordo-chat--queue-confirm-kill-emacs)
+  (add-hook 'ordo-ui-post-expand-fragment-at-point-hook
+            #'ordo-chat--render-markdown nil t)
+  (ordo-shell-finish-output :config ordo-shell--config :success nil)
+  (let ((ordo-shell-inhibit-auto-scroll t)
+        (status (ordo-session-status session)))
+    (ordo-chat--draw-startup)
+    (unless (eq status 'starting)
+      ;; Draws every entry, with all it holds.
+      (ordo-chat--bootstrap-done status))
+    (unless (memq status '(starting working needs-you))
+      (ordo-chat--turn-over)))
+  (setq ordo-shell--busy (eq (ordo-session-status session) 'working))
+  (ordo-chat--update-header)
+  (ordo-chat--follow-heartbeat)
+  (setq ordo-chat--subscriber (ordo-chat--make-subscriber (current-buffer) session))
+  (add-hook 'ordo-session-events-functions ordo-chat--subscriber)
+  (set-buffer-modified-p nil)
+  (goto-char (point-max))
+  (ordo-chat--reset-undo-history))
 
 (provide 'ordo-chat)
 ;;; ordo-chat.el ends here

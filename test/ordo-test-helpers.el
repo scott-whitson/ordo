@@ -14,8 +14,7 @@ cleans up unconditionally, regardless of how BODY exits."
           ;; freshness report: both caches are keyed by the write generation,
           ;; and opening a new temp DB does not move it.  Without these the
           ;; tool tests read whichever report the last suite left behind.
-          (ordo-index--stats-cache nil)
-          (ordo--freshness-cache nil))
+          (ordo-index--stats-cache nil))
      (unwind-protect (progn ,@body)
        (ordo-close-db)
        (delete-directory ordo-db-directory t))))

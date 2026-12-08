@@ -59,6 +59,11 @@ See `ordo-acp--usable-mcp-servers'."
 (defconst ordo-acp--startup-timeout 60
   "Seconds `initialize' and `session/new' each get before the session fails.")
 
+(defconst ordo-acp--load-timeout 900
+  "Seconds `session/load' gets before the session fails.
+Its reply comes only after the whole stored conversation has been
+replayed, so a long session needs far longer than a startup step.")
+
 (cl-defstruct ordo-acp-backend
   "An agent reached over ACP.
 NAME is its display name; COMMAND is the argument list `make-process' runs."
@@ -86,10 +91,6 @@ connection can find it.")
 (defun ordo-acp--live-p (session)
   "Return non-nil if SESSION's agent process is running."
   (process-live-p (ordo-acp--get session :process)))
-
-(defun ordo-acp--notice (session text)
-  "Add a `notice' entry with TEXT to SESSION."
-  (ordo-session-add-entry session (list :type 'notice :text text)))
 
 ;;;; Starting
 
@@ -174,11 +175,12 @@ A -1 code means the agent died, which `ordo-acp--shutdown' reports."
                                      (plist-get err :message))
                      (list :code (plist-get err :code) :message (plist-get err :message))))))
 
-(defun ordo-acp--startup-timeout-fn (session what)
-  "Return a function failing SESSION because WHAT timed out."
+(defun ordo-acp--startup-timeout-fn (session what &optional seconds)
+  "Return a function failing SESSION because WHAT timed out.
+SECONDS is the timeout it had, `ordo-acp--startup-timeout' by default."
   (lambda ()
     (ordo-acp--fail session (format "The agent did not answer %s within %d seconds."
-                                   what ordo-acp--startup-timeout))))
+                                   what (or seconds ordo-acp--startup-timeout)))))
 
 (defun ordo-acp--open-session (session)
   "Send `session/new' for SESSION, then free it for prompts."
@@ -247,21 +249,14 @@ prompt queued while the session was starting."
 
 ;;;; Modes and config options
 
-(defun ordo-acp--model-option (options)
-  "Return the model option in OPTIONS, a `configOptions' sequence, or nil.
-As in agent-shell, it is the option whose category is \"model\".  An
-agent may send no categories, so the option with id \"model\" is next."
-  (or (cl-find "model" options :key (lambda (o) (plist-get o :category)) :test #'equal)
-      (cl-find "model" options :key (lambda (o) (plist-get o :id)) :test #'equal)))
-
 (defun ordo-acp--config-model (options)
   "Return the model's `currentValue' in OPTIONS, or nil.
 OPTIONS is a `configOptions' sequence."
-  (plist-get (ordo-acp--model-option options) :currentValue))
+  (plist-get (ordo-session-model-option options) :currentValue))
 
 (defun ordo-acp--model-id (session)
   "Return the id of SESSION's model config option, \"model\" if it has none."
-  (or (plist-get (ordo-acp--model-option (ordo-session-config-options session)) :id)
+  (or (plist-get (ordo-session-model-option (ordo-session-config-options session)) :id)
       "model"))
 
 (defun ordo-acp--record-model (session model)
@@ -300,9 +295,10 @@ Called on `current_mode_update' and when `session/set_mode' succeeds."
   "Send SESSION's agent METHOD with PARAMS, and pass its result to ON-RESULT.
 WHAT says what the request does, for the notice a refusal or a timeout
 adds.  ON-ERROR, when non-nil, is called with the refusal's error instead
-of that notice.  THEN, when non-nil, is called with no argument however
-the request ends, so a startup step goes on whether or not the agent
-agreed."
+of that notice.  THEN, when non-nil, is called with no argument when the
+agent answers or times out, so a startup step goes on whether or not the
+agent agreed.  It is not called when the agent died: there is nothing
+left to go on with, and `ordo-acp--shutdown' reports the death."
   (unless (ordo-acp--live-p session)
     (user-error "The agent is not running"))
   (let ((finish (lambda () (when then (funcall then)))))
@@ -310,7 +306,7 @@ agreed."
      (ordo-acp--get session :conn) method params
      :timeout ordo-acp--startup-timeout
      :timeout-fn (lambda ()
-                   (ordo-acp--notice session (format "The agent did not %s within %d seconds."
+                   (ordo-session-notice session (format "The agent did not %s within %d seconds."
                                                     what ordo-acp--startup-timeout))
                    (funcall finish))
      ;; A -1 code means the agent died, which `ordo-acp--shutdown' reports.
@@ -318,9 +314,9 @@ agreed."
                  (unless (eql (plist-get err :code) -1)
                    (if on-error
                        (funcall on-error err)
-                     (ordo-acp--notice session (format "The agent refused to %s: %s"
-                                                      what (plist-get err :message)))))
-                 (funcall finish))
+                     (ordo-session-notice session (format "The agent refused to %s: %s"
+                                                      what (plist-get err :message))))
+                   (funcall finish)))
      :success-fn (lambda (result)
                    (funcall on-result result)
                    (funcall finish)))))
@@ -459,7 +455,7 @@ non-nil in Lisp, so it is compared with `t'."
         (with-current-buffer (find-file-noselect file)
           (view-mode 1)
           (pop-to-buffer (current-buffer)))
-      (ordo-acp--notice session "There is no stored transcript either."))))
+      (ordo-session-notice session "There is no stored transcript either."))))
 
 (defun ordo-acp--load-session (session)
   "Ask the agent to replay SESSION's stored conversation, once initialized.
@@ -469,7 +465,7 @@ notifications, so it rebuilds the entries by the code that builds them
 live."
   (if (not (and (ordo-acp--can-load-p session) (ordo-session-backend-id session)))
       (progn
-        (ordo-acp--notice session "This agent cannot resume a session; showing the transcript.")
+        (ordo-session-notice session "This agent cannot resume a session; showing the transcript.")
         (ordo-acp--kill session)
         (ordo-session-set-status session 'done)
         (ordo-acp--show-transcript session))
@@ -488,8 +484,9 @@ live."
              :cwd (ordo-session-project session)
              :mcpServers (vconcat (mapcar #'ordo-acp--mcp-server
 					  (ordo-acp--mcp-servers session))))
-       :timeout ordo-acp--startup-timeout
-       :timeout-fn (ordo-acp--startup-timeout-fn session "session/load")
+       :timeout ordo-acp--load-timeout
+       :timeout-fn (ordo-acp--startup-timeout-fn session "session/load"
+                                                 ordo-acp--load-timeout)
        :error-fn (ordo-acp--startup-error session "session/load")
        :success-fn (lambda (result)
                      (ordo-acp--put session :replaying nil)
@@ -501,18 +498,29 @@ live."
                      (ordo-session-startup-step
                       session (list :resumed (ordo-session-backend-id session)))
                      (ordo-session-startup-step session '(:ready t))
-                     ;; A replay that produced no conversation, notices
-                     ;; aside, is no proof the stored transcript is empty:
-                     ;; a rewrite would empty it.  The session stays stale,
-                     ;; and what it adds from now on is appended.
-                     (if (cl-some (lambda (e) (memq (plist-get e :type)
-                                                    '(user agent thought tool plan)))
-                                  (ordo-session-entries session))
+                     ;; The stored transcript must never shrink.  A replay
+                     ;; that produced no conversation, notices aside, or
+                     ;; fewer messages than the file holds (an agent may
+                     ;; replay a compacted history) is no proof the file
+                     ;; holds no more: a rewrite would lose it.  The
+                     ;; session then stays stale, and what it adds from
+                     ;; now on is appended.
+                     (if (ordo-acp--replay-whole-p session)
 			 (setf (ordo-session-stale session) nil)
                        (setf (ordo-session-appended session)
                              (length (ordo-session-entries session))))
                      ;; As on a new session, and as agent-shell on a load.
                      (ordo-acp--apply-defaults session wanted))))))
+
+(defun ordo-acp--replay-whole-p (session)
+  "Return non-nil when SESSION's replayed entries hold all its transcript does.
+That is some conversation, and at least as many user and agent messages
+as the stored file."
+  (let ((entries (ordo-session-entries session)))
+    (and (cl-some (lambda (e) (memq (plist-get e :type) '(user agent thought tool plan)))
+                  entries)
+         (>= (cl-count-if (lambda (e) (memq (plist-get e :type) '(user agent))) entries)
+             (length (ordo-session-transcript-tail session most-positive-fixnum))))))
 
 (cl-defmethod ordo-backend-resume ((backend ordo-acp-backend) session)
   ;; `starting' makes a prompt sent meanwhile wait in the queue.
@@ -544,16 +552,17 @@ The stderr buffer stays when SESSION has `failed', for diagnosis."
   "Handle SESSION's agent process being gone.
 An exit we did not ask for fails the session; the queue is kept, so the
 prompts waiting are not lost.  A permission or elicitation request can
-no longer be answered, so the requests are dropped without a reply.  A
-write waiting on the person is marked `cancelled', and its reply goes
-nowhere."
+no longer be answered, so the requests are dropped without a reply and
+their entries marked `cancelled'.  A write waiting on the person is
+marked `cancelled', and its reply goes nowhere."
   (let ((proc (ordo-acp--get session :process)))
     (unless (ordo-acp--get session :ended)
-      (ordo-acp--notice session (format "The agent exited with exit status %s."
+      (ordo-session-notice session (format "The agent exited with exit status %s."
                                        (process-exit-status proc)))
       (ordo-session-set-status session 'failed)))
-  (setf (ordo-session-permissions session) nil)
-  (setf (ordo-session-elicitations session) nil)
+  ;; Marked answered, so no display keeps a card for a request the dead
+  ;; agent can no longer hear the answer to.
+  (ordo-session-drop-requests session 'cancelled 'cancelled)
   (ordo-acp--put session :held nil)
   (ordo-acp--put session :held-elicitations nil)
   (ordo-acp--cancel-conflicts session)
@@ -563,7 +572,7 @@ nowhere."
 
 (cl-defmethod ordo-backend-prompt ((_backend ordo-acp-backend) session text)
   (if (not (ordo-acp--live-p session))
-      (progn (ordo-acp--notice session "The agent is not running.")
+      (progn (ordo-session-notice session "The agent is not running.")
              (ordo-session-set-status session 'failed))
     (jsonrpc-async-request
      (ordo-acp--get session :conn) "session/prompt"
@@ -640,9 +649,12 @@ disk nor buffer."
 ;; only if the signal reaches it.  A hung or detached agent would outlive
 ;; the editor, so every live one is killed on the way out.
 (defun ordo-acp--stop-all ()
-  "Kill every live agent process.  Runs from `kill-emacs-hook'."
+  "Save and kill every live agent's session.  Runs from `kill-emacs-hook'.
+A kill we asked for changes no status, so nothing else would save what a
+turn still running has streamed."
   (maphash (lambda (_conn session)
              (when (ordo-acp--live-p session)
+               (ordo-session--save-safely session)
                (ordo-acp--kill session)))
            ordo-acp--sessions))
 
@@ -889,7 +901,7 @@ keeps its place in the text."
   "Show LINE, which the agent printed on stdout and is not JSON, on CONN's session.
 It is cut to 200 characters: a banner is a hint, and a minified blob is not."
   (when-let* ((session (gethash conn ordo-acp--sessions)))
-    (ordo-acp--notice session (format "Ignored non-JSON agent output: %s"
+    (ordo-session-notice session (format "Ignored non-JSON agent output: %s"
                                      (substring line 0 (min 200 (length line)))))))
 
 (setq ordo-acp-connection-junk-function #'ordo-acp--junk)

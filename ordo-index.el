@@ -13,9 +13,7 @@
 ;; (`ordo-file-sources', `ordo-org-nodes', `ordo-nixopt-parse-json' (twice,
 ;; for NixOS and Home-Manager options) and `ordo-info-sources'), so this
 ;; file requires all of their defining libraries itself rather than
-;; relying on `ordo.el', which requires only one of them (`ordo-source-info',
-;; for the `ordo-find-executable' value it injects into its async workers)
-;; and never required `ordo-source-org' or `ordo-source-nixopt' at all.
+;; relying on `ordo.el', which requires none of them.
 ;; It does NOT require `ordo-source' --
 ;; nothing here calls any of that file's symbols; `ordo.el' requires it
 ;; instead, which is also where `ordo-source-link'/`ordo-source-label'
@@ -32,7 +30,7 @@
 ;; new user is likely to run -- it instead runs
 ;; `ordo--reindex-all-async', which drives the very same producers but
 ;; gets each chunk's embedding via `llm-embedding-async' (a subprocess
-;; `curl' call driven by `plz', with a callback -- never a blocking
+;; `curl' call that `llm' drives, with a callback -- never a blocking
 ;; wait) and keeps at most `ordo-index-max-in-flight' requests
 ;; outstanding at once, spanning several sources concurrently.  Emacs's
 ;; single command loop is therefore never occupied by the embedding
@@ -66,7 +64,7 @@
 ;; `ordo--reindex-async-next-cell'.
 ;;
 ;; This is deliberately NOT built on `async-start' (the `ordo--async-do'
-;; pattern `ordo-find-similar' and `ordo-async-recalculate-embeddings' use).
+;; pattern `ordo-async-recalculate-embeddings' uses).
 ;; That would fork a second Emacs process to do the writing, which raises
 ;; exactly the question this file's `ordo--write-chunk' exists to make
 ;; moot: two different sqlite handles -- one per process -- writing to the
@@ -201,6 +199,16 @@ re-embed of the corpus, and the free half is worth measuring first."
   "Combine LOCATOR and CHUNK into the text stored in `data_fts'."
   (concat locator "\n" chunk))
 
+(defun ordo--embed-text (source text)
+  "Return what is embedded for chunk TEXT of SOURCE.
+TEXT itself, or TEXT under SOURCE's locator when `ordo-embed-locator' is
+set.  Both indexing paths embed through here: the asynchronous one used
+to embed TEXT alone whatever the setting, so a vector depended on which
+path had written it."
+  (if ordo-embed-locator
+      (ordo--fts-text (ordo--fts-locator source (plist-get source :title)) text)
+    text))
+
 (defun ordo--insert-chunk-row (sid cid text line-start line-end title vec &optional locator)
   "Insert one chunk row for source SID/collection CID plus its
 `data_embeddings' and `data_fts' rows.  Does NOT wrap this in a
@@ -289,8 +297,6 @@ progress', actually needs -- it reports the source ids indexing
 *actually wrote*, not those of a separate, eager upsert of its own (see
 `ordo--index-sources-with-progress')."
   (let* ((cid (ordo--collection-id collection))
-         (locator (and ordo-embed-locator
-                       (ordo--fts-locator source (plist-get source :title))))
          (embedded (mapcar (lambda (c)
                               (let ((text (ordo--sanitize-text (plist-get c :text))))
                                 (list text (plist-get c :line-start) (plist-get c :line-end)
@@ -298,9 +304,8 @@ progress', actually needs -- it reports the source ids indexing
                                       ;; embedded input may carry the locator. What
                                       ;; the model is shown and what citations quote
                                       ;; must not change.
-                                      (llm-embedding
-                                       ordo-embeddings-provider
-                                       (if locator (ordo--fts-text locator text) text)))))
+                                      (llm-embedding ordo-embeddings-provider
+                                                     (ordo--embed-text source text)))))
                             (plist-get source :chunks))))
     (cons (ordo--replace-source-chunks source cid embedded) (length embedded))))
 
@@ -389,7 +394,7 @@ second Emacs, or a batch job.  Set to 0 to disable caching entirely."
   :type 'number :group 'ordo)
 
 (defvar ordo-index--stats-cache nil
-  "Cached `ordo-index-stats' answer as (GENERATION TIMESTAMP STATS), or nil.")
+  "Cached `ordo-index-stats' answer as (GENERATION TIMESTAMP STATS DB), or nil.")
 
 (defun ordo-index-stats-cached ()
   "Like `ordo-index-stats', but reuse a recent result.
@@ -400,16 +405,22 @@ against 3.5 ms on the 7,405-chunk index it was written for.  Caching
 keeps those status surfaces responsive without weakening freshness.
 
 Invalidated by `ordo-index--write-generation' (every write this Emacs
-makes) or by `ordo-index-stats-cache-ttl' elapsing (writes it cannot
-see)."
+makes), by `ordo-index-stats-cache-ttl' elapsing (writes it cannot
+see), or by the connection changing: the generation does not move when
+the database is closed and another opened, and the previous one's
+`:kinds' must not be served beside the new one's live counts."
+  ;; `ordo--db', not `(ordo-db)': asking whether a cached answer is still
+  ;; good must not itself open a database.
   (unless (pcase ordo-index--stats-cache
-            (`(,gen ,ts ,_)
+            (`(,gen ,ts ,_ ,db)
              (and (eq gen ordo-index--write-generation)
+                  (eq db ordo--db)
                   (> ordo-index-stats-cache-ttl 0)
                   (< (float-time (time-since ts)) ordo-index-stats-cache-ttl)))
             (_ nil))
-    (setq ordo-index--stats-cache
-          (list ordo-index--write-generation (current-time) (ordo-index-stats))))
+    (let ((stats (ordo-index-stats)))
+      (setq ordo-index--stats-cache
+            (list ordo-index--write-generation (current-time) stats ordo--db))))
   (nth 2 ordo-index--stats-cache))
 
 (defcustom ordo-collection-directory-alist
@@ -501,56 +512,12 @@ expectations match on exactly those.  `mail' is absent on purpose; see
 `pi-*' skill collections are planned separately from `pi'."
   :type '(alist :key-type string :value-type symbol) :group 'ordo)
 
-(defcustom ordo-index-nixopt-cap nil
-  "Maximum number of NixOS options to index, or nil for all of them.
-options.json holds 24,661 options; embedding all of them is 20-40
-minutes of sustained CPU/GPU.  Set this to a small number (e.g. 300)
-to prove the ingestion path end-to-end without paying that cost, and
-back to nil for a real full ingest."
-  :type '(choice (const nil) natnum) :group 'ordo)
-
-(defcustom ordo-index-hmopt-cap nil
-  "Maximum number of Home-Manager options to index, or nil for all of them.
-Home-Manager's options.json is the same shape and a similar order of
-magnitude as NixOS's; see `ordo-index-nixopt-cap' for the same
-rationale.  Set this to a small number to prove the ingestion path
-end-to-end without paying the full embedding cost, and back to nil for
-a real full ingest."
-  :type '(choice (const nil) natnum) :group 'ordo)
-
-(defcustom ordo-index-info-cap nil
-  "Maximum number of Info manual nodes to index, or nil for all of them.
-`ordo-get-builtin-manuals' names 94 manuals; embedding every node in all
-of them is, like `ordo-index-nixopt-cap', 20-40 minutes of sustained
-CPU/GPU for a first full index.  nil (unlimited) is the honest default
-for a tool whose whole value is completeness -- set this to a small
-number only to prove the ingestion path end-to-end without paying that
-cost.  See `ordo-index-info-priority-manuals' for which manuals a capped
-run indexes first."
-  :type '(choice (const nil) natnum) :group 'ordo)
-
-(defcustom ordo-index-info-priority-manuals '("emacs" "elisp" "org")
-  "Manual base names indexed FIRST when `ordo-index-info-cap' limits how
-many Info nodes get indexed.
-`ordo-get-builtin-manuals' returns 94 manuals in directory order, not
-relevance order; a capped run that takes the first N of them in that
-order is an alphabetical/directory accident, not a choice -- on this
-machine it landed on \"auth\", \"autotype\" and \"bash\", leaving the
-Emacs, Elisp and Org manuals -- exactly what an Emacs/Elisp/org oracle
-most needs -- out of the corpus entirely.  A name here matches a
-manual either literally (\"emacs\") or as `file-name-base' renders a
-gzip-compressed manual (\"emacs.info\"): `ordo-get-builtin-manuals'
-produces one spelling or the other depending on whether this host's
-Info pages are compressed, and both are checked so the priority list
-does not silently miss a manual over that accident too."
-  :type '(repeat string) :group 'ordo)
-
 (defcustom ordo-index-max-in-flight 4
   "Maximum number of concurrent embedding requests during an
 asynchronous `ordo-reindex-all' run (see its ASYNC argument, and
 `ordo--reindex-all-async').  Ollama itself generally only executes one
 request at a time against a given model, so this mostly bounds how
-many `curl' subprocesses (via `plz', underneath `llm-embedding-async')
+many `curl' subprocesses (`llm' starts one per `llm-embedding-async')
 and pending callbacks can exist at once, rather than real throughput --
 but it must stay a small, finite number.  Issuing all of a collection's
 embedding requests as fast as `llm-embedding-async' will accept them
@@ -574,15 +541,6 @@ read exactly like a hang.  This does not throttle the async path's
 per-chunk progress within one large source -- see
 `ordo--reindex-async-collection'."
   :type 'natnum :group 'ordo)
-
-(defun ordo--prioritize-manuals (manuals priority)
-  "Return MANUALS reordered so entries matching PRIORITY come first, in
-PRIORITY's order, followed by the rest of MANUALS in their original
-order.  See `ordo-index-info-priority-manuals' for what \"matches\" means."
-  (let* ((match (lambda (p m) (or (equal p m) (equal (concat p ".info") m))))
-         (first (delq nil (mapcar (lambda (p) (cl-find-if (lambda (m) (funcall match p m)) manuals))
-                                   priority))))
-    (append first (cl-remove-if (lambda (m) (member m first)) manuals))))
 
 (defun ordo--source-identity (source)
   "Return SOURCE's identity as a string, matching the `sources' unique key.
@@ -821,9 +779,8 @@ not nothing, but not the multi-minute freeze this exists to fix
 either.  A file or org collection's per-file work -- reading, hashing,
 chunking -- is deferred to the moment the run reaches that file.
 Called interactively -- `M-x ordo-reindex-all' -- ASYNC is always
-non-nil: unlimited caps are the default (see `ordo-index-nixopt-cap'
-and friends), and a real full ingest is a 20-40 minute run that must
-not freeze Emacs to get.  Progress is reported via `message' either
+non-nil: a real full ingest is a 20-40 minute run that must not
+freeze Emacs to get.  Progress is reported via `message' either
 way; see `ordo-index-progress-every'.
 
 Warns, before any work, about a planned collection whose directory
@@ -848,15 +805,32 @@ what the run wrote, is what made the asynchronous prune safe."
 
 (defun ordo--reindex-all-sync (&optional collections)
   "Synchronous implementation of `ordo-reindex-all'.  See its docstring.
-Gathers each collection through `ordo--plan-cell-source-list', the same
-enumeration the asynchronous path and `ordo-index-plan-census' use, so
-the three cannot disagree about what a collection contains."
+Gathers each collection through `ordo--plan-cell-entries' and
+`ordo--expand-entry', the same enumeration the asynchronous path and
+`ordo-index-plan-census' use, so the three cannot disagree about what a
+collection contains.  An entry that cannot be read -- a dangling
+symlink, a file gone since the walk -- is reported and skipped, as the
+asynchronous path does, and that pass does not prune: one unreadable
+file used to abort the whole run before anything was indexed."
   (dolist (cell (if collections
                      (seq-filter (lambda (c) (member (car c) collections)) ordo-index-plan)
                    ordo-index-plan))
     (let* ((name (car cell))
            (cid (ordo--collection-id name))
-           (sources (ordo--plan-cell-source-list name (cdr cell)))
+           (entries (ordo--plan-cell-entries name (cdr cell)))
+           (incomplete nil)
+           (sources (if (eq entries ordo--reindex-skipped)
+                        entries
+                      (mapcan
+                       (lambda (entry)
+                         (condition-case err
+                             (ordo--expand-entry entry)
+                           (error
+                            (setq incomplete t)
+                            (message "ordo: %s: could not read a source, skipped; this pass will not prune: %s"
+                                     name (error-message-string err))
+                            nil)))
+                       entries)))
            (written (unless (eq sources ordo--reindex-skipped)
                       (ordo--index-sources-with-progress name sources))))
       ;; Record what this collection was built FROM, when that is the
@@ -870,10 +844,11 @@ the three cannot disagree about what a collection contains."
         (message "ordo: %s: 0 source(s) found; not pruning (see `ordo--prune-departed')" name))
        (t
         (message "ordo: %s: %d source(s) indexed" name (length written))
-        (let* ((enumeration (ordo--enumeration-keep sources))
-               (removed (ordo--prune-departed cid (car enumeration) (cdr enumeration))))
-          (when (> removed 0)
-            (message "ordo: %s: removed %d stale source(s)" name removed)))))))
+        (unless incomplete
+          (let* ((enumeration (ordo--enumeration-keep sources))
+                 (removed (ordo--prune-departed cid (car enumeration) (cdr enumeration))))
+            (when (> removed 0)
+              (message "ordo: %s: removed %d stale source(s)" name removed))))))))
   (message "ordo: %S" (ordo-index-stats)))
 
 
@@ -926,7 +901,7 @@ the same constructors."
     ('file (when (ordo--text-file-p path) (list (ordo-file-source path))))
     ('org (ordo-org-nodes-in-file path))))
 
-(defun ordo--plan-cell-entries (name kind)
+(defun ordo--plan-cell-entries (name kind &optional options-json)
   "Return collection NAME's KIND enumeration, with directory walks DEFERRED.
 Like `ordo--plan-cell-source-list', except that a `file' or `org'
 collection comes back as one zero-argument function per candidate path,
@@ -949,13 +924,15 @@ Deferring the per-file work leaves only the path walk up front, and
       (mapcar (lambda (path) (lambda () (ordo--candidate-sources kind path))) paths))
      (t
       (pcase kind
-        ('nixopt (let ((all (ordo-nixopt-parse-json (ordo-nixopt-options-json-path) "nix-option")))
-                   (if ordo-index-nixopt-cap (take ordo-index-nixopt-cap all) all)))
-        ('hmopt (let ((all (ordo-nixopt-parse-json (ordo-hm-options-json-path) "hm-option")))
-                  (if ordo-index-hmopt-cap (take ordo-index-hmopt-cap all) all)))
-        ('info (ordo-info-sources (ordo--prioritize-manuals (ordo-get-builtin-manuals)
-                                                           ordo-index-info-priority-manuals)
-                                  ordo-index-info-cap)))))))
+        ;; OPTIONS-JSON is a list of the path a caller already built -- the
+        ;; asynchronous reindex, which must not sit in `nix build'.
+        ('nixopt (ordo-nixopt-parse-json
+                  (if options-json (car options-json) (ordo-nixopt-options-json-path))
+                  "nix-option"))
+        ('hmopt (ordo-nixopt-parse-json
+                 (if options-json (car options-json) (ordo-hm-options-json-path))
+                 "hm-option"))
+        ('info (ordo-info-sources (ordo-get-builtin-manuals))))))))
 
 (defun ordo--expand-entry (entry)
   "Return the source plists ENTRY stands for, as a list.
@@ -1097,8 +1074,9 @@ rows each collection lists (default 15)."
                  (format "%35s%7.2f" "" (/ (* seconds-per-chunk total-chunks) 3600.0))
                "")))))
 
-(defun ordo--reindex-async-embed-chunk (chunk settle)
-  "Embed one CHUNK via `llm-embedding-async'.  Calls SETTLE with `ok'
+(defun ordo--reindex-async-embed-chunk (source chunk settle)
+  "Embed one CHUNK of SOURCE via `llm-embedding-async', as
+`ordo--embed-text' renders it.  Calls SETTLE with `ok'
 and the resulting (TEXT LINE-START LINE-END VEC) on success, or
 `failed' and nil on any failure -- an embedding error, or any signal
 escaping the setup here.  Guaranteed to call SETTLE exactly once no
@@ -1120,7 +1098,7 @@ file's own test suite already uses to avoid real timers."
       (condition-case err
           (let ((text (ordo--sanitize-text (plist-get chunk :text))))
             (llm-embedding-async
-             ordo-embeddings-provider text
+             ordo-embeddings-provider (ordo--embed-text source text)
              (lambda (vec)
                (settle-once 'ok (list text (plist-get chunk :line-start)
                                        (plist-get chunk :line-end) vec)))
@@ -1268,7 +1246,7 @@ the end of that outer call would fire ON-COLLECTION-DONE a second time."
                      (cl-incf in-flight)
                      (let ((source (car task)))
                        (ordo--reindex-async-embed-chunk
-                        (cdr task) (lambda (status data) (chunk-settled source status data)))))
+                        source (cdr task) (lambda (status data) (chunk-settled source status data)))))
                  (start-next-source)))
              ;; `(not finished)' here, not just on entry: a `settle' that
              ;; fires synchronously re-enters `pump' from inside the
@@ -1286,7 +1264,7 @@ the end of that outer call would fire ON-COLLECTION-DONE a second time."
                           (cons keep enumerated)))))))
       (pump))))
 
-(defun ordo--reindex-async-next-cell (run cells)
+(defun ordo--reindex-async-next-cell (run cells &optional options-json)
   "Process CELLS (remaining `ordo-index-plan' entries), one collection at
 a time, then finish RUN.  See `ordo--reindex-all-async'.
 
@@ -1297,7 +1275,7 @@ for every cell after the first, this runs from inside a previous
 chunk's embedding callback -- reachable with no stub at all, since
 `ordo-nixopt-options-json-path' returns nil when `nix build' fails and
 `ordo-nixopt-parse-json' then calls `(insert-file-contents nil)'.  Left
-unprotected, that signal used to be swallowed by the `plz' sentinel
+unprotected, that signal used to be swallowed by the process sentinel
 that was calling this indirectly, silently stopping the whole run
 mid-plan with `ordo--reindex-async-active' left set.  A failure here
 happens before the cell's pass and therefore before its prune, so it
@@ -1323,10 +1301,25 @@ does not attempt."
           (setq ordo--reindex-async-active nil))
         (message "ordo: %S" (ordo-index-stats)))
     (condition-case err
+        (if (and (memq (cdr (car cells)) '(nixopt hmopt)) (not options-json))
+            ;; `nix build' first, as a subprocess: this function comes back
+            ;; for the same cell from its sentinel, with OPTIONS-JSON a list
+            ;; holding the path (or nil, which fails the cell below exactly
+            ;; as a failed synchronous build always has).
+            ;; The process stays on RUN so `ordo-reindex-cancel' can kill it,
+            ;; and a cancelled run's sentinel does nothing: by then another
+            ;; run may be reporting, and this one has nothing left to say.
+            (plist-put
+             run :process
+             (ordo-nixopt-options-json-path-async
+              (cdr (car cells))
+              (lambda (path)
+                (unless (plist-get run :cancelled)
+                  (ordo--reindex-async-next-cell run cells (list path))))))
         (let* ((cell (car cells))
                (name (car cell))
                (cid (ordo--collection-id name))
-               (sources (ordo--plan-cell-entries name (cdr cell))))
+               (sources (ordo--plan-cell-entries name (cdr cell) options-json)))
           (if (eq sources ordo--reindex-skipped)
               (ordo--reindex-async-next-cell run (cdr cells))
             (progn
@@ -1350,7 +1343,7 @@ does not attempt."
                    (when-let* ((prov (ordo-collection-provenance-now (cdr cell))))
                      (ordo-set-collection-provenance name prov))
                    ;; This runs from an embedding callback, where an
-                   ;; unhandled signal is swallowed by the `plz' sentinel
+                   ;; unhandled signal is swallowed by `llm''s process sentinel
                    ;; and would stop the run silently with
                    ;; `ordo--reindex-async-active' still set.
                    (condition-case err
@@ -1360,7 +1353,7 @@ does not attempt."
                            (message "ordo: %s: removed %d stale source(s)" name removed)))
                      (error (message "ordo: %s: pruning departed sources failed: %s"
                                      name (error-message-string err)))))
-                 (ordo--reindex-async-next-cell run (cdr cells)))))))
+                 (ordo--reindex-async-next-cell run (cdr cells))))))))
       (error
        (message "ordo: reindexing %s failed and the async run has stopped: %s"
                 (if cells (car (car cells)) "a collection") (error-message-string err))
@@ -1437,6 +1430,10 @@ active."
   (if ordo--reindex-async-active
       (let ((run ordo--reindex-async-active))
         (plist-put run :cancelled t)
+        ;; A `nix build' still running for this run would otherwise carry
+        ;; on beside the next run's own.
+        (when (process-live-p (plist-get run :process))
+          (delete-process (plist-get run :process)))
         (setq ordo--reindex-async-active nil)
         (message "ordo: cancelling reindex; sources already fully embedded keep their new content, sources caught mid-embedding keep their old content"))
     (message "ordo: no asynchronous reindex is running")))
@@ -1515,6 +1512,36 @@ existing directory -- there is then nothing to compare against."
                 (setq confirmed (1+ confirmed))))))
         (cons confirmed floor)))))
 
+(defun ordo--freshness-rows (per-source)
+  "Return a (NAME KIND STATE DETAIL) row per `ordo-index-plan' collection.
+A collection with nothing indexed is `absent', and one derived from a
+flake.lock or a Nix store path is judged by its one recorded provenance
+string.  Every other collection's row is PER-SOURCE's, called with its
+NAME and CHUNKER: the hashing and the metadata-only reports differ only
+there."
+  (mapcar
+   (lambda (cell)
+     (let* ((name (car cell))
+            (chunker (cdr cell))
+            (indexed (caar (sqlite-select
+                            (ordo-db)
+                            (format "SELECT count(*) FROM sources s
+                                     JOIN data d ON d.source_id = s.id
+                                     WHERE d.collection_id =
+                                       (SELECT id FROM collections WHERE name = %s);"
+                                    (ordo--sql-quote name)))))
+            (want (ordo-collection-provenance-now chunker)))
+       (cond
+        ((or (null indexed) (zerop indexed))
+         (list name chunker 'absent "never indexed"))
+        (want
+         (let ((have (ordo-collection-provenance name)))
+           (cond ((null have) (list name chunker 'unknown "no provenance recorded"))
+                 ((equal have want) (list name chunker 'fresh nil))
+                 (t (list name chunker 'stale "input changed")))))
+        (t (funcall per-source name chunker)))))
+   ordo-index-plan))
+
 (defun ordo-freshness-report ()
   "Return a per-collection freshness list of (NAME KIND STATE DETAIL).
 STATE is `fresh', `stale', `partial', `unknown' or `absent'.
@@ -1542,27 +1569,8 @@ the sources already indexed could never see that, and it reported a
 A collection that is both drifted and missing sources is `stale', with
 the missing count in its detail; one whose missing candidates could
 not all be read, none of them confirmed, is `unknown'."
-  (mapcar
-   (lambda (cell)
-     (let* ((name (car cell))
-            (chunker (cdr cell))
-            (indexed (caar (sqlite-select
-                            (ordo-db)
-                            (format "SELECT count(*) FROM sources s
-                                     JOIN data d ON d.source_id = s.id
-                                     WHERE d.collection_id =
-                                       (SELECT id FROM collections WHERE name = %s);"
-                                    (ordo--sql-quote name)))))
-            (want (ordo-collection-provenance-now chunker)))
-       (cond
-        ((or (null indexed) (zerop indexed))
-         (list name chunker 'absent "never indexed"))
-        (want
-         (let ((have (ordo-collection-provenance name)))
-           (cond ((null have) (list name chunker 'unknown "no provenance recorded"))
-                 ((equal have want) (list name chunker 'fresh nil))
-                 (t (list name chunker 'stale "input changed")))))
-        (t
+  (ordo--freshness-rows
+   (lambda (name chunker)
          (let ((rows (sqlite-select
                       (ordo-db)
                       (format "SELECT DISTINCT s.path, s.hash FROM sources s
@@ -1607,8 +1615,7 @@ not all be read, none of them confirmed, is `unknown'."
                                     (and (> gone 0) (format "%d gone" gone))
                                     (and (> unhashed 0) (format "%d unhashed" unhashed))
                                     unindexed-text))
-                        ", "))))))))))
-   ordo-index-plan))
+                        ", ")))))))))
 
 (defun ordo-freshness-report-metadata-only ()
   "Return freshness rows without reading source contents.
@@ -1617,27 +1624,8 @@ sources use existence and recorded modification times only; they are not
 hashed.  A changed timestamp is actionable `stale', while a missing
 recorded timestamp is `unknown'.  Derived collections still compare their
 single recorded provenance value, as the normal freshness report does."
-  (mapcar
-   (lambda (cell)
-     (let* ((name (car cell))
-            (chunker (cdr cell))
-            (indexed (caar (sqlite-select
-                            (ordo-db)
-                            (format "SELECT count(*) FROM sources s
-                                     JOIN data d ON d.source_id = s.id
-                                     WHERE d.collection_id =
-                                       (SELECT id FROM collections WHERE name = %s);"
-                                    (ordo--sql-quote name)))))
-            (want (ordo-collection-provenance-now chunker)))
-       (cond
-        ((or (null indexed) (zerop indexed))
-         (list name chunker 'absent "never indexed"))
-        (want
-         (let ((have (ordo-collection-provenance name)))
-           (cond ((null have) (list name chunker 'unknown "no provenance recorded"))
-                 ((equal have want) (list name chunker 'fresh nil))
-                 (t (list name chunker 'stale "input changed")))))
-        (t
+  (ordo--freshness-rows
+   (lambda (name chunker)
          (let ((rows (sqlite-select
                       (ordo-db)
                       (format "SELECT DISTINCT s.path, s.mtime
@@ -1669,8 +1657,7 @@ single recorded provenance value, as the normal freshness report does."
                             (list (and (> changed 0) (format "%d changed" changed))
                                   (and (> gone 0) (format "%d gone" gone))
                                   (and (> unknown 0) (format "%d unknown" unknown))))
-                      ", ")))))))))
-   ordo-index-plan))
+                      ", "))))))))
 
 (defun ordo-freshness--summarize (report)
   "Return a compact summary of REPORT, or nil if all fresh.
@@ -1712,36 +1699,6 @@ See `ordo-freshness--summarize'."
       (goto-char (point-min))
       (special-mode)
       (pop-to-buffer (current-buffer)))))
-
-(defcustom ordo-freshness-cache-ttl 30
-  "Seconds `ordo-freshness-report-cached' may reuse a result.
-Longer than `ordo-index-stats-cache-ttl' because the per-source half
-re-hashes every mutable source -- roughly 11,000 of the corpus's
-~272,000 chunks -- and the status callers ask repeatedly.  Staleness
-that is 30 seconds out of date is still staleness you can see."
-  :type 'number :group 'ordo)
-
-(defvar ordo--freshness-cache nil
-  "Cached `ordo-freshness-report' answer as (GENERATION TIMESTAMP REPORT), or nil.")
-
-(defun ordo-freshness-report-cached ()
-  "Like `ordo-freshness-report', but reuse a recent answer.
-The per-source half of a freshness report re-hashes every mutable
-source, and `ordo-tool-stats' -- what an MCP client polls -- asks for it
-on every call.  Caching the whole report rather than only the summary
-keeps that surface from reading and hashing the mutable corpus each
-time while leaving the report's shape unchanged.  Invalidated by
-`ordo-index--write-generation' or by `ordo-freshness-cache-ttl' elapsing,
-exactly as `ordo-index-stats-cached' is."
-  (unless (pcase ordo--freshness-cache
-            (`(,gen ,ts ,_)
-             (and (eq gen ordo-index--write-generation)
-                  (> ordo-freshness-cache-ttl 0)
-                  (< (float-time (time-since ts)) ordo-freshness-cache-ttl)))
-            (_ nil))
-    (setq ordo--freshness-cache
-          (list ordo-index--write-generation (current-time) (ordo-freshness-report))))
-  (nth 2 ordo--freshness-cache))
 
 (provide 'ordo-index)
 ;;; ordo-index.el ends here

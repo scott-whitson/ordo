@@ -105,6 +105,26 @@ and `hmopt:' link types and `C-c C-o' on either errored."
           (should (equal opened nix)))
       (delete-directory tmp t))))
 
+(ert-deftest as-follow-option-treats-the-option-as-literal-text ()
+  "OPTION is link text.  One starting with `-' was read by grep as a
+flag, and `.' matched any character; it is now a fixed string after -e."
+  (let* ((tmp (make-temp-file "ordo-source-test" t))
+         (nix (expand-file-name "opt.nix" tmp))
+         (opened nil) (captured nil))
+    (unwind-protect
+        (progn
+          (with-temp-file nix (insert "x = \"--version.flag\";\naXb = 1;\n"))
+          (cl-letf (((symbol-function 'find-file) (lambda (file) (setq opened file)))
+                    ((symbol-function 'message)
+                     (lambda (fmt &rest args) (setq captured (apply #'format fmt args)))))
+            (ordo--follow-option tmp "--version.flag")
+            (should (equal opened nix))
+            (setq opened nil)
+            (ordo--follow-option tmp "a.b")
+            (should-not opened)
+            (should (string-match-p "no declaration found" captured))))
+      (delete-directory tmp t))))
+
 (ert-deftest as-follow-option-grep-miss-produces-message-not-error ()
   "grep exit 1 (the normal \"not declared here\" case) is reported via
 `message', not raised as an error."

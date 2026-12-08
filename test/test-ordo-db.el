@@ -13,6 +13,23 @@
   (ordo-test-with-temp-db
    (should (= (ordo-db-schema-version) ordo-db-schema-version))))
 
+(ert-deftest adb-data-is-indexed-by-source-and-collection ()
+  "Every source write, prune and preview reads `data' by source, and its
+rows carry the chunk text: unindexed, each was a scan of the whole table
+and a full reindex was quadratic.  A database from before the indexes
+gains them at its next open."
+  (ordo-test-with-temp-db
+   (ordo-db)
+   (sqlite-execute ordo--db "DROP INDEX data_source;")
+   (sqlite-execute ordo--db "DROP INDEX data_collection;")
+   (ordo-close-db)
+   (dolist (column '("source_id" "collection_id"))
+     (let ((plan (format "%S" (sqlite-select
+                               (ordo-db)
+                               (format "EXPLAIN QUERY PLAN SELECT id FROM data WHERE %s = 7;"
+                                       column)))))
+       (should (string-match-p "USING .*INDEX" plan))))))
+
 (ert-deftest adb-sources-table-exists ()
   (ordo-test-with-temp-db
    (let ((sql (caar (sqlite-select (ordo-db)

@@ -365,6 +365,15 @@ the wire is the one the path already builds."
                                     :options (and option (list option)))))
       (ordo-session-answer session 'allow))))
 
+(defun ordo-chat-elicit--answer-elicitation (session entry action content)
+  "Answer SESSION's elicitation ENTRY with ACTION and CONTENT.
+Only while ENTRY is still the head of SESSION's elicitations: a prompt
+can outlive its question, when the turn ends while it is open, and its
+answer must not go to the question asked after it."
+  (when (eql (plist-get (car (ordo-session-elicitations session)) :entry-id)
+             (plist-get entry :id))
+    (ordo-session-answer-elicitation session action content)))
+
 (defun ordo-chat-elicit--prompt (item)
   "Prompt for ITEM's questions and answer its session.
 An elicitation's questions come from its schema and are answered over the
@@ -390,64 +399,86 @@ means."
             (if permission
                 (ordo-chat-elicit--answer-permission session entry entries)
               (if entries
-                  (ordo-session-answer-elicitation session "accept"
-                                                   (ordo-chat-elicit--plist entries))
-                (ordo-session-answer-elicitation session "decline" nil)))
+                  (ordo-chat-elicit--answer-elicitation
+                   session entry "accept" (ordo-chat-elicit--plist entries))
+                (ordo-chat-elicit--answer-elicitation session entry "decline" nil)))
             nil)
         ((quit error)
          (if permission
              (ordo-chat-elicit--answer-permission session entry nil)
-           (ordo-session-answer-elicitation session "cancel" nil))
+           (ordo-chat-elicit--answer-elicitation session entry "cancel" nil))
          nil)))))
 
-;;;; Keeping the queue in step
+;;;; Keeping a queue in step
+;;
+;; The questions here and the requests of `ordo-chat-permission' wait the
+;; same way: one global queue each, an item per card, a reminder under a
+;; deferred card.  These helpers serve both, so each takes the variable
+;; that holds its queue.
+
+(defun ordo-chat-elicit--drop-from (queue pred)
+  "Remove from the list in variable QUEUE the items PRED holds for.
+Their reminders go with them."
+  (dolist (item (seq-filter pred (symbol-value queue)))
+    (ordo-chat-elicit--unremind item))
+  (set queue (seq-remove pred (symbol-value queue))))
+
+(defun ordo-chat-elicit--track (queue session event entry wanted schedule remind)
+  "Keep the list in variable QUEUE in step with SESSION's EVENT on ENTRY.
+WANTED is non-nil when ENTRY is one of this queue's.  An answered entry
+leaves the queue, and so does everything of a session that ended.  An
+entry just shown joins it, once: the same entry twice -- an update, or a
+redraw -- does not make a second item.  SCHEDULE is then called to open
+it.  REMIND redraws the reminder of a deferred item, which the chat
+buffer may have redrawn the card under."
+  (pcase event
+    ((or 'entry-added 'entry-updated)
+     (when wanted
+       (cond
+        ((plist-get entry :answer)
+         (ordo-chat-elicit--drop-from
+          queue (lambda (item) (eq (ordo-chat-elicit--item-entry item) entry))))
+        ((and (eq event 'entry-added)
+              (not (seq-some (lambda (item)
+                               (and (eq (ordo-chat-elicit--item-session item) session)
+                                    (eql (plist-get (ordo-chat-elicit--item-entry item) :id)
+                                         (plist-get entry :id))))
+                             (symbol-value queue))))
+         (set queue (append (symbol-value queue)
+                            (list (ordo-chat-elicit--item-make session entry))))
+         (funcall schedule)))))
+    ('ended
+     (ordo-chat-elicit--drop-from
+      queue (lambda (item) (eq (ordo-chat-elicit--item-session item) session)))))
+  (dolist (item (symbol-value queue))
+    (when (and (eq (ordo-chat-elicit--item-session item) session)
+               (ordo-chat-elicit--item-overlay item))
+      (funcall remind item))))
+
+(defun ordo-chat-elicit--next (queue buffer)
+  "Return the oldest item of the list QUEUE that BUFFER shows, or nil.
+A deferred item, which has a reminder, waits for its own key."
+  (seq-find (lambda (item)
+              (and (not (ordo-chat-elicit--item-overlay item))
+                   (eq (ordo-chat-buffer (ordo-chat-elicit--item-session item)) buffer)))
+            queue))
 
 (defun ordo-chat-elicit--drop (pred)
   "Remove the queued questions PRED holds for, with their reminders."
-  (dolist (item (seq-filter pred ordo-chat-elicit--queue))
-    (ordo-chat-elicit--unremind item))
-  (setq ordo-chat-elicit--queue (seq-remove pred ordo-chat-elicit--queue)))
-
-(defun ordo-chat-elicit--queue-add (session entry)
-  "Queue SESSION's ENTRY as a question, once.
-ENTRY is the one the session just showed, so a later permission request
-is queued when its turn comes.  The same entry twice -- an update, or a
-redraw -- does not make a second prompt."
-  (unless (seq-some (lambda (item)
-                      (and (eq (ordo-chat-elicit--item-session item) session)
-                           (eql (plist-get (ordo-chat-elicit--item-entry item) :id)
-                                (plist-get entry :id))))
-                    ordo-chat-elicit--queue)
-    (setq ordo-chat-elicit--queue
-          (append ordo-chat-elicit--queue
-                  (list (ordo-chat-elicit--item-make session entry))))
-    (ordo-chat-elicit--schedule)))
+  (ordo-chat-elicit--drop-from 'ordo-chat-elicit--queue pred))
 
 (defun ordo-chat-elicit--on-event (session event entry)
   "Keep the queue in step with SESSION's EVENT on ENTRY."
-  (pcase event
-    ((or 'entry-added 'entry-updated)
-     (when (ordo-chat-elicit--question-entry-p entry)
-       (if (plist-get entry :answer)
-           (ordo-chat-elicit--drop
-            (lambda (item) (eq (ordo-chat-elicit--item-entry item) entry)))
-         (when (eq event 'entry-added)
-           (ordo-chat-elicit--queue-add session entry)))))
-    ('ended
-     (ordo-chat-elicit--drop
-      (lambda (item) (eq (ordo-chat-elicit--item-session item) session)))))
-  ;; The chat buffer may have redrawn a card under its reminder.
-  (dolist (item ordo-chat-elicit--queue)
-    (when (and (eq (ordo-chat-elicit--item-session item) session)
-               (ordo-chat-elicit--item-overlay item))
-      (ordo-chat-elicit--remind item))))
+  (ordo-chat-elicit--track 'ordo-chat-elicit--queue session event entry
+                           (ordo-chat-elicit--question-entry-p entry)
+                           #'ordo-chat-elicit--schedule #'ordo-chat-elicit--remind))
 
 ;;;; Reminders
 
 (defun ordo-chat-elicit--card-end (item)
   "Return where ITEM's card ends in its chat buffer, which is current.
-A question-shaped permission is drawn on its card slot, so its reminder
-is attached there; see `ordo-chat--draw-permission-card'."
+A permission request, question-shaped or not, is drawn on its card slot,
+so its reminder is attached there; see `ordo-chat--draw-permission-card'."
   (let* ((entry (ordo-chat-elicit--item-entry item))
          (tool (plist-get entry :toolCall))
          (suffix (if (eq (plist-get entry :type) 'permission)
@@ -463,21 +494,27 @@ is attached there; see `ordo-chat--draw-permission-card'."
                             (string-suffix-p suffix (or (map-elt state :qualified-id) ""))))))
         (prop-match-end match)))))
 
-(defun ordo-chat-elicit--remind (item)
-  "Draw, or redraw, the reminder of deferred ITEM under its card."
+(defun ordo-chat-elicit--remind-with (item tag text)
+  "Draw, or redraw, the reminder of deferred ITEM under its card.
+TAG is the overlay property that marks it and TEXT what it says, with
+its keys still to be substituted."
   (ordo-chat-elicit--unremind item)
   (when-let* ((buffer (ordo-chat-buffer (ordo-chat-elicit--item-session item))))
     (with-current-buffer buffer
       (when-let* ((end (ordo-chat-elicit--card-end item)))
         (let ((overlay (make-overlay end end)))
-          (overlay-put overlay 'ordo-chat-elicit t)
+          (overlay-put overlay tag t)
           (overlay-put overlay 'after-string
                        (concat "\n    "
-                               (propertize
-                                (substitute-command-keys
-                                 "Question deferred: \\<ordo-chat-mode-map>\\[ordo-chat-elicit-answer] answers it")
-                                'face 'ordo-warning)))
+                               (propertize (substitute-command-keys text)
+                                           'face 'ordo-warning)))
           (setf (ordo-chat-elicit--item-overlay item) overlay))))))
+
+(defun ordo-chat-elicit--remind (item)
+  "Draw, or redraw, the reminder of deferred ITEM under its card."
+  (ordo-chat-elicit--remind-with
+   item 'ordo-chat-elicit
+   "Question deferred: \\<ordo-chat-mode-map>\\[ordo-chat-elicit-answer] answers it"))
 
 (defun ordo-chat-elicit--unremind (item)
   "Remove ITEM's reminder, if it has one."
@@ -498,14 +535,9 @@ is attached there; see `ordo-chat--draw-permission-card'."
 A deferred question waits for C-c C-e."
   (setq ordo-chat-elicit--timer nil)
   (unless ordo-chat-elicit--current
-    (let ((buffer (window-buffer (selected-window))))
-      (when-let* ((item (seq-find (lambda (item)
-                                    (and (not (ordo-chat-elicit--item-overlay item))
-                                         (eq (ordo-chat-buffer
-                                              (ordo-chat-elicit--item-session item))
-                                             buffer)))
-                                  ordo-chat-elicit--queue)))
-        (ordo-chat-elicit--open item)))))
+    (when-let* ((item (ordo-chat-elicit--next ordo-chat-elicit--queue
+                                              (window-buffer (selected-window)))))
+      (ordo-chat-elicit--open item))))
 
 (defun ordo-chat-elicit--open (item)
   "Prompt for ITEM and answer its session, leaving a reminder on deferral.

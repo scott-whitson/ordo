@@ -136,12 +136,118 @@ the two cannot disagree about what a path produces."
     ('org (and (string-suffix-p ".org" path)
                (ordo-org-nodes-in-file path)))))
 
-(defun ordo-watch--dispatch-sync (sources collection)
-  "Index SOURCES into COLLECTION synchronously, one source at a time."
-  (dolist (s sources) (ordo-index-source s collection)))
+(defvar ordo-watch--pending (make-hash-table :test 'equal)
+  "Paths with an asynchronous watcher run outstanding.
+The value is `running', or `again' when the path changed once more
+before that run finished.  Two runs over one file finish in whichever
+order their embeddings do, so the older content could land last; a
+second request instead waits for the first and is dispatched when it
+finishes.")
 
-(defun ordo-watch--reindex-sources (sources collection)
-  "Index SOURCES into COLLECTION without blocking on the embedding.
+(defvar ordo-watch--deferred nil
+  "Paths that changed while an asynchronous `ordo-reindex-all' was running.
+That run may already hold this file's earlier content and would write it
+over the watcher's.  The paths are re-indexed by the first
+`ordo-watch--reindex-paths' call after the run ends: the next save, or
+the next idle sweep.")
+
+(defconst ordo-watch--settle-seconds 5
+  "How recently a file must have been written for an empty yield to be doubted.
+See `ordo-watch--drop-departed'.")
+
+(defun ordo-watch--drop-departed (path collection chunker sources)
+  "Delete from COLLECTION what PATH no longer yields.  Return how many.
+SOURCES is what PATH yields now under COLLECTION's CHUNKER.  A full
+reindex prunes by enumeration; the watcher only ever added and replaced,
+so an org heading whose `:ID:' was removed, or a file emptied or newly
+ignored, kept its source row, its old hash and its place in search
+results.  The stale hash also made `ordo-file-changed-p' report the path
+as changed on every sweep, which re-embedded the rest of the file each
+time.
+
+Removal follows `ordo--prune-departed''s two rules.  It is per
+collection: only COLLECTION's `data' rows go, and a `sources' row goes
+once no collection has data for it, because another collection may hold
+the same path under its own chunker (`vault' sits inside `home' by
+default).  And an empty yield from a file that is still there, not
+empty, still indexable and written within the last
+`ordo-watch--settle-seconds' is not believed: that is what a file caught
+mid-write or an `:ID:' drawer broken mid-edit looks like, and deleting
+its sources only to re-embed them on the next sweep is the wrong answer
+to it.  Once the file has sat that long the empty yield is what it
+holds -- the last `:ID:' removed on purpose -- and the next sweep that
+reaches it removes the sources."
+  (let ((keep (mapcar #'ordo--source-identity
+                      (seq-filter (lambda (s) (plist-get s :chunks)) sources)))
+        (cid (ordo--collection-id collection))
+        (removed 0))
+    (unless (and (null keep)
+                 (> (or (file-attribute-size (file-attributes path)) 0) 0)
+                 (time-less-p (time-since (file-attribute-modification-time
+                                           (file-attributes path)))
+                              ordo-watch--settle-seconds)
+                 (pcase chunker
+                   ('file (ordo-indexable-file-p
+                           path (ordo-collection-directory collection)))
+                   ('org (string-suffix-p ".org" path))))
+      (pcase-dolist (`(,sid ,kind ,org-id)
+                     (sqlite-select
+                      (ordo-db)
+                      (format "SELECT DISTINCT s.id, s.kind, s.org_id
+                               FROM sources s JOIN data d ON d.source_id = s.id
+                               WHERE s.path = %s AND d.collection_id = %d
+                                 AND s.kind IN ('file', 'org-node');"
+                              (ordo--sql-quote path) cid)))
+        (unless (member (ordo--source-identity
+                         (list :kind kind :path path :org-id org-id))
+                        keep)
+          (with-sqlite-transaction (ordo-db)
+            (let ((idlist (format "(SELECT id FROM data WHERE source_id = %d
+                                    AND collection_id = %d)" sid cid)))
+              ;; The two virtual tables carry no foreign key, so their
+              ;; rows go explicitly, by rowid, before `data'.
+              (sqlite-execute (ordo-db) (format "DELETE FROM data_embeddings WHERE rowid IN %s;" idlist))
+              (sqlite-execute (ordo-db) (format "DELETE FROM data_fts WHERE rowid IN %s;" idlist))
+              (sqlite-execute (ordo-db) (format "DELETE FROM data WHERE source_id = %d
+                                                 AND collection_id = %d;" sid cid)))
+            (sqlite-execute (ordo-db)
+                            (format "DELETE FROM sources WHERE id = %d
+                                     AND NOT EXISTS (SELECT 1 FROM data WHERE source_id = %d);"
+                                    sid sid)))
+          (setq removed (1+ removed)))))
+    (when (> removed 0) (ordo-index--bump-write-generation))
+    removed))
+
+(defun ordo-watch--drop-gone (path)
+  "Remove the sources of PATH, a file that no longer exists.
+Every collection holding data for PATH loses it, each through
+`ordo-watch--drop-departed': the file is gone for all of them.  Return
+how many sources went.
+
+Nothing is removed unless PATH's own directory is there and has
+something in it.  A missing or empty directory is what an unmounted
+disk or a sync folder that has not caught up looks like, anywhere below
+a collection root, and every path under it reads as deleted; removing
+them would empty the index of that tree until a full reindex.  The cost
+of the guard is that a directory deleted on purpose, or emptied of its
+last file, keeps its sources until the next full reindex prunes them."
+  (let ((dir (file-name-directory path))
+        (removed 0))
+    (when (and (file-directory-p dir)
+               (directory-files dir nil directory-files-no-dot-files-regexp t 1))
+      (pcase-dolist (`(,name)
+                     (sqlite-select
+                      (ordo-db)
+                      (format "SELECT DISTINCT c.name FROM collections c
+                               JOIN data d ON d.collection_id = c.id
+                               JOIN sources s ON s.id = d.source_id
+                               WHERE s.path = %s AND s.kind IN ('file', 'org-node');"
+                              (ordo--sql-quote path))))
+        (setq removed (+ removed (ordo-watch--drop-departed path name nil nil)))))
+    removed))
+
+(defun ordo-watch--reindex-sources (sources collection paths)
+  "Index SOURCES, which PATHS yielded, into COLLECTION without blocking.
 Drives `ordo--reindex-async-collection', the same bounded queue `M-x
 ordo-reindex-all' uses: at most `ordo-index-max-in-flight' embedding
 requests are outstanding for THIS run, and a save or idle tick returns
@@ -150,15 +256,28 @@ collection's changed paths are dispatched together (see
 `ordo-watch--reindex-paths') rather than one run each.
 
 SOURCES must all belong to COLLECTION -- `ordo--reindex-async-collection'
-resolves one collection id for the batch."
+resolves one collection id for the batch.  PATHS stay in
+`ordo-watch--pending' until the run finishes; those that changed again
+meanwhile are then re-indexed."
   (when (< ordo-index-max-in-flight 1)
     (user-error "ordo: `ordo-index-max-in-flight' is %s; the watcher would \
 never embed (it must be at least 1)" ordo-index-max-in-flight))
+  (dolist (path paths) (puthash path 'running ordo-watch--pending))
   (ordo--reindex-async-collection
    (list :cancelled nil)
    collection (ordo--collection-id collection)
    sources (length sources)
-   (lambda (&rest _) nil)))
+   (lambda (&rest _)
+     ;; `again' also marks a path a sweep merely looked at while this run
+     ;; was outstanding: its recorded hash was still the old one then.  Only
+     ;; a path that differs from what this run wrote goes round again.
+     (let ((again (seq-filter (lambda (path)
+                                (and (eq (gethash path ordo-watch--pending) 'again)
+                                     (file-readable-p path)
+                                     (ordo-file-changed-p path)))
+                              paths)))
+       (dolist (path paths) (remhash path ordo-watch--pending))
+       (when again (ordo-watch--reindex-paths again))))))
 
 (defun ordo-watch--reindex-paths (paths)
   "Re-index PATHS, one async run per collection.
@@ -170,52 +289,62 @@ or a sync touching two hundred watched files would spawn hundreds of
 concurrent embedding subprocesses, the exact thing the bound exists to
 prevent.  One run per collection per tick keeps it real.
 
+A path waits rather than racing: while an asynchronous
+`ordo-reindex-all' runs it goes to `ordo-watch--deferred', and while its
+own earlier watcher run is outstanding it is marked in
+`ordo-watch--pending'.  Sources a path no longer yields are deleted; see
+`ordo-watch--drop-departed'.
+
 Returns how many paths produced sources, matching the sweep's own count
-(an org file is one path however many nodes it yields)."
+\(an org file is one path however many nodes it yields)."
   (let ((by-collection (make-hash-table :test 'equal))
         (order nil)
         (handled 0))
-    (dolist (path paths)
-      (when-let* ((path (and (file-readable-p path) (expand-file-name path)))
-                  (collection (ordo-watch--collection-for path))
-                  (chunker (ordo-watch--chunker-for collection))
-                  ((memq chunker '(file org)))
-                  (sources (ordo-watch--sources-for path collection chunker)))
-        (unless (gethash collection by-collection) (push collection order))
-        (puthash collection (append (gethash collection by-collection) sources)
-                 by-collection)
-        (setq handled (1+ handled))))
-    (dolist (collection (nreverse order))
-      (let ((sources (gethash collection by-collection)))
-        (if ordo-watch-async
-            (ordo-watch--reindex-sources sources collection)
-          (ordo-watch--dispatch-sync sources collection))))
+    (if ordo--reindex-async-active
+        (dolist (path paths) (cl-pushnew path ordo-watch--deferred :test #'equal))
+      (setq paths (delete-dups (append ordo-watch--deferred paths))
+            ordo-watch--deferred nil)
+      (dolist (path paths)
+        (when-let* ((path (expand-file-name path))
+                    (collection (ordo-watch--collection-for path))
+                    (chunker (ordo-watch--chunker-for collection))
+                    ((memq chunker '(file org))))
+          (cond
+           ((gethash path ordo-watch--pending)
+            (puthash path 'again ordo-watch--pending))
+           ((not (file-exists-p path)) (ordo-watch--drop-gone path))
+           ;; Present but unreadable is not gone: leave it as it is.
+           ((not (file-readable-p path)) nil)
+           (t
+            (let ((sources (ordo-watch--sources-for path collection chunker)))
+              (ordo-watch--drop-departed path collection chunker sources)
+              (when sources
+                (unless (gethash collection by-collection) (push collection order))
+                (push (cons path sources) (gethash collection by-collection))
+                (setq handled (1+ handled))))))))
+      (dolist (collection (nreverse order))
+        (let* ((cells (reverse (gethash collection by-collection)))
+               (sources (apply #'append (mapcar #'cdr cells))))
+          (if ordo-watch-async
+              (ordo-watch--reindex-sources sources collection (mapcar #'car cells))
+            (dolist (s sources) (ordo-index-source s collection))))))
     handled))
 
 (defun ordo-watch-reindex-path (path &optional quiet)
   "Re-index PATH if ordo indexes the directory it lives in.
 Returns the collection it was indexed into, or nil.  Only `file' and
-`org' collections are touched: those are the mutable kinds.
+`org' collections are touched: those are the mutable kinds.  This is
+`ordo-watch--reindex-paths' for one path.
 
 Whether the embedding blocks Emacs is `ordo-watch-async''s decision:
 non-nil (the default) routes through `ordo-watch--reindex-sources' so
 the save hook can return immediately, nil uses the synchronous
 `ordo-index-source' so a scripted caller sees the write complete before
 this function returns."
-  (when-let* ((path (and path (expand-file-name path)))
-              ((file-readable-p path))
-              (collection (ordo-watch--collection-for path))
-              (chunker (ordo-watch--chunker-for collection))
-              ((memq chunker '(file org)))
-              (sources (ordo-watch--sources-for path collection chunker)))
-    (if ordo-watch-async
-        (ordo-watch--reindex-sources sources collection)
-      (ordo-watch--dispatch-sync sources collection))
+  (when (and path (> (ordo-watch--reindex-paths (list path)) 0))
     (unless quiet
-      (message "ordo: reindexing %s (%d source%s)"
-               (file-name-nondirectory path) (length sources)
-               (if (= 1 (length sources)) "" "s")))
-    collection))
+      (message "ordo: reindexing %s" (file-name-nondirectory path)))
+    (ordo-watch--collection-for path)))
 
 (defun ordo-watch--after-save ()
   "Re-index this buffer's file when ordo knows it."
@@ -263,9 +392,12 @@ simply means the next idle period retries."
                    ;; set, not one call each: it dispatches one async run per
                    ;; collection, so the embedding fan-out stays bounded by
                    ;; `ordo-index-max-in-flight' however many files moved.
+                   ;; A path that no longer exists goes too: its sources are
+                   ;; removed (see `ordo-watch--drop-gone').
                    (changed (seq-filter
                              (lambda (p)
-                               (and (file-readable-p p) (ordo-file-changed-p p)))
+                               (or (not (file-exists-p p))
+                                   (and (file-readable-p p) (ordo-file-changed-p p))))
                              batch))
                    (refreshed (if changed (ordo-watch--reindex-paths changed) 0)))
               (setq ordo-watch--sweep-offset (+ ordo-watch--sweep-offset (length batch)))

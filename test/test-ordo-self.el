@@ -206,6 +206,32 @@ CALLS is every verdict the callback saw, oldest first."
       (should (equal "pass" (plist-get final :test)))
       (should (equal "changes an existing test: test/test-demo.el" (plist-get final :note))))))
 
+(ert-deftest ase-gate-outs-a-suite-that-runs-fewer-tests-than-the-tree-defines ()
+  "Exit 0 is not a pass when tests went missing: the fixture runner always
+reports one test, and the proposal's tree defines two."
+  (ase--with-repo
+    (let ((final (car (ase--gate (ase--diff ordo-self-repository
+                                            '(("test/test-more.el"
+                                               . "(ert-deftest ademo-two () (should t))\n")))))))
+      (should (equal "gated-out" (plist-get final :status)))
+      (should (equal "fail" (plist-get final :test)))
+      (should (equal "the suite ran 1 of the 2 tests the tree defines" (plist-get final :note))))))
+
+(ert-deftest ase-gate-needs-you-for-what-other-agents-run ()
+  (ase--with-repo
+    (let ((final (car (ase--gate (ase--diff ordo-self-repository '(("bin/ordo" . "#!/bin/sh\n")))))))
+      (should (equal "needs-you" (plist-get final :status)))
+      (should (equal "changes what other agents run or read: bin/ordo" (plist-get final :note))))))
+
+(ert-deftest ase-gate-judges-the-commit-and-not-the-working-tree ()
+  "An uncommitted edit in the checkout is not part of what an apply commits,
+so it is not part of what the gate measures either."
+  (ase--with-repo
+    (ase--write ordo-self-repository "ordo-demo.el" (ase--demo-returning 1 ";; FAILME\n"))
+    (let ((final (car (ase--gate (ase--diff ordo-self-repository
+                                            '(("README.org" . "* demo, edited\n")))))))
+      (should (equal "accepted" (plist-get final :status))))))
+
 (ert-deftest ase-gate-outs-a-diff-that-does-not-apply ()
   (ase--with-repo
     (let ((diff (ase--diff ordo-self-repository `(("ordo-demo.el" . ,(ase--demo-returning 2))))))
@@ -226,7 +252,8 @@ CALLS is every verdict the callback saw, oldest first."
   "The CODE argument of each baseline cache file the score gate asked for, newest first.")
 
 (defmacro ase--with-scores (base cand &rest body)
-  "Run BODY with the score batch answering BASE for the baseline and CAND."
+  "Run BODY with the score batch answering BASE for the baseline and CAND.
+BASE and CAND stand for graded scores: the grading itself is stubbed out."
   (declare (indent 2))
   `(let ((orig (symbol-function 'ordo-loop--start))
          (ordo-eval-set-file (expand-file-name "test/fixtures/eval-set-sample.eld" ase-root)))
@@ -238,6 +265,7 @@ CALLS is every verdict the callback saw, oldest first."
                                     ordo-loop-scratch-directory)))
                ((symbol-function 'ordo-eval--better-p)
                 (lambda (a b) (> (car a) (car b))))
+               ((symbol-function 'ordo-loop--score) #'identity)
                ((symbol-function 'ordo-loop--start)
                 (lambda (name command callback &optional env)
                   (let ((driver (and (member "-l" command)
@@ -246,8 +274,9 @@ CALLS is every verdict the callback saw, oldest first."
                     (if (not driver)
                         (funcall orig name command callback env)
                       (with-temp-file (concat driver ".result")
-                        (prin1 (if (string-match-p "/candidate-[^/]*/driver-" driver)
-                                   ,cand ,base)
+                        (prin1 (list :ok t :rankings
+                                     (if (string-match-p "/candidate-[^/]*/driver-" driver)
+                                         ,cand ,base))
                                (current-buffer)))
                       (funcall callback 0 "")
                       nil)))))
@@ -293,6 +322,18 @@ against arms cached from the code before it."
         (should (stringp first))
         (should (equal first second))
         (should-not (equal second third))))))
+
+(ert-deftest ase-the-baseline-is-the-gated-commit-and-not-the-working-tree ()
+  "The proposal is scored from an export of HEAD, so the baseline must be too."
+  (ase--with-repo
+    (ase--commit ordo-self-repository `(("ordo-search.el" . ,(ase--search 1))))
+    (let ((base '(:ok t :objective (0.50) :agrees (45 45) :folds (0.5 0.5 0.5 0.5 0.5)))
+          (ase--baseline-codes nil))
+      (ase--score base base)
+      (ase--write ordo-self-repository "ordo-search.el" (ase--search 7))
+      (should (equal "accepted" (plist-get (ase--score base base) :status)))
+      (should (equal (car ase--baseline-codes) (cadr ase--baseline-codes)))
+      (should (ase--no-scratch-left)))))
 
 (ert-deftest ase-a-retrieval-proposal-the-offline-fusion-disagrees-with-is-gated-out ()
   (ase--with-repo
@@ -646,7 +687,7 @@ Return the session once its proposal has a final verdict."
   "Press `A' on SESSION's newest proposal and wait for every step to finish."
   (let ((state (ordo-self--state session)))
     (funcall (plist-get (car (last (ase--proposals session))) :act) 'apply)
-    (ordo-test-wait-until (lambda () (not (or (plist-get state :applying)
+    (ordo-test-wait-until (lambda () (not (or ordo-self--applying
                                              (plist-get state :taking))))
                          30)))
 
@@ -689,6 +730,71 @@ RUNNING is what `server-running-p' returns."
         (should (string-search (format "Applied as %s and reloaded: ordo-demo.el" head)
                                (ase--notices session)))
         (should (string-empty-p (ase--git (ordo-session-project session) "diff" "HEAD")))))))
+
+(ert-deftest ase-apply-checks-the-verdict-itself ()
+  "The chat buffer decides whether to draw the key; this file decides whether
+it works, because this file is one a proposal cannot change."
+  (ase--with-self
+    (ase--with-held-gates calls
+      (let ((session (ase--self-session))
+            (head (ase--git ordo-self-repository "rev-parse" "HEAD")))
+        (ase--write (ordo-session-project session) "ordo-demo.el" (ase--demo-returning 2))
+        (ase--turn session)
+        (ordo-test-wait-until (lambda () calls))
+        (funcall (cdar calls) '(:status "gated-out"))
+        (cl-letf (((symbol-function 'ordo-chat--proposal-applicable-p) (lambda (_) t)))
+          (should-error (ordo-self-apply session (plist-get (car (ase--proposals session)) :id))
+                        :type 'user-error))
+        (should (equal head (ase--git ordo-self-repository "rev-parse" "HEAD")))))))
+
+(ert-deftest ase-a-signal-while-starting-an-apply-leaves-no-lock ()
+  (ase--with-self
+    (let ((session (ase--accepted-proposal `(("ordo-demo.el" . ,(ase--demo-returning 2))))))
+      (cl-letf (((symbol-function 'make-temp-file) (lambda (&rest _) (error "disk full"))))
+        (should-error (ordo-self-apply session (plist-get (car (last (ase--proposals session)))
+                                                          :id))))
+      (should-not ordo-self--applying))))
+
+(ert-deftest ase-one-apply-at-a-time-for-the-whole-checkout ()
+  "Two applies interleaved would each read the other's commit as its own."
+  (ase--with-self
+    (let ((session (ase--accepted-proposal `(("ordo-demo.el" . ,(ase--demo-returning 2)))))
+          (head (ase--git ordo-self-repository "rev-parse" "HEAD"))
+          (ordo-self--applying t))
+      (should-error (funcall (plist-get (car (last (ase--proposals session))) :act) 'apply)
+                    :type 'user-error)
+      (should (equal head (ase--git ordo-self-repository "rev-parse" "HEAD"))))))
+
+(ert-deftest ase-reload-skips-a-file-this-emacs-never-loaded ()
+  "`ordo-serve.el' is for the daemon; loading it here because a proposal
+touched it would install the daemon's display rule in the interactive Emacs."
+  (ase--with-self
+    (ase--write ordo-self-repository "ordo-never.el"
+                "(defun ase--never-loaded () t)\n(provide 'ordo-never)\n")
+    (should-not (ordo-self--reload '("ordo-never.el")))
+    (should-not (fboundp 'ase--never-loaded))
+    (should-not (featurep 'ordo-never))))
+
+(ert-deftest ase-reload-does-not-depend-on-the-order-of-the-files ()
+  "The diff lists files by name.  A file loaded before the one that defines
+its macro would keep the old expansion."
+  (ase--with-self
+    (let ((write (lambda (n)
+                   (ase--write ordo-self-repository "ordo-zz.el"
+                               (format "(defmacro ase--zz () %d)\n(provide 'ordo-zz)\n" n)))))
+      (unwind-protect
+          (progn
+            (funcall write 1)
+            (ase--write ordo-self-repository "ordo-aa.el"
+                        "(require 'ordo-zz)\n(defun ase--aa () (ase--zz))\n(provide 'ordo-aa)\n")
+            (let ((load-path (cons ordo-self-repository load-path)))
+              (load (expand-file-name "ordo-aa.el" ordo-self-repository) nil t t)
+              (should (= 1 (ase--aa)))
+              (funcall write 2)
+              (should-not (ordo-self--reload '("ordo-aa.el" "ordo-zz.el")))
+              (should (= 2 (ase--aa)))))
+        (ignore-errors (unload-feature 'ordo-aa t))
+        (ignore-errors (unload-feature 'ordo-zz t))))))
 
 (ert-deftest ase-the-commit-message-carries-the-verdict ()
   (ase--with-self
@@ -749,6 +855,8 @@ RUNNING is what `server-running-p' returns."
         (should (equal "apply-failed" (plist-get row :status)))
         (should (string-search "boom" (plist-get row :note))))
       (should (string-match-p "Not applied: .*boom.*reverted" (ase--notices session)))
+      ;; Loading the old file does not take back what the failed load added.
+      (should (string-match-p "restart Emacs" (ase--notices session)))
       (should-not (plist-get (car (last (ase--proposals session))) :applied)))))
 
 (ert-deftest ase-a-retrieval-file-is-reloaded-in-the-daemon ()
@@ -898,13 +1006,31 @@ RUNNING is what `server-running-p' returns."
       (should (equal head (ase--git ordo-self-repository "rev-parse" "HEAD")))
       (should (equal "" (ase--git ordo-self-repository "status" "--porcelain"))))))
 
-(ert-deftest ase-apply-leaves-a-worktree-with-newer-changes ()
+(ert-deftest ase-apply-moves-the-worktree-and-keeps-newer-edits ()
+  "An edit made after the proposal survives as a change against the new commit."
   (ase--with-self
     (let* ((session (ase--accepted-proposal `(("ordo-demo.el" . ,(ase--demo-returning 2)))))
            (wt (ordo-session-project session)))
       (ase--write wt "ordo-demo.el" (ase--demo-returning 3))
       (ase--apply session)
       (should (equal "applied" (plist-get (ase--applied-row session) :status)))
+      (should (equal (ase--git ordo-self-repository "rev-parse" "HEAD")
+                     (ase--git wt "rev-parse" "HEAD")))
+      (should (string-search "() 3)" (with-temp-buffer
+                                       (insert-file-contents (expand-file-name "ordo-demo.el" wt))
+                                       (buffer-string))))
+      (should (string-search "-(defun ordo-demo-value () 2)" (ase--git wt "diff" "HEAD"))))))
+
+(ert-deftest ase-apply-leaves-a-worktree-with-newer-staged-changes ()
+  (ase--with-self
+    (let* ((session (ase--accepted-proposal `(("ordo-demo.el" . ,(ase--demo-returning 2)))))
+           (wt (ordo-session-project session))
+           (head (ase--git wt "rev-parse" "HEAD")))
+      (ase--write wt "ordo-demo.el" (ase--demo-returning 3))
+      (ase--git wt "add" "-A")
+      (ase--apply session)
+      (should (equal "applied" (plist-get (ase--applied-row session) :status)))
+      (should (equal head (ase--git wt "rev-parse" "HEAD")))
       (should (string-search "() 3)" (with-temp-buffer
                                        (insert-file-contents (expand-file-name "ordo-demo.el" wt))
                                        (buffer-string))))

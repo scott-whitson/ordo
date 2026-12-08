@@ -48,11 +48,6 @@
   "Face for the thought level shown in the mode-line and header."
   :group 'ordo-faces)
 
-(defface ordo-container-indicator
-  '((t :inherit font-lock-constant-face))
-  "Face for the container indicator shown in the mode-line."
-  :group 'ordo-faces)
-
 (defface ordo-buffer-name
   '((t :inherit font-lock-variable-name-face))
   "Face for the buffer name shown in the header."
@@ -79,11 +74,6 @@
 (defface ordo-chat-session-directory
   '((t :inherit font-lock-string-face))
   "Face for a session's working directory."
-  :group 'ordo-faces)
-
-(defface ordo-session-date
-  '((t :inherit font-lock-comment-face))
-  "Face for a session's date."
   :group 'ordo-faces)
 
 
@@ -147,11 +137,6 @@ listing descriptions and usage readouts."
 Used for command, capability, config option, model and mode names."
   :group 'ordo-faces)
 
-(defface ordo-list-value
-  '((t :inherit font-lock-constant-face))
-  "Face for a config option's current value in a listing."
-  :group 'ordo-faces)
-
 
 ;;; Prompt and input
 
@@ -182,26 +167,6 @@ Used for command, capability, config option, model and mode names."
 
 
 ;;; Viewport
-
-(defface ordo-viewport-prompt
-  '((t :inherit font-lock-doc-face))
-  "Face for the prompt echoed in a viewport."
-  :group 'ordo-faces)
-
-(defface ordo-viewport-status-edit
-  '((t :inherit success))
-  "Face for the viewport edit status indicator."
-  :group 'ordo-faces)
-
-(defface ordo-viewport-status-busy
-  '((t :inherit warning))
-  "Face for the viewport busy status indicator."
-  :group 'ordo-faces)
-
-(defface ordo-viewport-status-view
-  '((t :inherit default))
-  "Face for the viewport view status indicator."
-  :group 'ordo-faces)
 
 
 ;;; Diff

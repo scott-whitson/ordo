@@ -249,9 +249,13 @@ Every member gets an `ordo-test-backend'."
     (let ((id (ordo-crew-queue-create root "human" :title "Bundle it" :owner "owner@my-app")))
       (ordo-crew-queue-claim root "owner@my-app" id)
       (ordo-crew-queue-checkpoint root "owner@my-app" id "gate running | next: read the GATE line"))
-    (let ((ordo-crew-runs-function (lambda (_) nil)))
+    (let ((ordo-crew-runs-function (lambda (_) nil))
+          (ordo-crew-run-claim-regexp "\\bgate running\\b"))
       (should (equal (ordo-crew-health root)
-                     '(stalled . "Bundle it: owner@my-app says a run is in progress, but none is alive"))))))
+                     '(stalled . "Bundle it: owner@my-app says a run is in progress, but none is alive"))))
+    ;; No project has said what a claimed run looks like: nothing is read into it.
+    (let ((ordo-crew-runs-function (lambda (_) nil)))
+      (should-not (string-match-p "a run is in progress" (cdr (ordo-crew-health root)))))))
 
 (ert-deftest crew-health-a-busy-owner-with-an-old-claim-is-still-working ()
   "A checkpoint left over while the owner works on is not a dead run."
@@ -421,5 +425,85 @@ Call it after the status is set: a status change counts as activity."
         (ordo-crew--watch))
       (should (null (ordo-crew--get s :pending)))
       (should (= (- (length (ordo-test-backend-methods (ordo-session-backend s) 'prompt)) before) 1)))))
+
+;;; Review of 2026-12-07
+
+(ert-deftest crew-a-member-long-at-a-permission-prompt-is-blocked-not-stuck ()
+  "It waits on the human; \"cancel its turn\" would deny the prompt."
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (crew-list-test--status root "owner@my-app" 'blocked)
+    (crew-list-test--quiet root "owner@my-app" 56)
+    (should-not (ordo-crew--member-stuck (ordo-crew-member-session "owner@my-app" root)))
+    (should (eq (ordo-crew-member-status "owner@my-app" root) 'needs-you))))
+
+(ert-deftest crew-status-segment-is-red-when-the-queue-cannot-be-read ()
+  "Unsaved edits in the queue buffer stop every member; the dot vanished."
+  (crew-list-test--with root
+    (setq ordo-crew--health-cache nil)
+    (ordo-crew-start root '("owner"))
+    (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")
+    (setq ordo-crew--health-cache nil)
+    (with-current-buffer (find-buffer-visiting (ordo-crew-queue-file root))
+      (goto-char (point-max))
+      (insert "typed by hand\n")
+      (let ((dot (ordo-crew-status-segment)))
+        (set-buffer-modified-p nil)
+        (should (eq (get-text-property 0 'face dot) 'ordo-crew-health-stalled))
+        (should (string-match-p "unsaved edits" (get-text-property 0 'help-echo dot)))))))
+
+(ert-deftest crew-live-runs-scan-rarely-and-only-when-asked-for ()
+  "The scan reads every process, and the health dot asks on each redraw."
+  (crew-list-test--with root
+    (let ((scans 0) (ordo-crew--runs-cache nil))
+      (cl-letf (((symbol-function 'ordo-crew--scan-runs)
+                 (lambda (_) (setq scans (1+ scans)) '(("owner@my-app" . "run")))))
+        (let ((ordo-crew-run-regexp nil))
+          (should-not (ordo-crew--live-runs root)))
+        (should (= scans 0))
+        (let ((ordo-crew-run-regexp "check\\.sh"))
+          (should (ordo-crew--live-runs root))
+          (should (ordo-crew--live-runs root)))
+        (should (= scans 1))))))
+
+;;; Send-back of 2026-12-08
+
+(ert-deftest crew-health-a-run-started-since-the-last-scan-is-not-dead ()
+  "The cached scan fed the dead-run check, so a new run read stalled for 30 s."
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (let ((id (ordo-crew-queue-create root "human" :title "Bundle it" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-checkpoint root "owner@my-app" id "gate running"))
+    (let ((ordo-crew-run-regexp "check\\.sh")
+          (ordo-crew-run-claim-regexp "\\bgate running\\b")
+          (ordo-crew--runs-cache (list (cons root (cons (time-subtract nil 10) nil)))))
+      (cl-letf (((symbol-function 'ordo-crew--scan-runs)
+                 (lambda (_) '(("owner@my-app" . "run in progress, 0 min")))))
+        (should (equal (ordo-crew-health root)
+                       '(working . "owner@my-app run in progress, 0 min")))))))
+
+(ert-deftest crew-health-a-run-dead-since-before-the-scan-is-not-rescanned ()
+  "Each redraw rescanned every process while a dead run persisted."
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (let ((id (ordo-crew-queue-create root "human" :title "Bundle it" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-checkpoint root "owner@my-app" id "gate running")
+      ;; The checkpoint was written ten minutes ago.
+      (ordo-crew--with-queue root
+        (ordo-crew--goto id)
+        (when (re-search-forward "^- \\(\\[[^]]+\\]\\) checkpoint by " nil t)
+          (replace-match (format-time-string "[%Y-%m-%d %a %H:%M]" (time-subtract nil 600))
+                         t t nil 1))))
+    (let ((ordo-crew-run-regexp "check\\.sh")
+          (ordo-crew-run-claim-regexp "\\bgate running\\b")
+          (scans 0))
+      (cl-letf (((symbol-function 'ordo-crew--scan-runs)
+                 (lambda (_) (setq scans (1+ scans)) nil)))
+        (dotimes (_ 3)
+          (setq ordo-crew--runs-cache (list (cons root (cons (time-subtract nil 5) nil))))
+          (should (eq (car (ordo-crew-health root)) 'stalled)))
+        (should (= scans 0))))))
 
 ;;; test-ordo-crew-list.el ends here

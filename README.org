@@ -16,11 +16,9 @@ ordo is a fork of [[http://github.com/s-kostyaev/elisa][ELISA]] by Sergey Kostya
 
 With the default configuration, query-time retrieval makes no outbound
 *internet* requests: embeddings use a local [[https://ollama.com][Ollama]] instance
-and ~ordo-reranker-enabled~ is nil, so no reranker request is made. A custom
-~ordo-embeddings-provider~ may be remote, and enabling the reranker can POST to
-whatever ~ordo-reranker-url~ names; both are loopback by default (Ollama on
-~localhost:11434~, the reranker's default ~ordo-reranker-url~ is
-~http://127.0.0.1:8787/~), but a non-loopback setting is not local-only. The
+and nothing else is contacted. A custom ~ordo-embeddings-provider~ may be
+remote; the default is loopback (Ollama on ~localhost:11434~), but a
+non-loopback setting is not local-only. The
 keyword arm (for example, ~bin/ordo search ... --arm keyword~) skips embedding
 calls entirely. There is no web search or remote document-conversion service
 built into the package.
@@ -31,7 +29,9 @@ build fetches from ~cache.nixos.org~ (and, if not already cached, a
 Home-Manager revision from GitHub) over the network -- see
 ~ordo-source-nixopt.el~. This is a one-time-per-revision cache fetch,
 not an evaluation, but it is real outbound traffic, and it is the
-exception to the "no internet" claim above.
+exception to the "no internet" claim above. ~M-x ordo-reindex-all~ runs the build
+as a subprocess, so Emacs stays usable while it fetches; the synchronous
+reindex, ~ordo-index-plan-census~ and ~ordo-eval-plan-sources~ wait for it.
 
 ** Data sources
 
@@ -102,8 +102,8 @@ document".
 ~mcp~ starts a local stdio MCP server. It exposes the same five read-only
 operations -- search, preview, scopes, stats, and lifecycle -- to an MCP
 client as a local subprocess. The subprocess itself has no URL or cloud
-dependency, but a search using a custom remote embedding provider or an
-enabled remote reranker follows that provider's network behavior; the
+dependency, but a search using a custom remote embedding provider follows
+that provider's network behavior; the
 keyword arm skips embedding calls. See [[file:docs/mcp.md][docs/mcp.md]] for
 the configuration example and the retrieved-data trust boundary.
 
@@ -163,8 +163,9 @@ status:
 Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 
 - ~c~ starts a new session, in the project of the row at point.
-- ~RET~ opens the session at point in the main window. On a ~done~ session it
-  resumes the agent first. On a start row it starts a session; with ~C-u~ it asks
+- ~RET~ opens the session at point in the main window. On a ~done~ or ~failed~
+  session it resumes the agent first, and prompts still queued on a ~failed~
+  session are sent once the agent is ready. On a start row it starts a session; with ~C-u~ it asks
   for the agent and model first.
 - ~R~ renames the session at point; the prompt offers the current title, and
   the row, the transcript, and an open chat buffer's name and header all follow.
@@ -173,7 +174,10 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   its ~sessions~ index entries go with it. A session whose agent is still
   running is refused: press ~k~ first.
 - ~k~ ends the session at point, after you confirm.
-- ~g~ redraws the pane.
+- ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
+  transcripts the pane does not list yet.
+
+While an agent streams, the pane redraws at most once a second.
 
 Keys in a chat buffer. Type your prompt after ~Claude>~ or ~Pi>~ at the bottom
 of the buffer:
@@ -255,14 +259,18 @@ cancelled.
 
 ordo writes each session as a markdown transcript, one file per session, in
 ~ordo-session-directory~ (default ~$XDG_DATA_HOME/ordo/sessions~, usually
-~~/.local/share/ordo/sessions~). It saves when a turn ends and when the session
-ends, together with a row in the database that the pane lists from.
+~~/.local/share/ordo/sessions~). It saves when you send a prompt, when a turn
+ends, when the session ends and when Emacs exits, together with a row in the
+database that the pane lists from. If Emacs crashes during a turn, the
+transcript holds the prompt and lacks the answer that was being streamed.
 
 A transcript is a session even when the database has no row for it: one written
-by an older ordo, or copied into the directory. Each time the pane is drawn it
-reads the directory's own ~*.md~ files, once, and registers any it does not
-know, taking the title, the project, the backend and the start time from the
-transcript's own header. Such a session shows in the pane like any other, and
+by an older ordo, or copied into the directory. When the pane is drawn and the
+directory has changed since it was last read, ordo reads the directory's own
+~*.md~ files, once, and registers any it does not know, taking the title, the
+project, the backend and the start time from the transcript's own header. A
+file edited in place does not change the directory, so press ~g~ after making
+one a transcript by hand. Such a session shows in the pane like any other, and
 renaming it or ending it writes the row it was missing. Nothing below the
 directory is read, so the ~images~ directory, the dotted ~.trash~ and any other
 subdirectory hold no session, and a file whose header does not parse is left
@@ -279,10 +287,15 @@ in the transcript, and once indexed it is searchable and can reach a model that
 searches ordo. Keep the directory private, and do not enable the collection on a
 machine where that matters.
 
-~RET~ on a ~done~ session, including one loaded from the database after a
-restart, starts its agent again. If the agent offers ACP ~session/load~, ordo
-replays the stored conversation into the chat. Otherwise it stops the agent
-and opens the saved transcript read-only.
+~RET~ on a ~done~ or ~failed~ session, including one loaded from the database
+after a restart, starts its agent again. If the agent offers ACP
+~session/load~, ordo replays the stored conversation into the chat. Otherwise
+it stops the agent and opens the saved transcript read-only.
+
+A resume never shortens the stored transcript. When the replay holds at least
+as many of your and the agent's messages as the file, ordo rewrites the file
+from the replay. When it holds fewer, as after an agent compacted its history,
+ordo keeps the file and appends the turns that follow.
 
 A session opened from storage whose conversation the chat does not otherwise
 show falls back to its transcript, and so says where the conversation left off:
@@ -300,31 +313,66 @@ A self-improvement session is an agent session that changes ordo itself. Start
 one with ~I~ in the pane or ~M-x ordo-self-new~. The agent works in a detached
 git worktree of the checkout, under ~ordo-self-worktree-directory~
 (=~/.cache/ordo/self/= by default). Each time the agent goes idle, the
-worktree's diff against ~HEAD~ is a proposal, and ordo gates it:
+worktree's diff against ~HEAD~ is a proposal, and ordo gates it. The gate
+exports the commit the checkout is on, applies the diff to that copy, and
+judges the result. Uncommitted work in the checkout is not part of it.
 
-| Proposal touches  | Accepted when                                                     |
+| Proposal touches  | Eligible when                                                     |
 |-------------------+-------------------------------------------------------------------|
 | No retrieval file | the static and test gates pass                                    |
 | A retrieval file  | the static and test gates pass, and the score shows no regression |
 
-A proposal that touches ~ordo-loop.el~, ~test/run.sh~, the test helpers or a
-grader symbol is refused. One that changes or deletes an existing test is
-~needs-you~: it runs every gate, then waits for your approval.
+A verdict makes a proposal eligible. Nothing is applied until you press ~A~.
+The suite gate catches mistakes; reading the diff before you press ~A~ remains
+the control against a hostile proposal, because the suite's result is printed
+by a process that has loaded the proposal's code.
+
+The proposal's code runs under bubblewrap with a cleared environment, and
+only the score gate has the network. Every
+file in the copy is read-only in there, so the code cannot change the test runner, the helpers, a
+test or its own source while a gate runs. The test gate fails when a suite
+skips itself or when the run counts fewer tests than the tree defines. For
+the score, the baseline is an export of the same commit, and the proposal's
+code receives the questions without their expected answers and returns ranked
+ids. Your Emacs looks the ids up in the index and
+computes every number.
+
+| Proposal                                                              | Verdict     |
+|-----------------------------------------------------------------------+-------------|
+| touches ~ordo-loop.el~, ~ordo-self.el~, ~test/run.sh~, a test helper  | ~refused~   |
+| or ~test/stub-embedder.el~, adds an =.elc= file, or changes a line    |             |
+| that names a grader symbol                                            |             |
+| touches a symbolic link                                               | ~refused~   |
+| changes an existing file under =test/= in any way except by adding a  | ~needs-you~ |
+| newly named ~ert-deftest~ whose keyword values are constants          |             |
+| adds a file under =test/= that is not =test/test-*.el=                | ~needs-you~ |
+| changes a file under =bin/= or =crew/=                                | ~needs-you~ |
+| changes a line that names an ~ordo-loop-~ or ~ordo-self-~ symbol      | ~needs-you~ |
+| changes a line of a non-test =.el= file that names an ~ert-~ symbol,  | ~needs-you~ |
+| ~kill-emacs~ or ~noninteractive~                                      |             |
+
+A ~needs-you~ proposal runs every gate, then waits for your approval. A gate
+process that runs longer than 30 minutes is killed, and the proposal is
+~gated-out~.
 
 On a proposal in the chat buffer, ~RET~ shows the diff, ~a~ approves a
 ~needs-you~ proposal, and ~A~ applies an accepted or approved one. ~A~ works
-only while the session is idle, and refuses when the checkout has uncommitted
-changes to the proposal's files. It then:
+only while the session is idle and no other proposal is being applied, and
+refuses when the checkout has uncommitted changes to the proposal's files. It
+then:
 
 1. applies the diff to the checkout with ~git apply --index~;
 2. commits only those files, as =self: TITLE=, with the gate verdict in the body;
-3. loads each changed root-level =.el= file into this Emacs, and each
-   retrieval file into the ~ordo~ daemon when it runs;
-4. marks the journal row ~applied~ and resets the worktree to the new commit.
+3. reloads each changed root-level =.el= file that this Emacs has already
+   loaded, and each retrieval file that the ~ordo~ daemon has loaded;
+4. marks the journal row ~applied~ and checks the worktree out at the new
+   commit. Edits the agent made after the proposal stay in the worktree.
 
 If the commit fails, ordo takes the patch back out. If a reload fails, ordo
 reverts the commit and reloads the previous files, and the row says
-~apply-failed~. To undo an applied proposal later, ~git revert~ its commit.
+~apply-failed~. Restart Emacs after that, because loading the previous files
+does not remove a definition, advice or hook that the failed load added. To
+undo an applied proposal later, ~git revert~ its commit.
 
 A changed ~defvar~ or ~defcustom~ default takes effect at the next restart,
 because ~load~ keeps a variable that is already bound. The interactive Emacs
@@ -351,9 +399,9 @@ decision is parked for you with the evidence attached. Each piece of work has
 one owner, and hand-offs are recorded in an Org file per project under
 ~ordo-crew-directory~, so they show up in your agenda. Members reach the queue
 through ~ordo crew-mcp~, which knows which session is calling (see
-[[file:docs/mcp.md][docs/mcp.md]]). An item that hands off, is done or is cancelled closes the
-ancestors it leaves with no open child of their own, so a chain of items does
-not leave finished work sitting in an owner's pending list to be redone.
+[[file:docs/mcp.md][docs/mcp.md]]). An item that is done or cancelled closes the unclaimed
+ancestors it leaves with no open work anywhere below them, so a chain of items
+does not leave finished work sitting in an owner's pending list to be redone.
 
 It is optional and needs no agent-shell: ordo's core loads without it. Load it
 with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick
@@ -364,12 +412,13 @@ session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
 ~crew/briefs/~.
 
-A claim is refused when the workspace is not on the item's recorded base: a
-dirty tree, a HEAD that does not descend from it, or a branch that is gone. A
-refused claim means the member stops and parks the item on you, with a question
-whose numbered options are land the blocking work and re-claim, proceed anyway,
-or cancel the item -- it does not work in the tree and leave the item pending
-with its work done.
+A claim is refused when the member's working directory is not on the item's
+recorded base: a dirty tree, a HEAD that does not descend from it, or a branch
+that is gone. A refused claim means the member stops and parks the item on you,
+with a question whose numbered options are to put the workspace back on the
+base and have it re-claim, or to cancel the item -- it does not work in the
+tree and leave the item pending with its work done. Your answer returns the
+item to pending, so the re-claim passes the same check.
 
 A member does not start degraded. A role or member ~:brief~, or
 ~ordo-crew-protocol~, written as an absolute file name that cannot be read
@@ -386,8 +435,7 @@ once, instead of every member's first turn carrying a failed server.
 
 The retrieval engine does not require a chat model. The default embedding
 provider is local [[https://ollama.com][Ollama]] with ~nomic-embed-text~; callers may
-configure another, potentially remote, embedding provider. The optional
-reranker is a separate service and is disabled by default. Keyword-only
+configure another, potentially remote, embedding provider. Keyword-only
 retrieval skips embedding calls.
 
 Changing ~ordo-embeddings-provider~ to a model of a *different dimension*
@@ -539,8 +587,7 @@ ollama pull nomic-embed-text
 #+end_src
 
 Set ~ordo-embeddings-provider~ if the machine uses another provider.
-Retrieval never contacts a chat model; only ~ordo-agent-step~ does, at
-~ordo-agent-endpoint~.
+Retrieval never contacts a chat model.
 
 A llama.cpp ~llama-server~ started with ~--embedding~ also works, through
 its OpenAI-compatible API. The author's machine does this in
@@ -676,10 +723,8 @@ embedding per chunk: cost tracks characters more than chunks. Measured on the
 author's laptop (integrated GPU, =nomic-embed-text=, 2026-11-11), the
 asynchronous path embedded the 20,005-chunk vault in about six minutes and a
 227,000-chunk corpus is a run of a few hours. Count your own with
-~ordo-index-plan-census~ before starting one.
-~ordo-index-nixopt-cap~ and ~ordo-index-hmopt-cap~ can shrink this drastically
-for a quick first try -- set either to a small number like 300 before
-reindexing.
+~ordo-index-plan-census~ before starting one. For a quick first try, pass
+~ordo-reindex-all~ a short list of collections.
 
 Calling ~M-x ordo-reindex-all~ *interactively* instead runs the
 asynchronous path: it returns immediately and reports progress via
@@ -858,11 +903,9 @@ and provide their own writer.
 *** Migration from the prose interface
 
 The old prose commands ~ordo-ask~, ~ordo-ask-vault~, ~ordo-ask-options~, and
-~ordo-toggle-chat-model~ were removed. Use ~ordo-search-show~, ~ordo-tool-search~,
-or ~bin/ordo search~ for retrieval; the caller owns any prose response. The
-former ~ordo-ask-normalize-scope~ name remains as an obsolete compatibility alias
-for ~ordo-scope-normalize~ so existing callers can migrate without a silent
-break.
+~ordo-toggle-chat-model~ were removed. Use ~ordo-search-show~,
+~ordo-tool-search-filtered~, or ~bin/ordo search~ for retrieval; the caller owns
+any prose response. ~ordo-ask-normalize-scope~ is now ~ordo-scope-normalize~.
 #+END: ordo-migration-note
 
 *** Retrieval strategy and its knobs
@@ -904,22 +947,14 @@ roughly 0.2 ms/row -- both defaults are plain numbers, not magic
 constants, and are fair to argue with once your own corpus's size and
 your own patience for a slow query are on the table.
 
-Both actually take effect where the decision is made. ~ordo-find-similar~
-(what these two tune) runs inside a forked, ~emacs -Q~-equivalent child
-process (~async-start~, via ~ordo--async-do~), which never loads your
-init file, so any ~defcustom~ read there sees only its compiled-in
-default unless the parent explicitly captures the live value and hands
-it across with ~async-inject-variables~. ~ordo-knn-candidates~ and
-~ordo-scope-bruteforce-max~ are on that injection list, along with
-~ordo-limit~ and ~ordo-reranker-limit~ (read via ~ordo-get-limit~, which
-picks the retrieval candidate limit) and ~ordo-embedding-size~ (read when the
-child opens its own database connection, which it always does, having
-no cached one to inherit) -- so customizing any of these in your init
-file does change retrieval in the real, asynchronous path, not just in
-a synchronous call from ~M-:~. ~test/test-ordo-async-injection.el~
-guards this by walking the actual call graph the child runs and
-failing if some future callee reads a new tunable that isn't on the
-injection list.
+Both are read in the process that runs the query, so customizing them
+in your init file changes retrieval directly. The one retrieval job that
+runs in a forked, ~emacs -Q~-equivalent child is
+~ordo-async-recalculate-embeddings~ (~async-start~, via ~ordo--async-do~);
+that child never loads your init file, so the parent hands it the live
+values with ~async-inject-variables~, and
+~test/test-ordo-async-injection.el~ fails if a callee of the
+recalculation reads a tunable that is not on the injection list.
 
 ** Measuring retrieval
 
@@ -1021,9 +1056,7 @@ cutoff:
 : now          recall@3 0.42   recall@5 0.58   recall@10 0.79   26/33 questions
 
 The arms alone score 0.48/0.52/0.67 (vector) and 0.18/0.27/0.48 (BM25). The
-keyword arm is weak at the top of the list and useful further down, which is
-exactly the shape a reranker exists to fix -- ordo has that code path, disabled,
-and now has a way to find out whether it earns its service.
+keyword arm is weak at the top of the list and useful further down.
 
 Thirty-three questions cannot resolve anything finer than this. Growing the set
 is worth more than another sweep of the same one.
@@ -1031,8 +1064,10 @@ is worth more than another sweep of the same one.
 ** Freshness and lifecycle
 
 ~M-x ordo-freshness~ reports which collections have drifted from what is on
-disk, and ~ordo-tool-stats~ exposes freshness to external callers. ~ordo-watch-mode~
-keeps the mutable half current on its own.
+disk by hashing every mutable source. ~ordo-tool-stats~ exposes freshness to
+external callers from recorded modification times alone -- it is polled on the
+serving daemon's one thread, so it never reads a source and never reports
+~partial~. ~ordo-watch-mode~ keeps the mutable half current on its own.
 
 ~ordo-tool-lifecycle~ and ~bin/ordo lifecycle~ add a bounded, read-only report
 for missing indexed files, stale or absent freshness, phantom sources, and
@@ -1122,6 +1157,18 @@ indistinguishable from a directory not mounted yet or mid-sync, and deleting a
 whole collection is never the right answer to that ambiguity. Removing every
 file from a collection's directory therefore leaves its old content indexed
 until at least one indexable file returns.
+
+A pass where a file could not be read prunes nothing either, on both paths:
+the file is reported and skipped, and what was not read is not evidence of
+absence.
+
+Between full reindexes ~ordo-watch-mode~ removes the sources a changed file no
+longer yields -- an org heading that lost its ~:ID:~, a file emptied or newly
+ignored -- and the sources of a file that no longer exists, when its idle
+sweep reaches that path or ~ordo-watch-reindex-path~ is called on it. Emacs has
+no hook for a file deleted outside a save, so nothing removes it sooner. A
+collection whose directory is missing or empty loses nothing this way, for
+the same reason an empty walk is never pruned.
 
 ** Running the tests
 

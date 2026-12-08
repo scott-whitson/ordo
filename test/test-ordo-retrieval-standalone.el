@@ -68,7 +68,7 @@ retrieval assertions below use the keyword arm and never call embeddings."
                                   (plist-get (car sources) :chunk)))))))))
 
 (ert-deftest ars-the-tool-surface-returns-the-same-keyword-result ()
-  "`ordo-tool-search' returns parseable JSON for the indexed fixture."
+  "`ordo-tool-search-filtered' returns parseable JSON for the indexed fixture."
   (ordo-test-with-temp-db
    (ars--with-vault-fixture
     (lambda (path)
@@ -76,7 +76,7 @@ retrieval assertions below use the keyword arm and never call embeddings."
                  (lambda (&rest _)
                    (error "standalone test must not call Ollama"))))
         (let* ((out (ars--parse-json
-                     (ordo-tool-search "standalone keyword" "vault" 10 'keyword)))
+                     (ordo-tool-search-filtered "standalone keyword" "vault" 10 'keyword)))
                (results (alist-get 'results out))
                (first (car results))
                (passage (car (alist-get 'passages first))))
@@ -92,7 +92,7 @@ retrieval assertions below use the keyword arm and never call embeddings."
   "ordo-tool.el is how an outside agent reaches retrieval now.
 `ordo-search' is guarded behind consult and must not be asserted here;
 `ordo-search-show' is the unconditional entry point."
-  (should (fboundp 'ordo-tool-search))
+  (should (fboundp 'ordo-tool-search-filtered))
   (should (fboundp 'ordo-tool-scopes))
   (should (fboundp 'ordo-search-show)))
 

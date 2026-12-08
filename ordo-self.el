@@ -27,8 +27,9 @@
 ;; talking to the agent while it is gated.
 ;;
 ;; Nothing here waits on a process: git, the gates and emacsclient run
-;; through `ordo-loop--start'.  An applied proposal takes effect by `load',
-;; and a file it deletes goes again by `unload-feature'.
+;; through `ordo-loop--start'.  An applied proposal takes effect by `load'
+;; of each changed file this Emacs has already loaded, and a file it deletes
+;; goes again by `unload-feature'.
 
 ;;; Code:
 
@@ -101,13 +102,16 @@ With prefix argument ASK-BACKEND, choose the backend."
 ;;;; Candidates and their gate
 
 (defvar ordo-self--gates (make-hash-table :test #'equal)
-  "Session id to (:running BOOL :pending DIFF :last DIFF :taking BOOL :again BOOL
-:applying BOOL).
+  "Session id to (:running BOOL :pending DIFF :last DIFF :taking BOOL :again BOOL).
 :last is the diff most recently gated, and :pending the newest diff
 waiting for the running gate to finish.  :taking is set while git takes
 the candidate, and :again when a turn ended meanwhile, so the takes of
-one worktree never overlap and the newest state is always taken last.
-:applying is set while `ordo-self-apply' runs.")
+one worktree never overlap and the newest state is always taken last.")
+
+(defvar ordo-self--applying nil
+  "Non-nil while `ordo-self-apply' runs, for any session.
+One at a time for the whole checkout: two applies interleaved would each
+read the other's commit as its own.")
 
 (defun ordo-self--state (session)
   "Return SESSION's gate state, which callers change with `plist-put'."
@@ -244,7 +248,7 @@ A failed commit unapplies the patch, and a failed reload reverts the commit."
             (if finished
                 (message "ordo-self: after the apply: %s" note)
               (setq finished t)
-              (plist-put state :applying nil)
+              (setq ordo-self--applying nil)
               (ignore-errors (delete-file patch))
               (when (and status journal) (ordo-loop-journal-set-status journal status note))
               (ordo-self--notice session text))))
@@ -257,9 +261,12 @@ A failed commit unapplies the patch, and a failed reload reverts the commit."
             (let ((by-hand (lambda (why) (funcall fail (format "%s.  %s; revert %s by hand"
                                                                text why sha))))
                   (done (lambda (err)
-                          (funcall fail (concat text ".  The commit was reverted"
-                                                (and err (format ", but the ordo daemon did not \
-reload the previous files (%s); restart the ordo daemon" err)))))))
+                          ;; Loading the previous files does not take back a
+                          ;; definition, advice or hook the failed load added.
+                          (funcall fail (concat text ".  The commit was reverted; restart \
+Emacs, because a reload that failed part way cannot be undone"
+                                                (and err (format ".  The ordo daemon did not \
+reload the previous files either (%s); restart it too" err)))))))
               (ordo-self--git
                repo '("rev-parse" "HEAD")
                (lambda (head)
@@ -291,14 +298,19 @@ reload the previous files (%s); restart the ordo daemon" err)))))))
                     by-hand)))
                by-hand)))))
     (when (or (memq (ordo-session-status session) '(working needs-you))
-              (plist-get state :taking) (plist-get state :applying))
+              (plist-get state :taking))
       (user-error "Wait until the session is idle before applying"))
-    (unless (ordo-chat--proposal-applicable-p entry)
+    (when ordo-self--applying
+      (user-error "Another proposal is being applied"))
+    ;; Checked here as well as where the key is drawn, because this file is
+    ;; one a proposal cannot change.
+    (unless (ordo-self--applicable-p entry)
       (user-error "This proposal cannot be applied"))
     ;; Built first, so nothing that can signal runs between staging and committing.
     (setq msg (ordo-self--commit-message session entry))
-    (plist-put state :applying t)
+    ;; The lock last: a signal after it would refuse every later apply.
     (setq patch (make-temp-file "ordo-self-" nil ".patch" (plist-get entry :diff)))
+    (setq ordo-self--applying t)
     (ordo-self--git
      repo '("rev-parse" "HEAD")
      (lambda (head)
@@ -338,7 +350,7 @@ end another turn to gate it again"))
                                          (format "Applied as %s and reloaded: %s"
                                                  sha (string-join files ", ")))
                                 (when notice (ordo-self--notice session notice))
-                                (ordo-self--reset-worktree session entry sha)))))))
+                                (ordo-self--reset-worktree session sha)))))))
                      fail))
                   (lambda (err)
                     (ordo-self--git repo (list "apply" "-R" "--index" patch)
@@ -347,6 +359,14 @@ end another turn to gate it again"))
                fail)))
           fail)))
      fail)))
+
+(defun ordo-self--applicable-p (entry)
+  "Non-nil when proposal ENTRY may be applied: accepted, or needs-you and approved."
+  (let ((status (plist-get (plist-get entry :verdict) :status)))
+    (and (or (equal status "accepted")
+             (and (equal status "needs-you") (plist-get entry :approved)))
+         (not (plist-get entry :superseded))
+         (not (plist-get entry :applied)))))
 
 (defun ordo-self--commit-message (session entry)
   "The commit message for SESSION's proposal ENTRY, which carries its verdict."
@@ -362,22 +382,32 @@ end another turn to gate it again"))
                         (format "%s -> %s" (ordo-loop--primary before) (ordo-loop--primary after))
                       "n/a"))
             (and (equal (plist-get v :status) "needs-you")
-                 "Approved by hand: it changes an existing test.\n"))))
+                 (format "Approved by hand: it %s.\n" (plist-get v :note))))))
 
 (defun ordo-self--reload-form (file)
-  "The form that loads FILE from the checkout, or unloads its feature when deleted."
+  "The form that reloads FILE from the checkout, or unloads it when deleted.
+Only where the feature is already loaded: a file this Emacs never loaded,
+`ordo-serve.el' for one, is not for it, and a new file arrives through the
+`require' of whatever uses it."
   (let ((path (expand-file-name file (ordo-self-repository)))
         (feature (intern (file-name-sans-extension file))))
-    (if (file-exists-p path)
-        `(load ,path nil t t)
-      `(when (featurep ',feature) (unload-feature ',feature t)))))
+    `(when (featurep ',feature)
+       ,(if (file-exists-p path)
+            `(load ,path nil t t)
+          `(unload-feature ',feature t)))))
 
 (defun ordo-self--reload (files)
   "Reload the root-level `.el' FILES in this Emacs.
-Return nil, or the first error message; an error does not stop the rest."
-  (let (first)
-    (dolist (file files first)
-      (when (string-match-p "\\`[^/]+\\.el\\'" file)
+Return nil, or the first error message; an error does not stop the rest.
+Several files are loaded twice and only the second pass's errors count,
+because the diff lists them by name and not by who requires whom: the
+first pass can expand a macro, or call a function, whose new definition
+is in a file after it."
+  (let ((files (cl-remove-if-not (lambda (f) (string-match-p "\\`[^/]+\\.el\\'" f)) files))
+        first)
+    (dotimes (_ (if (cdr files) 2 1) first)
+      (setq first nil)
+      (dolist (file files)
         (condition-case err
             (eval (ordo-self--reload-form file) t)
           (error (setq first (or first (format "%s: %s" file (error-message-string err))))))))))
@@ -402,10 +432,12 @@ Call CALLBACK with an error message or nil, and a notice or nil."
                     (format "the ordo daemon's reload exited %d: %s" exit (string-trim output)))
                   nil)))))))
 
-(defun ordo-self--reset-worktree (session entry sha)
-  "Reset SESSION's worktree to SHA, unless it changed since ENTRY was proposed."
+(defun ordo-self--reset-worktree (session sha)
+  "Move SESSION's worktree to SHA, the commit its proposal became.
+`git checkout' and not `git reset --hard': the staged proposal is SHA's
+content, so the checkout changes no file, and it refuses where the
+worktree has moved on instead of discarding what the agent wrote since."
   (let ((state (ordo-self--state session))
-        (wt (ordo-session-project session))
         (left (lambda (why)
                 (ordo-self--taken session nil)
                 (ordo-self--notice session (concat why "; the worktree was left as is")))))
@@ -413,15 +445,9 @@ Call CALLBACK with an error message or nil, and a notice or nil."
         (ordo-self--notice session "The worktree is being read; it was left as is")
       ;; Held as a take, so a turn that ends meanwhile waits for it.
       (plist-put state :taking t)
-      (ordo-self--worktree-diff
-       wt
-       (lambda (diff)
-         (if (not (equal diff (plist-get entry :diff)))
-             (funcall left "The worktree has newer changes")
-           (ordo-self--git wt (list "reset" "-q" "--hard" sha)
-                          (lambda (_) (ordo-self--taken session nil))
-                          left)))
-       left))))
+      (ordo-self--git (ordo-session-project session) (list "checkout" "-q" "--detach" sha)
+                     (lambda (_) (ordo-self--taken session nil))
+                     (lambda (_) (funcall left "The worktree has newer changes"))))))
 
 ;;;; Acting on a proposal
 
@@ -433,7 +459,8 @@ Call CALLBACK with an error message or nil, and a notice or nil."
       ('approve
        (unless (equal "needs-you" (plist-get (plist-get entry :verdict) :status))
          (user-error "Only a needs-you proposal can be approved"))
-       (when (yes-or-no-p "This proposal changes an existing test. Approve it? ")
+       (when (yes-or-no-p (format "This proposal %s.  Approve it? "
+                                  (plist-get (plist-get entry :verdict) :note)))
          (ordo-session-update-entry session entry-id '(:approved t))))
       ('apply (ordo-self-apply session entry-id))
       (_ (error "Unknown proposal action: %S" action)))))

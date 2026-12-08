@@ -300,4 +300,73 @@ holds such a line comes back cut at it, and the rest is dropped."
     (should (equal (ases--tail-texts s)
                    '("what did it run?" "It ran:" "thanks" "any time")))))
 
+;;;; The status table
+
+(ert-deftest ases-a-move-the-table-does-not-list-is-refused ()
+  (ases--with-session (b s)
+    (ordo-session-set-status s 'done)
+    (let ((before (length ases--events)))
+      (should-not (ordo-session-set-status s 'working))
+      (should-not (ordo-session-set-status s 'idle))
+      (should-not (ordo-session-set-status s 'needs-you))
+      (should (eq (ordo-session-status s) 'done))
+      (should (= before (length ases--events))))
+    ;; A resume is the one way back.
+    (should (ordo-session-set-status s 'starting))))
+
+(ert-deftest ases-an-answer-outside-a-turn-does-not-start-one ()
+  ;; No turn would end to free a session left `working' here.
+  (ases--with-session (b s)
+    (ordo-session-set-status s 'idle)
+    (ordo-session-request-permission s '(:request r :title "one" :options (a)))
+    (should (eq (ordo-session-status s) 'needs-you))
+    (ordo-session-answer s 'allow)
+    (should (eq (ordo-session-status s) 'idle))))
+
+(ert-deftest ases-an-answer-outside-a-turn-sends-what-was-queued ()
+  ;; No turn end will come to send it.
+  (ases--with-session (b s)
+    (ordo-session-set-status s 'idle)
+    (ordo-session-request-permission s '(:request r :title "one" :options (a)))
+    (ordo-session-send s "queued while asked")
+    (should-not (ases--prompts b))
+    (ordo-session-answer s 'allow)
+    (should (equal (ases--prompts b) '("queued while asked")))
+    (should-not (ordo-session-queue s))
+    (should (eq (ordo-session-status s) 'working))))
+
+(ert-deftest ases-a-steer-outside-a-turn-is-sent-once-and-not-cancelled ()
+  ;; The session asked from `idle', so there is no turn to cancel: the
+  ;; steer text goes out once, after the cancel, not before it.
+  (ases--with-session (b s)
+    (ordo-session-set-status s 'idle)
+    (ordo-session-request-permission s '(:request r :title "one" :options (a)))
+    (ordo-session-steer s "instead")
+    (should (equal (ases--prompts b) '("instead")))
+    (should-not (ordo-session-queue s))
+    (should (eq (ordo-session-status s) 'working))
+    (let ((calls (reverse (ordo-test-backend-calls b))))
+      (should (< (cl-position 'cancel calls :key #'car)
+                 (cl-position 'prompt calls :key #'car))))))
+
+(ert-deftest ases-a-conflict-answered-after-its-turn-leaves-the-session-idle ()
+  ;; The agent wrote the file itself, so the conflict outlives the turn.
+  ;; Answering it then must not leave the session `working' with no turn
+  ;; to end: every later prompt would queue for ever.
+  (ases--with-session (b s)
+    (ordo-session-set-status s 'working)
+    (let (conflict)
+      (setq conflict
+            (ordo-session-add-entry
+             s (list :type 'conflict :path "/x" :after-the-fact t :answer nil
+                     :resolve (lambda (choice)
+                                (ordo-session-update-entry
+                                 s (plist-get conflict :id) (list :answer choice))))))
+      (ordo-session-set-status s 'needs-you)
+      (ordo-session-turn-ended s "end_turn")
+      (ordo-session-resolve-conflict s (plist-get conflict :id) 'keep)
+      (should (eq (ordo-session-status s) 'idle))
+      (ordo-session-send s "next")
+      (should (equal (ases--prompts b) '("next"))))))
+
 ;;; test-ordo-session.el ends here

@@ -12,6 +12,8 @@ reached through the crew_* tools.
 - If it needs fixing, hand it back with crew_handoff (to: owner@ this project)
   saying exactly what fails and how to reproduce it, with the cause as
   "| fail: misread|conformance|missed-case|tests", so causes can be counted.
-- If it is good, close it with crew_done, stating what you checked.
+- If it is good, crew_note one line of what you checked, then close it with
+  crew_done. Its reason is the protocol's line of fields and carries the sha
+  you verified: the done-time check reads the commit from that field.
 - If a decision only the human can make blocks you, crew_park it with numbered
   options and evidence.

@@ -3,7 +3,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;; Commentary:
 ;;
-;; `ordo-find-similar' runs `ordo--find-similar' inside a forked,
+;; `ordo-async-recalculate-embeddings' runs `ordo-recalculate-embeddings' inside a forked,
 ;; `emacs -Q'-equivalent process (`async-start' via `ordo--async-do'),
 ;; which never loads the user's init file.  Any `defcustom' read
 ;; anywhere in that call graph therefore gets its compiled-in default
@@ -11,7 +11,7 @@
 ;; `ordo--async-do' explicitly captures the current value with
 ;; `async-inject-variables' and hands it across.  `ordo-knn-candidates'
 ;; and `ordo-scope-bruteforce-max' shipped without that capture;
-;; `ordo-limit' and `ordo-reranker-limit' (read via `ordo-get-limit') and
+;; `ordo-limit' and
 ;; `ordo-embedding-size' (read via `ordo-db' opening a fresh connection
 ;; in the child -- which always happens there, since the child starts
 ;; with no cached `ordo--db') were the same defect, undetected because
@@ -21,7 +21,7 @@
 ;; today's answer to "what does the child read", indistinguishable
 ;; from an ordinary snapshot test, and exactly the shape of test that
 ;; let the missing injections ship in the first place.  Instead it
-;; walks the real, live call graph reachable from `ordo--find-similar'
+;; walks the real, live call graph reachable from `ordo-recalculate-embeddings'
 ;; -- by reading each reached function's own (uncompiled) definition
 ;; and recursing into every ordo-prefixed function it calls -- and
 ;; collects every `defcustom' any of them reference.  It separately
@@ -155,15 +155,15 @@ second hand-maintained list here."
 walker has stopped reaching code it used to reach, and the test below
 would then pass vacuously by finding nothing left to check -- the
 exact shape of test failure finding #6 is about."
-  (let ((reached (mapcar #'symbol-name (aai-reachable-defcustoms 'ordo--find-similar))))
-    (dolist (name '("ordo-embeddings-provider" "ordo-knn-candidates"
-                     "ordo-scope-bruteforce-max" "ordo-limit" "ordo-reranker-limit"
-                     "ordo-embedding-size"))
+  (let ((reached (mapcar #'symbol-name (aai-reachable-defcustoms 'ordo-recalculate-embeddings))))
+    (dolist (name '("ordo-embeddings-provider" "ordo-batch-embeddings-enabled"
+                     "ordo-batch-size" "ordo-embedding-size" "ordo-db-directory"))
       (should (member name reached)))))
 
 (ert-deftest aai-async-injection-covers-every-defcustom-the-child-reads ()
-  "Every `defcustom' reachable from `ordo--find-similar' -- the function
-`ordo-find-similar' actually runs inside the async child -- must appear
+  "Every `defcustom' reachable from `ordo-recalculate-embeddings' -- the
+function `ordo-async-recalculate-embeddings' runs inside the async child,
+and since `ordo-find-similar' was deleted the only one -- must appear
 in `ordo--async-do''s `async-inject-variables' list, or the child
 silently runs that variable at its compiled-in default no matter what
 the real session has customized.  This discovers the reachable set by
@@ -171,7 +171,7 @@ walking live function definitions rather than asserting a fixed list,
 so it fails the day a new callee reads a new tunable and nobody
 remembers to inject it -- not only the day an existing injection is
 removed."
-  (let* ((reached (aai-reachable-defcustoms 'ordo--find-similar))
+  (let* ((reached (aai-reachable-defcustoms 'ordo-recalculate-embeddings))
          (injected (aai-injected-variables))
          (missing (seq-remove (lambda (sym) (member (symbol-name sym) injected))
                                reached)))

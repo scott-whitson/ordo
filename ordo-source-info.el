@@ -11,15 +11,11 @@
 ;; (NODE . TEXT) for the caller to index -- the SQL it used to run is
 ;; Task 11's `ordo-index-source' job -- and this file gives each node its
 ;; own identity via :info-node, which is what an [[info:]] link needs.
-;; `ordo--info-valid-p', `ordo-get-builtin-manuals' and
-;; `ordo-get-external-manuals' are ELISA's, moved here unchanged.
+;; `ordo--info-valid-p' and `ordo-get-builtin-manuals' are ELISA's, moved
+;; here unchanged.
 ;;; Code:
 
 (require 'info)
-
-(defcustom ordo-find-executable find-program
-  "Path to find executable."
-  :type 'string :group 'ordo)
 
 (defun ordo--info-valid-p (name)
   "Return NAME if info is valid."
@@ -39,18 +35,6 @@
     (directory-files (with-temp-buffer
 		       (info "emacs" (current-buffer))
 		       (file-name-directory Info-current-file))))))
-
-(defun ordo-get-external-manuals ()
-  "Get external manual names list."
-  (thread-last
-    (process-lines
-     ordo-find-executable
-     (file-truename (file-name-concat user-emacs-directory "elpa"))
-     "-name" "*.info")
-    (mapcar #'file-name-base)
-    (seq-uniq)
-    (mapcar #'ordo--info-valid-p)
-    (cl-remove-if #'not)))
 
 (defun ordo-parse-info-manual (name)
   "Return an alist of (NODE . TEXT) for every node in Info manual NAME.
@@ -75,29 +59,18 @@ its start)."
                 (error (setq continue nil)))))))
       (nreverse nodes))))
 
-(defun ordo-info-sources (manuals &optional cap)
+(defun ordo-info-sources (manuals)
   "Return a source plist per node across MANUALS, a list of manual names.
-Each plist has :kind, :info-node and :chunks.
-With CAP, a positive integer, stop parsing further manuals as soon as
-CAP sources have been produced, and return at most CAP of them: MANUALS
-is walked one manual at a time rather than all 94 of them parsed into
-memory up front and truncated afterwards, so a capped caller never
-pays to parse a manual whose nodes would just be discarded.  CAP nil
-(the default) parses every manual in MANUALS, same as before this
-existed."
+Each plist has :kind, :info-node and :chunks."
   (let (out)
-    (catch 'ordo-info-sources-done
-      (dolist (manual manuals)
-        (when (ordo--info-valid-p manual)
-          (pcase-dolist (`(,node . ,text) (ordo-parse-info-manual manual))
-            (push (list :kind "info"
-                        :info-node (format "(%s)%s" manual node)
-                        :chunks (list (list :text text :line-start 1 :line-end 1)))
-                  out)
-            (when (and cap (>= (length out) cap))
-              (throw 'ordo-info-sources-done nil))))))
-    (let ((result (nreverse out)))
-      (if cap (take cap result) result))))
+    (dolist (manual manuals)
+      (when (ordo--info-valid-p manual)
+        (pcase-dolist (`(,node . ,text) (ordo-parse-info-manual manual))
+          (push (list :kind "info"
+                      :info-node (format "(%s)%s" manual node)
+                      :chunks (list (list :text text :line-start 1 :line-end 1)))
+                out))))
+    (nreverse out)))
 
 (provide 'ordo-source-info)
 ;;; ordo-source-info.el ends here

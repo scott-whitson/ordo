@@ -145,9 +145,9 @@
     (crew-board-test--git root "commit" "-q" "--allow-empty" "-m" "more")
     (crew-board-test--git root "switch" "-q" "main")
     (crew-board-test--git root "merge" "-q" "--no-ff" "-m" "Merge branch 'crew/done'" "crew/done")
-    (should (eq (ordo-crew-board--merged root "crew/done" "main") 'yes))
-    (should (eq (ordo-crew-board--merged root "crew/open" "main") 'no))
-    (should (eq (ordo-crew-board--merged root "crew/never" "main") 'unknown))))
+    (should (eq (car (ordo-crew-board--merged-commit root "crew/done" "main")) 'yes))
+    (should (eq (car (ordo-crew-board--merged-commit root "crew/open" "main")) 'no))
+    (should (eq (car (ordo-crew-board--merged-commit root "crew/never" "main")) 'unknown))))
 
 (ert-deftest crew-board-a-merged-branch-deleted-afterwards-still-reads-merged ()
   "Cleaning up merged branches is the first thing anyone does."
@@ -158,7 +158,7 @@
     (crew-board-test--git root "switch" "-q" "main")
     (crew-board-test--git root "merge" "-q" "--no-ff" "-m" "Merge branch 'crew/37' into main" "crew/37")
     (crew-board-test--git root "branch" "-q" "-D" "crew/37")
-    (should (eq (ordo-crew-board--merged root "crew/37" "main") 'yes))))
+    (should (eq (car (ordo-crew-board--merged-commit root "crew/37" "main")) 'yes))))
 
 (ert-deftest crew-board-trunk-comes-from-the-profile ()
   (crew-board-test--with root
@@ -208,7 +208,7 @@
   (crew-board-test--with root
     (crew-board-test--repo root)
     (crew-board-test--merged-piece root "38")
-    (let ((deployed (ordo-crew-board--git-out root "rev-parse" "HEAD")))
+    (let ((deployed (ordo-crew--git-out root "rev-parse" "HEAD")))
       (crew-board-test--merged-piece root "40")
       (let* ((ordo-crew-board--checks nil)
              (ordo-crew-board--running nil)
@@ -328,5 +328,30 @@
       (should (derived-mode-p 'ordo-crew-board-mode))
       (should (string-match-p "38" (buffer-string)))
       (should (string-match-p "Merged; not deployed\\." (buffer-string))))))
+
+;;; Review of 2026-12-07
+
+(ert-deftest crew-board-a-queue-change-redraws-off-the-callers-path ()
+  "A redraw rereads queue and archive and runs git; a member's call waited on it."
+  (crew-board-test--with root
+    (let ((ordo-crew-board--due nil) (drawn 0))
+      (cl-letf (((symbol-function 'ordo-crew-board--refresh-root)
+                 (lambda (&rest _) (setq drawn (1+ drawn))))
+                ((symbol-function 'run-with-idle-timer) #'ignore))
+        (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+          (ordo-crew-queue-note root "human" id "one")
+          (ordo-crew-queue-note root "human" id "two"))
+        (should (= drawn 0))
+        (should (equal ordo-crew-board--due (list (ordo-crew--normal-root root))))
+        (ordo-crew-board--refresh-due)
+        (should (= drawn 1))
+        (should (null ordo-crew-board--due))))))
+
+(ert-deftest crew-board-a-reload-takes-the-redraw-off-the-hook ()
+  "A live reload left the old function on the hook, redrawing inside the call."
+  (let ((ordo-crew-changed-hook (list #'ordo-crew-board--refresh-root)))
+    (load (locate-library "ordo-crew-board.el") nil t)
+    (should-not (memq #'ordo-crew-board--refresh-root ordo-crew-changed-hook))
+    (should (memq #'ordo-crew-board--refresh-soon ordo-crew-changed-hook))))
 
 ;;; test-ordo-crew-board.el ends here

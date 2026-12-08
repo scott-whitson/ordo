@@ -58,7 +58,7 @@ point, never `ordo-search' itself."
   "The whole point of the deletion: retrieval is untouched."
   (should (fboundp 'ordo--find-similar))
   (should (fboundp 'ordo-scope-normalize))
-  (should (fboundp 'ordo-tool-search)))
+  (should (fboundp 'ordo-tool-search-filtered)))
 
 (ert-deftest anb-nothing-can-reach-a-chat-model ()
   "The provider, its model list, and the command that cycled them."
@@ -73,12 +73,12 @@ There is no chat model installed."
   (should-not (file-exists-p (expand-file-name "ordo-rerank-llm.el" anb-root)))
   (should-not (fboundp 'ordo-rerank-llm)))
 
-(ert-deftest anb-the-reranker-hook-survives ()
-  "Provider-agnostic, and the door a later plan walks through."
+(ert-deftest anb-the-http-reranker-is-gone-too ()
+  "No service was packaged and nothing set it; it went with its seam."
   (dolist (symbol '(ordo-reranker-function ordo-reranker-enabled
-                    ordo-reranker-limit))
-    (should (boundp symbol)))
-  (should-not ordo-reranker-function))
+                    ordo-reranker-limit ordo-reranker-url))
+    (should-not (boundp symbol)))
+  (should-not (fboundp 'ordo-rerank)))
 
 (ert-deftest anb-no-source-file-mentions-a-chat-provider ()
   "A deletion rots back in through a docstring long before it does

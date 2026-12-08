@@ -613,5 +613,63 @@ request is still answered."
                                                                    :object-type 'alist))))))))
       (delete-directory dir t))))
 
+(ert-deftest ash-shim-mcp-answers-the-pending-id-when-the-daemon-is-gone ()
+  "A dead daemon ends the session, but not before the request that found
+it dead is answered: the client otherwise sees only a closed pipe and has
+nothing to report.  A notification still gets no reply."
+  (skip-unless (executable-find "jq"))
+  (let* ((dir (make-temp-file "ash-stub" t))
+         (stub (expand-file-name "emacsclient" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file stub
+            (insert "#!/usr/bin/env bash\n"
+                    "echo \"emacsclient: can't find socket; have you started the server?\" >&2\n"
+                    "exit 1\n"))
+          (set-file-modes stub #o755)
+          (let ((process-environment
+                 (cons (format "PATH=%s:%s" dir (getenv "PATH")) process-environment)))
+            (dolist (case '(("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\"}\n" . 1)
+                            ("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n" . 0)))
+              (with-temp-buffer
+                (insert (car case))
+                (should (= 2 (call-process-region (point-min) (point-max)
+                                                  ash-shim t '(t nil) nil "mcp")))
+                (let ((lines (split-string (buffer-string) "\n" t)))
+                  (should (= (cdr case) (length lines)))
+                  (when lines
+                    (let ((reply (json-parse-string (car lines) :object-type 'alist)))
+                      (should (equal 7 (alist-get 'id reply)))
+                      (should (equal -32603 (alist-get 'code (alist-get 'error reply))))
+                      (should (string-match-p
+                               "not running"
+                               (alist-get 'message (alist-get 'error reply)))))))))))
+      (delete-directory dir t))))
+
+(ert-deftest ash-shim-mcp-without-jq-never-answers-a-notification ()
+  "Without jq the shim cannot tell a request from a notification.  A dead
+daemon then ends the session with no reply at all: an `id: null' error
+sent to a notification is the one thing JSON-RPC forbids."
+  (let* ((dir (make-temp-file "ash-nojq" t))
+         (stub (expand-file-name "emacsclient" dir)))
+    (unwind-protect
+        (progn
+          (dolist (tool '("bash" "env" "sed" "timeout"))
+            (when-let* ((real (executable-find tool)))
+              (make-symbolic-link real (expand-file-name tool dir))))
+          (with-temp-file stub
+            (insert "#!" (executable-find "bash") "\n"
+                    "echo \"emacsclient: can't find socket; have you started the server?\" >&2\n"
+                    "exit 1\n"))
+          (set-file-modes stub #o755)
+          (let ((process-environment (cons (format "PATH=%s" dir) process-environment)))
+            (with-temp-buffer
+              (insert "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+              (should (= 2 (call-process-region (point-min) (point-max)
+                                                (executable-find "bash") t '(t nil) nil
+                                                ash-shim "mcp")))
+              (should (equal "" (buffer-string))))))
+      (delete-directory dir t))))
+
 (provide 'test-ordo-shim)
 ;;; test-ordo-shim.el ends here

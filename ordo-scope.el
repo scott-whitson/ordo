@@ -274,9 +274,5 @@ is always a keyword."
    ((keywordp (car scope)) scope)
    (t (ordo-scope-from-collections scope))))
 
-(define-obsolete-function-alias 'ordo-ask-normalize-scope
-  #'ordo-scope-normalize "2026-09-18"
-  "Renamed: this compatibility alias preserves the former public name.")
-
 (provide 'ordo-scope)
 ;;; ordo-scope.el ends here

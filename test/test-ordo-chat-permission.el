@@ -132,19 +132,19 @@ selected window shows none of the buffers; `transient-setup' is stubbed."
   (achat-perm--with t ((s1 b1 buf1) (s2 b2 buf2))
     (achat-perm--ask s1 "First")
     (achat-perm--ask s2 "Second")
-    (should (equal (mapcar #'ordo-chat-permission--item-session ordo-chat-permission--queue)
+    (should (equal (mapcar #'ordo-chat-elicit--item-session ordo-chat-permission--queue)
                    (list s1 s2)))
     ;; Answering anywhere, here through the session, leaves the queue.
     (with-current-buffer buf1 (ordo-chat-allow))
-    (should (equal (mapcar #'ordo-chat-permission--item-session ordo-chat-permission--queue)
+    (should (equal (mapcar #'ordo-chat-elicit--item-session ordo-chat-permission--queue)
                    (list s2)))
     ;; A session's next request joins the end of the queue.
     (achat-perm--ask s1 "Third")
-    (should (equal (mapcar #'ordo-chat-permission--item-session ordo-chat-permission--queue)
+    (should (equal (mapcar #'ordo-chat-elicit--item-session ordo-chat-permission--queue)
                    (list s2 s1)))
     ;; A session that ends drops its requests.
     (ordo-session-end s2)
-    (should (equal (mapcar #'ordo-chat-permission--item-session ordo-chat-permission--queue)
+    (should (equal (mapcar #'ordo-chat-elicit--item-session ordo-chat-permission--queue)
                    (list s1)))
     (achat-perm--select buf1)
     (should (equal (ordo-chat-permission--summary (car achat-perm--opened))

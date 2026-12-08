@@ -55,48 +55,23 @@
 (ert-deftest asi-invalid-manual-yields-no-sources ()
   (should-not (ordo-info-sources '("ordo-no-such-manual-xyz"))))
 
-(ert-deftest asi-builtin-manuals-include-bash ()
-  ;; Not "emacs": `file-name-base' only strips one extension, so a
-  ;; gzipped manual (emacs.info.gz) comes back as "emacs.info", not
-  ;; "emacs" -- a pre-existing upstream quirk, moved here unchanged
-  ;; and out of this task's scope.  bash.info ships uncompressed.
-  (should (member "bash" (ordo-get-builtin-manuals))))
+(ert-deftest asi-builtin-manuals-lists-the-emacs-manual-directory ()
+  "Hermetic: the manuals are those beside the `emacs' manual, wherever
+that resolves.  This used to assert that the host's own directory held
+bash.info, which is true only when INFOPATH happens to resolve `emacs'
+from a directory that also carries system manuals; under a per-user
+profile that holds Emacs's manuals alone it failed with no edit behind it."
+  (let* ((dir (file-name-as-directory (make-temp-file "ordo-info-" t)))
+         (Info-directory-list (list dir))
+         (Info-additional-directory-list nil))
+    (unwind-protect
+        (progn
+          (dolist (name '("emacs" "bash"))
+            (with-temp-file (expand-file-name (concat name ".info") dir)
+              (insert (format "\x1f\nFile: %s.info,  Node: Top,  Up: (dir)\n\n%s\n"
+                              name name))))
+          (with-temp-file (expand-file-name "notes.txt" dir) (insert "x"))
+          (should (equal (sort (ordo-get-builtin-manuals) #'string<)
+                         '("bash" "emacs"))))
+      (delete-directory dir t))))
 
-;;; --- CAP: bound how many sources are produced, without parsing every
-;;; manual into memory first -----------------------------------------
-
-(ert-deftest asi-cap-limits-the-number-of-sources ()
-  (should (= (length (ordo-info-sources '("info") 2)) 2)))
-
-(ert-deftest asi-nil-cap-returns-every-source ()
-  (should (= (length (ordo-info-sources '("info") nil))
-             (length (ordo-info-sources '("info"))))))
-
-(ert-deftest asi-cap-stops-parsing-further-manuals-once-satisfied ()
-  "A cap smaller than one manual's own node count must never cause a
-SECOND manual to be parsed at all -- `ordo-parse-info-manual' walks a
-whole manual's node graph, which is not cheap 94 times over, so a
-capped run must not pay to parse a manual whose nodes would just be
-discarded afterwards."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'ordo--info-valid-p) (lambda (_m) t))
-              ((symbol-function 'ordo-parse-info-manual)
-               (lambda (m)
-                 (setq calls (1+ calls))
-                 (list (cons (format "%s-node" m) (format "%s text" m))))))
-      (let ((sources (ordo-info-sources '("m1" "m2" "m3") 1)))
-        (should (= (length sources) 1))
-        (should (= calls 1))))))
-
-(ert-deftest asi-cap-satisfied-mid-manual-still-stops-before-the-next-one ()
-  "When the first manual alone produces enough nodes to satisfy the cap,
-no later manual is parsed at all."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'ordo--info-valid-p) (lambda (_m) t))
-              ((symbol-function 'ordo-parse-info-manual)
-               (lambda (m)
-                 (setq calls (1+ calls))
-                 (list (cons (format "%s-a" m) "a") (cons (format "%s-b" m) "b")))))
-      (let ((sources (ordo-info-sources '("m1" "m2") 2)))
-        (should (= (length sources) 2))
-        (should (= calls 1))))))

@@ -5,45 +5,28 @@
 
 ;;; Commentary:
 ;;
-;; The contract is docs/superpowers/specs/2026-11-28-self-improvement-loop-design.md.
-;; Read that first; this file is the smallest thing that satisfies it.
+;; A self-improvement session's proposal is a diff over the whole tree.
+;; `ordo-loop-gate-proposal' gates it: it refuses a diff that touches the gate,
+;; exports the commit the diff was made against into a scratch copy, applies
+;; the diff there, and runs the static gate, the suite and, for a retrieval
+;; file, a score against the baseline.  A verdict makes a proposal eligible.
+;; It applies nothing: `ordo-self-apply' does that, when a person asks.
 ;;
-;; What this is: a candidate change, a gate, a verdict, and a journal row.  What
-;; this is NOT, yet, is a proposer.  A candidate comes from a plist a human
-;; writes, so the gate can be made trustworthy before a model is plugged into it.
-;; Every interesting failure of a loop like this is a gate failure, and a gate
-;; failure found by a model is a gate failure found late and expensively.
+;; Three decisions here are load-bearing:
 ;;
-;; Three decisions here are load-bearing, and each one was chosen against the
-;; cheaper alternative:
+;;   - Every gate runs in a batch process, never in this Emacs or the daemon,
+;;     because a gate needs a disposable image.  The processes are
+;;     asynchronous, because the interactive Emacs must stay usable for the
+;;     minutes a suite and a cold score take.
 ;;
-;;   - Every gate runs in a BATCH process, never in the daemon.  `bin/ordo' is
-;;     right that a batch CLI would be the wrong transport for retrieval, but a
-;;     gate is the opposite case: it needs a disposable image.  The daemon's
-;;     image cannot be snapshotted (`dump-emacs-portable' has no way to capture a
-;;     live session with a sqlite handle and a running server), so any in-daemon
-;;     revert would be a reload at best and a restart at worst.  The daemon is
-;;     therefore never mutated at all before a candidate is accepted, and in this
-;;     version not even then.
+;;   - The proposal's code runs under bubblewrap and cannot write to anything
+;;     a gate reads.  Every file the scratch copy holds when a gate starts is
+;;     mounted read-only, so the runner, the helpers, the tests and this file
+;;     are the ones the diff was checked against.
 ;;
-;;   - Nothing here writes to the repository unless a candidate is accepted, and
-;;     in this version an acceptance is only recorded.  Installing is a human
-;;     step.  That makes the whole loop safe to run against a live ordo today,
-;;     which is worth more right now than an automatic install whose revert
-;;     semantics have never been exercised.
-;;
-;;   - A class A candidate is scored by `ordo-eval-fuse' -- the OFFLINE fusion --
-;;     against a cached pair of arms.  So a class A candidate must live in
-;;     ordo-eval.el's fusion path or in one of the two RRF settings, or the
-;;     measurement is of code the live query never runs.  That restriction is
-;;     enforced mechanically rather than trusted, and the harness's own
-;;     offline-reproduces-live check is a precondition for acceptance.
-;;
-;; A self-improvement session's proposal, a diff over the whole tree, is gated
-;; here too, by `ordo-loop-gate-proposal', so the forbidden list protects the
-;; whole decision: no proposal can change the rules that judge it.  That gate
-;; runs asynchronously, because the interactive Emacs must stay usable for the
-;; two to three minutes a suite and a cold score gate take.
+;;   - The proposal's code ranks and this Emacs grades.  The score batch gets
+;;     the questions without their expectations and emits lists of ids;
+;;     `ordo-loop--score' turns them into numbers here.
 
 ;;; Code:
 
@@ -62,11 +45,23 @@ The binary running this session, so the gate and the session agree on a
 version, and a Nix-provided Emacs is found without naming a store path."
   :type 'file :group 'ordo-loop)
 
-(defcustom ordo-loop-eval-split 'dev
+(defconst ordo-loop-eval-split 'dev
   "Split the score gate measures on.
 `dev' and never `test': a tuning loop that reads `test' once has spent
-it, and there is no path back to an honest number."
-  :type '(choice (const dev) (const test)) :group 'ordo-loop)
+it, and there is no path back to an honest number.")
+
+(defconst ordo-loop-resample-folds 5
+  "Folds the dev set is split into for the regression test.
+The gate measures on dev and dev is 45 questions, which is few enough that a
+change can move it by accident.  A proposal regresses only if the baseline
+also wins most folds -- see `ordo-loop-resample-min-folds'.")
+
+(defconst ordo-loop-resample-min-folds 4
+  "Folds the baseline must win to call a regression.
+Of `ordo-loop-resample-folds'.  Measured, this is the difference between
+a gate and a machine for fitting 45 questions:
+`ordo-rrf-semantic-weight=0.5' lifts dev from 0.5406 to 0.5783 and drops
+the held-out split from 0.6574 to 0.6292.")
 
 (defcustom ordo-loop-scratch-directory
   (expand-file-name "ordo-loop" temporary-file-directory)
@@ -81,19 +76,22 @@ values in `temporary-file-directory' are cleared on reboot."
   :type 'directory :group 'ordo-loop)
 
 (defconst ordo-loop-forbidden-targets
-  '("ordo-loop.el" "test/run.sh" "test/ordo-test-helpers.el" "test/ordo-test-vec0.el")
-  "Files a candidate may never change.
+  '("ordo-loop.el" "ordo-self.el" "test/run.sh" "test/ordo-test-helpers.el"
+    "test/ordo-test-vec0.el" "test/stub-embedder.el")
+  "Files a proposal may never change.
 `ordo-loop.el' is here because a loop that can rewrite its own gate is a
-loop whose verdicts cannot be trusted, which defeats the point of having
-one.  The test runner and the test helpers are here for the same reason:
-changing them changes what \"the suite passes\" means.")
+loop whose verdicts cannot be trusted, and `ordo-self.el' because it is the
+code that acts on a verdict.  The test runner, the test helpers and the
+embedder every suite loads are here for the same reason: changing them
+changes what \"the suite passes\" means.")
 
 (defconst ordo-loop-forbidden-symbols
   '(ordo-eval-set-file ordo-eval-question-split ordo-eval-split
     ordo-eval-metrics ordo-eval--objective ordo-eval--better-p
     ordo-eval--group-rank ordo-eval--expect-sql ordo-eval-k
-    ordo-eval-read-set)
-  "Symbols a candidate may never change.
+    ordo-eval-read-set ordo-eval--groups ordo-eval--source-matches-p
+    ordo-eval--id-sources)
+  "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are
 held out while leaving the eval set and every metric byte-identical.
@@ -101,60 +99,6 @@ held out while leaving the eval set and every metric byte-identical.
 Checked as a regular expression over the diff text, so this is a cheap
 first refusal and not the protection: a name built at run time walks past
 it.  The protection is the sandbox -- see `ordo-loop-bwrap-program'.")
-
-(defconst ordo-loop-class-a-targets '("ordo-eval.el")
-  "Files a class A candidate may change.
-Class A reuses a cached pair of arms, so it can only measure code that
-runs after the arms exist -- the offline fusion in ordo-eval.el.")
-
-(defconst ordo-loop-class-a-settings '(ordo-rrf-k ordo-rrf-semantic-weight)
-  "Settings a class A candidate may change.
-The two fusion weights, and nothing else.  A setting that changes the
-arms themselves -- `ordo-knn-candidates', for instance -- is class B,
-because reusing a cache built under the old value would score the
-candidate against arms it never produced.")
-
-;;; Candidates ---------------------------------------------------------------
-
-(defun ordo-loop-setting (setting &optional class)
-  "Return a one-setting candidate.
-SETTING is a cons of (SYMBOL . VALUE).  CLASS defaults to \"a\"."
-  (ordo-loop-settings (list setting) class))
-
-(defun ordo-loop-settings (settings &optional class)
-  "Return a candidate that binds SETTINGS.
-SETTINGS is an alist of (SYMBOL . VALUE), applied with `setq' in the gate
-process before scoring.  CLASS defaults to \"a\".
-
-The target names the value as well as the symbol -- `ordo-search-pool=300'
--- because the journal's target is what decides whether a candidate has
-already been accepted, and a bare symbol name cannot tell 300 from 600."
-  (list :kind "setting" :class (or class "a")
-        :target (mapconcat (lambda (c) (format "%s=%S" (car c) (cdr c))) settings ", ")
-        :settings settings))
-
-(defun ordo-loop-code (target diff &optional class)
-  "Return a code candidate patching TARGET with DIFF.
-TARGET is a file name relative to the repository root.  DIFF is a unified
-diff applied with `patch -p1'.  CLASS defaults to \"a\"."
-  (list :kind "code" :class (or class "a") :target target :diff diff))
-
-(defun ordo-loop--null-candidate ()
-  "Return the null mutation: settings at the values they already hold."
-  (ordo-loop-settings (list (cons 'ordo-rrf-k ordo-rrf-k)
-                           (cons 'ordo-rrf-semantic-weight ordo-rrf-semantic-weight))))
-
-;;;###autoload
-(defun ordo-loop-null-trial ()
-  "Run the null mutation: settings at the values they already hold.
-Every number the gate produces must be identical, so the verdict must be
-`rejected'.  If a no-op candidate is ever accepted, the gate is broken
-somewhere -- a cache leaking between the two runs, a diff that did not
-apply, a stale corpus generation -- and the generation it happened in is
-void.  It is the cheapest check available and the only one that tests the
-decision rather than the metric."
-  (interactive)
-  (ordo-loop-run (ordo-loop--null-candidate)))
 
 ;;; Preconditions ------------------------------------------------------------
 
@@ -219,14 +163,6 @@ run M-x ordo-eval-check and fix the SET, not ordo" bad))))
 
 ;;; The guardrails -----------------------------------------------------------
 
-(defun ordo-loop--diff-targets (diff)
-  "Return the files DIFF claims to patch, read from its +++ headers."
-  (let (files)
-    (dolist (line (split-string diff "\n"))
-      (when (string-match "\\`+++ [ab]/\\(.+?\\)\\(?:\t.*\\)?\\'" line)
-        (push (match-string 1 line) files)))
-    (nreverse files)))
-
 (defun ordo-loop--diff-changes (diff)
   "Return the lines of DIFF that change something: its `+' and `-' lines.
 Context is not a change, and three lines of it can quote a definition the
@@ -248,43 +184,6 @@ cheap first refusal is really for."
        ((or (string-prefix-p "+" line) (string-prefix-p "-" line))
         (push line changes))))
     (mapconcat #'identity (nreverse changes) "\n")))
-
-(defun ordo-loop--forbidden-hit (candidate)
-  "Return a description of the first guardrail CANDIDATE violates, or nil.
-The `+++' headers are checked against the declared `:target' because the
-guardrails above name files and symbols in the TARGET, while `patch -p1'
-applies whatever the diff names.  Without this, a candidate could declare
-ordo-eval.el and patch ordo-search.el, passing the class A restriction and
-the forbidden list on its way to being measured as something it is not."
-  (let* ((target (or (plist-get candidate :target) ""))
-         (diff (or (plist-get candidate :diff) ""))
-         (declared (ordo-loop--diff-targets diff))
-         (settings (plist-get candidate :settings)))
-    (cond
-     ((member target ordo-loop-forbidden-targets) (format "file %s" target))
-     ((cl-loop for sym in ordo-loop-forbidden-symbols
-               when (string-match-p (format "\\_<%s\\_>" (regexp-quote (symbol-name sym)))
-                                    (ordo-loop--diff-changes diff))
-               return (format "symbol %s" sym)))
-     ((cl-loop for cell in settings
-               when (memq (car cell) ordo-loop-forbidden-symbols)
-               return (format "symbol %s" (car cell))))
-     ;; A headerless diff is not checked here: it cannot patch anything, and
-     ;; `ordo-loop--apply-diff' reports it as a gate failure.  This clause is
-     ;; for a diff that names one file while the candidate claims another.
-     ((and declared (not (equal declared (list target))))
-      (format "the diff patches %S but the candidate declares %S" declared target)))))
-
-(defun ordo-loop--class-a-compatible-p (class candidate)
-  "Return non-nil when a class A CANDIDATE is measurable as class A.
-See `ordo-loop-class-a-targets' and `ordo-loop-class-a-settings' for why
-this is enforced rather than trusted."
-  (or (not (equal class "a"))
-      (pcase (plist-get candidate :kind)
-        ("code" (member (plist-get candidate :target) ordo-loop-class-a-targets))
-        ("setting" (cl-every (lambda (cell) (memq (car cell) ordo-loop-class-a-settings))
-                             (plist-get candidate :settings)))
-        (_ nil))))
 
 ;;; Guardrails for a proposal that is a whole-worktree diff -----------------
 
@@ -315,8 +214,8 @@ A proposal that changes one of these is scored against the baseline.")
 
 (defun ordo-loop-proposal-refusal (diff)
   "Return a string naming the first rule DIFF breaks, or nil.
-Checks, in order: an empty diff, a forbidden file (added, changed or
-deleted), and a grader symbol on a changed line."
+Checks, in order: an empty diff, a forbidden or compiled file (added,
+changed or deleted), and a grader symbol on a changed line."
   (let ((files (ordo-loop-proposal-files diff)))
     (cond
      ;; Fail closed: a header this file cannot parse could name a forbidden
@@ -327,8 +226,15 @@ deleted), and a grader symbol on a changed line."
                              (not (string-match ordo-loop--header-regexp line))))
                return (format "unparsed header: %s" line)))
      ((or (null files) (string-blank-p diff)) "empty diff")
+     ;; A link in the copy would have this Emacs read or copy whatever it
+     ;; names on the host.
+     ((string-match-p "^\\(?:new file \\|new \\|old \\|deleted file \\)mode 120000$" diff)
+      "symbolic link")
      ((cl-loop for f in files
-               when (member f ordo-loop-forbidden-targets) return (format "file %s" f)))
+               when (member f ordo-loop-forbidden-targets) return (format "file %s" f)
+               ;; `require' takes an `.elc' before the `.el' beside it, so a
+               ;; compiled file can stand in for a forbidden one.
+               when (string-suffix-p ".elc" f) return (format "compiled file %s" f)))
      ((cl-loop for sym in ordo-loop-forbidden-symbols
                when (string-match-p (format "\\_<%s\\_>" (regexp-quote (symbol-name sym)))
                                     (ordo-loop--diff-changes diff))
@@ -360,32 +266,132 @@ Return an alist of (FILE . SNAPSHOT)."
                                (insert-file-contents-literally path)
                                (buffer-string))))))
 
-(defun ordo-loop--redefines-p (old new)
-  "Non-nil when a form in NEW, absent from OLD, defines a name OLD defines.
-A second `ert-deftest' of the same name replaces the first when loaded."
-  (let* ((kinds '(ert-deftest defun defmacro defvar defconst defcustom cl-defun))
-        (key (lambda (f) (and (consp f) (memq (car f) kinds) (consp (cdr f))
-                              (cons (car f) (cadr f))))))
-    (cl-some (lambda (f)
-               (and (not (member f old))
-                    (funcall key f)
-                    (cl-some (lambda (o) (equal (funcall key o) (funcall key f))) old)))
-             new)))
+(defun ordo-loop--deftest-name (form)
+  "Return the name FORM defines when it is an `ert-deftest', else nil."
+  (and (eq (car-safe form) 'ert-deftest) (symbolp (car-safe (cdr form))) (cadr form)))
+
+(defconst ordo-loop--expansion-time-forms
+  '(eval-when-compile eval-and-compile cl-eval-when cl-load-time-value
+    load-time-value static-if)
+  "Forms whose code runs when the form around them is macroexpanded.")
+
+(defun ordo-loop--runs-at-expansion-p (tree)
+  "Non-nil when TREE names a form that runs code as it is macroexpanded.
+`load' expands a test's body eagerly, so such a form runs at load, before
+any test does.  So do `eval' and `regexp' inside `rx'."
+  (let ((stack (list (cons tree nil))) found)
+    (while (and stack (not found))
+      (pcase-let ((`(,x . ,in-rx) (pop stack)))
+        (when (consp x)
+          (when (or (memq (car x) ordo-loop--expansion-time-forms)
+                    (and in-rx (memq (car x) '(eval regexp))))
+            (setq found t))
+          (let ((in-rx (or in-rx (eq (car x) 'rx))))
+            (while (consp x)
+              (push (cons (car x) in-rx) stack)
+              (setq x (cdr x)))))))
+    found))
+
+(defun ordo-loop--deftest-inert-p (form)
+  "Non-nil when defining the `ert-deftest' FORM evaluates nothing.
+ERT evaluates the value after `:expected-result' and `:tags' as the test is
+defined, so a form there runs at load, beside the tests it could replace.
+A keyword, a quoted form or a literal is inert, and the body must name no
+form in `ordo-loop--runs-at-expansion-p'."
+  ;; ponytail: a list of known forms, so any other macro still runs code at
+  ;; expansion -- one the proposal defines in a non-test file included.  The
+  ;; upgrade path is to make every added test needs-you.
+  (let ((body (cdddr form)))
+    (when (stringp (car body)) (setq body (cdr body)))
+    (cl-loop while (keywordp (car body))
+             always (let ((value (cadr body)))
+                      (or (keywordp value) (memq value '(t nil))
+                          (and (atom value) (not (symbolp value)))
+                          (eq (car-safe value) 'quote)))
+             do (setq body (cddr body))
+             finally return (not (ordo-loop--runs-at-expansion-p form)))))
+
+(defun ordo-loop--only-adds-tests-p (old new)
+  "Non-nil when the forms NEW are OLD plus newly named, inert `ert-deftest' forms.
+Any other added form can undo the tests beside it without changing one of
+them: `(ert-delete-all-tests)', a `defalias' over a helper, an advice on
+the runner.  A second `ert-deftest' of an existing name replaces the first."
+  (let ((names (delq nil (mapcar #'ordo-loop--deftest-name old)))
+        (rest (copy-sequence new)))
+    (and (cl-every (lambda (form)
+                     (when (member form rest)
+                       (setq rest (cl-remove form rest :test #'equal :count 1))
+                       t))
+                   old)
+         (cl-every (lambda (form)
+                     (let ((name (ordo-loop--deftest-name form)))
+                       (and name (not (memq name names))
+                            (ordo-loop--deftest-inert-p form)
+                            (push name names))))
+                   rest))))
+
+(defun ordo-loop--tests-defined (dir)
+  "Count the `ert-deftest' forms at the top level of DIR's test/test-*.el files.
+A name a file defines twice counts once, as it does when the file loads."
+  (cl-loop for file in (file-expand-wildcards (expand-file-name "test/test-*.el" dir))
+           for forms = (ordo-loop--test-forms file)
+           sum (length (delete-dups
+                        (delq nil (mapcar #'ordo-loop--deftest-name
+                                          (and (listp forms) forms)))))))
+
+(defconst ordo-loop--judge-regexp "\\_<ordo-\\(?:loop\\|self\\)-"
+  "Matches a name from the gate or from the code that applies its verdicts.")
+
+(defconst ordo-loop--runner-regexp
+  "\\_<\\(?:ert-\\|kill-emacs\\|noninteractive\\_>\\)"
+  "Matches what code under test would name to change how its own suite ends.
+The suite's exit status and its count of tests are printed by a process
+that has loaded the proposal.")
+
+(defun ordo-loop-proposal-needs-you (diff)
+  "Return why DIFF needs a person's approval whatever the gates say, or nil.
+A file under bin/ or crew/ is run or read by other agents, and no gate
+measures that.  A changed line that names the gate's own code can redefine
+it in the Emacs that loads the change.  A changed line of package code that
+names the test runner can decide what its own suite reports."
+  (cond
+   ((cl-loop for f in (ordo-loop-proposal-files diff)
+             when (member (car (split-string f "/")) '("bin" "crew"))
+             return (format "changes what other agents run or read: %s" f)))
+   ((string-match-p ordo-loop--judge-regexp (ordo-loop--diff-changes diff))
+    "names the gate's own code")
+   ((cl-loop for part in (split-string diff "^diff --git " t)
+             for section = (concat "diff --git " part)
+             for f = (car (ordo-loop-proposal-files section))
+             when (and f (string-suffix-p ".el" f) (not (string-prefix-p "test/" f))
+                       (string-match-p ordo-loop--runner-regexp
+                                       (ordo-loop--diff-changes section)))
+             return (format "names the test runner outside a test: %s" f)))))
+
+(defun ordo-loop-new-test-support-file (before files)
+  "Return the first of FILES that is new under test/ and is not a suite.
+BEFORE comes from `ordo-loop-test-snapshot', so a file it lacks is new.
+The suites put test/ first on `load-path': a new test/ordo-search.el would
+be the `ordo-search' every suite loads."
+  (cl-find-if (lambda (f)
+                (and (string-prefix-p "test/" f)
+                     (not (assoc f before))
+                     (not (string-match-p "\\`test/test-[^/]*\\.el\\'" f))))
+              files))
 
 (defun ordo-loop-changes-existing-tests-p (before dir)
   "Return the first file in BEFORE whose old content DIR does not preserve.
 BEFORE comes from `ordo-loop-test-snapshot'.  An `.el' file keeps its old
-forms when each still appears, `equal', in the new file: added forms are
-fine, and comments and whitespace are not forms.  Any other file must be
-byte-identical.  A file that is gone or does not read counts as changed."
+content when `ordo-loop--only-adds-tests-p' holds; comments and whitespace
+are not forms.  Any other file must be byte-identical.  A file that is gone
+or does not read counts as changed."
   (cl-loop for (f . old) in before
            for path = (expand-file-name f dir)
            unless (and (file-regular-p path)
                        (if (string-suffix-p ".el" f)
                            (let ((new (ordo-loop--test-forms path)))
                              (and (listp old) (listp new)
-                                  (cl-every (lambda (form) (member form new)) old)
-                                  (not (ordo-loop--redefines-p old new))))
+                                  (ordo-loop--only-adds-tests-p old new)))
                          (equal old (with-temp-buffer
                                       (insert-file-contents-literally path)
                                       (buffer-string)))))
@@ -416,49 +422,57 @@ without them the test gate failed every candidate, the null one too.")
 (defun ordo-loop--gated-file-p (file)
   "Non-nil when FILE, relative to the repository, is in the scratch copy.
 A root-level `ordo*.el' file, README.org, or a file under one of
-`ordo-loop--gated-directories'.  `ordo-loop--scratch-copy' copies exactly
-these, so a proposal touching anything else cannot be gated."
+`ordo-loop--gated-directories'.  The suites read these and nothing else,
+so a proposal touching anything else cannot be gated."
   (or (and (not (string-search "/" file))
            (or (equal file "README.org")
                (string-match-p (wildcard-to-regexp "ordo*.el") file)))
       (member (car (split-string file "/")) ordo-loop--gated-directories)))
 
-(defun ordo-loop--scratch-copy (&optional root)
-  "Return a fresh copy of ROOT, default the repo root, to patch and gate in.
-Copying beats a git worktree here: the gates need a directory that a
-patched file can be compiled and tested in, this package is a few hundred
-kilobytes of elisp, and a worktree would make an accepted candidate
-indistinguishable from an unrelated branch."
+(defun ordo-loop--scratch-copy (&optional root commit)
+  "Return a fresh export of COMMIT in the checkout ROOT, to patch and gate in.
+ROOT defaults to the repo root and COMMIT to HEAD.  The commit and not the
+working tree: a verdict is about that commit plus the diff, which is what an
+apply commits, whatever else the checkout has uncommitted.  An export beats
+a git worktree here, because a worktree would make an accepted proposal
+indistinguishable from an unrelated branch.  Signal when git fails."
   (ordo-loop--ensure-scratch-directory)
-  (let ((dst (make-temp-file (file-name-concat ordo-loop-scratch-directory "candidate-") t))
-        (root (or root (ordo-loop--repo-root))))
-    (dolist (f (file-expand-wildcards (expand-file-name "ordo*.el" root)))
-      (copy-file f (expand-file-name (file-name-nondirectory f) dst) t))
-    (dolist (d ordo-loop--gated-directories)
-      (copy-directory (expand-file-name d root) (expand-file-name d dst) t nil))
-    (copy-file (expand-file-name "README.org" root) (expand-file-name "README.org" dst) t)
-    dst))
+  (let* ((dst (make-temp-file (file-name-concat ordo-loop-scratch-directory "candidate-") t))
+         (root (expand-file-name (or root (ordo-loop--repo-root))))
+         (index (concat dst ".index"))
+         ;; A private index, so the checkout's own is neither read nor written.
+         (process-environment (cons (concat "GIT_INDEX_FILE=" index) process-environment))
+         (git (lambda (&rest args)
+                (with-temp-buffer
+                  (unless (zerop (apply #'call-process "git" nil t nil "-C" root args))
+                    (error "ordo-loop: git %s failed: %s"
+                           (car args) (string-trim (buffer-string))))))))
+    (unwind-protect
+        (condition-case err
+            (progn
+              (funcall git "read-tree" (or commit "HEAD"))
+              (funcall git "checkout-index" "-a"
+                       (concat "--prefix=" (file-name-as-directory dst)))
+              dst)
+          (error (delete-directory dst t)
+                 (signal (car err) (cdr err))))
+      (ignore-errors (delete-file index)))))
 
-(defun ordo-loop--apply-diff (scratch target diff)
-  "Apply DIFF for TARGET inside SCRATCH.  Return non-nil on success.
-TARGET is already known to be the only file DIFF names -- see
-`ordo-loop--forbidden-hit' -- so this is `patch -p1' and a check that the
-patch really touched the file it claimed to.  A nil TARGET skips that check,
-for a multi-file diff that adds and deletes files."
+(defun ordo-loop--apply-diff (scratch diff)
+  "Apply DIFF inside SCRATCH with `patch -p1'.  Return non-nil on success."
   (let ((patchfile (make-temp-file "ordo-loop-patch" nil ".diff")))
     (unwind-protect
         (progn
           (with-temp-file patchfile
             (insert diff)
             (unless (string-suffix-p "\n" diff) (insert "\n")))
-          (and (or (null target) (file-exists-p (expand-file-name target scratch)))
-               (zerop (call-process "patch" nil nil nil "-N" "-f" "-p1" "-d" scratch "-i" patchfile))))
+          (zerop (call-process "patch" nil nil nil "-N" "-f" "-p1" "-d" scratch "-i" patchfile)))
       (ignore-errors (delete-file patchfile)))))
 
 ;;; The sandbox --------------------------------------------------------------
 
 (defcustom ordo-loop-bwrap-program "bwrap"
-  "Bubblewrap, which every gate that runs a CODE candidate runs under.
+  "Bubblewrap, which every gate that runs a proposal's code runs under.
 Model-written code is compiled -- which runs its macros and
 `eval-when-compile' forms -- tested, and loaded by the score gate.  As the
 user, with the home directory writable, that is arbitrary code against the
@@ -466,20 +480,34 @@ operator's files and the live index.  The forbidden-symbol guard is a
 regular expression over the diff text, a cheap first refusal and nothing
 more: `(intern (concat ...))' walks past it.  The sandbox is the protection.
 
-When this is not found a code candidate is gated out, never run bare.  A
-setting candidate needs no sandbox: it runs ordo's own code with a value."
+When this is not found a proposal is gated out, never run bare."
   :type 'string :group 'ordo-loop)
 
 (defun ordo-loop--sandbox-available-p ()
   "Non-nil when `ordo-loop-bwrap-program' can be run."
   (executable-find ordo-loop-bwrap-program))
 
+(defconst ordo-loop--sandbox-environment
+  '("LANG" "LC_ALL" "LOCALE_ARCHIVE" "TZ" "TERM" "USER"
+    "EMACSLOADPATH" "EMACSNATIVELOADPATH" "NIX_PROFILES" "INFOPATH"
+    "ORDO_REQUIRE_VEC0" "ORDO_VEC0_PATH")
+  "The variables a gate's sandbox inherits, besides the PATH and HOME it sets.
+What Emacs needs to find its packages and manuals, a locale, and the two
+variables test/run.sh reads.")
+
 (defun ordo-loop--sandbox (scratch &rest needs)
-  "The bwrap command prefix confining a code candidate to SCRATCH.
+  "The bwrap command prefix confining a proposal's code to SCRATCH.
 Read-only: /nix and the system paths Emacs and test/run.sh need, and
 `package-user-dir' and the vec0 extension wherever they live.  Read-write:
 SCRATCH and a private /tmp.  The home directory is not mounted, so none of
-it is readable from in here.
+it is readable from in here, and the environment is cleared down to
+`ordo-loop--sandbox-environment'.
+
+Every entry SCRATCH holds when this is called is mounted over itself
+read-only, so code running in here can add files at the top of SCRATCH and
+change nothing a gate reads: not the runner, the helpers, a test, this
+file, or the source the diff produced.  `ordo-loop--gate-clean' removes
+what it adds before the next gate.
 
 What bwrap does create is the mount-point directories it is handed a
 destination for, `package-user-dir' among them, and those are writable
@@ -491,13 +519,13 @@ instance -- does fail, and the static gate reports that as a failed
 compile.  What the sandbox guarantees either way is the part that matters:
 nothing outside SCRATCH reaches the host.
 
-NEEDS may hold `:index', which mounts the database directory and the eval
-set read-only for the score gate, and `:net'.  The network is the
-tradeoff: bwrap shares all of it or none, and both the score gate (which
-re-embeds every question when it builds an arm cache) and the suite
-(several tests embed through the live endpoint) need the embedding
-endpoint.  A candidate's code can therefore reach the network in those two
-gates; it can write nothing but SCRATCH.  The static gate gets no network.
+NEEDS may hold `:index', which mounts the database directory read-only
+for the score gate, and `:net'.  The eval set is never mounted: the score
+batch is handed its questions without their expectations.  The network is the
+tradeoff: bwrap shares all of it or none, and the score gate re-embeds
+every question through the embedding endpoint when it builds an arm cache.
+A proposal's code can therefore reach the network in that gate; it can
+write nothing but SCRATCH.  The static gate and the suite get no network.
 
 The operator's configuration file (`ordo-config-file'), when it exists,
 is mounted read-only at its own path and named in ORDO_CONFIG: HOME is
@@ -507,8 +535,8 @@ and embedder measures a different corpus from the one the operator
 searches.
 
 Reading the database read-only needs its -wal and -shm files to exist,
-which they do while another connection holds it open -- and the caller of
-`ordo-loop-run' always does, since its preconditions query the index.
+which they do while another connection holds it open -- and the score gate
+always does, since its preconditions query the index.
 
 Signal when bwrap is missing: an unsandboxed fallback is the one thing
 this function must never return."
@@ -517,15 +545,22 @@ this function must never return."
         (ro (lambda (path) (when (and path (file-exists-p path))
                              (list "--ro-bind" path path)))))
     (append
-     (list bwrap "--unshare-all")
+     (list bwrap "--unshare-all" "--clearenv")
      (when (memq :net needs) (list "--share-net"))
      (list "--die-with-parent" "--new-session"
            "--ro-bind" "/nix" "/nix" "--ro-bind" "/etc" "/etc")
      (mapcan (lambda (p) (list "--ro-bind-try" p p))
              '("/run/current-system" "/usr" "/bin" "/lib" "/lib64"))
      (list "--dev" "/dev" "--proc" "/proc" "--tmpfs" "/tmp"
-           "--bind" scratch scratch
-           "--chdir" scratch
+           "--bind" scratch scratch)
+     (mapcan (lambda (p) (list "--ro-bind" p p))
+             (directory-files scratch t directory-files-no-dot-files-regexp))
+     ;; Nothing else of this session's environment goes in: it holds
+     ;; credentials, and two of the gates share the network.
+     (mapcan (lambda (name)
+               (when-let* ((value (getenv name))) (list "--setenv" name value)))
+             ordo-loop--sandbox-environment)
+     (list "--chdir" scratch
            "--setenv" "HOME" scratch
            ;; The Emacs running this session first, so test/run.sh's bare
            ;; `emacs' resolves even when the user's profile is under the
@@ -537,9 +572,7 @@ this function must never return."
      (when-let* ((config (and ordo-config-file (expand-file-name ordo-config-file)))
                  ((file-exists-p config)))
        (list "--ro-bind" config config "--setenv" "ORDO_CONFIG" config))
-     (when (memq :index needs)
-       (append (funcall ro ordo-db-directory)
-               (funcall ro ordo-eval-set-file)))
+     (when (memq :index needs) (funcall ro ordo-db-directory))
      (list "--"))))
 
 ;;; The static and test gates ------------------------------------------------
@@ -548,37 +581,50 @@ this function must never return."
   "Return the last N characters of STRING, the whole of it when shorter."
   (if (and n (> (length string) n)) (substring string (- (length string) n)) string))
 
+(defconst ordo-loop-gate-timeout 1800
+  "Seconds a process started by `ordo-loop--start' may run before it is killed.
+A suite takes about four minutes and a cold score under three.  A process
+still running after thirty is hung, and without a limit its session would
+never be gated again.")
+
 (defun ordo-loop--start (name command callback &optional environment)
   "Run COMMAND, a list, without blocking; return the process.
 Output and errors go to one buffer, \" *ordo-loop-NAME*\".  When the process
 exits, CALLBACK is called with the exit code and the output, and the buffer
 is killed.  ENVIRONMENT is prepended to `process-environment'.  A program
 that cannot start calls CALLBACK with 127 and the error message, so a
-caller has one path to handle rather than a signal and a callback."
+caller has one path to handle rather than a signal and a callback.  A
+process killed at `ordo-loop-gate-timeout' calls CALLBACK with 124."
   (let ((buf (generate-new-buffer (format " *ordo-loop-%s*" name)))
-        (process-environment (append environment process-environment)))
+        (process-environment (append environment process-environment))
+        timer timed-out)
     (condition-case err
-        (make-process
-         :name (format "ordo-loop-%s" name) :buffer buf :command command
-         :connection-type 'pipe :noquery t
-         :sentinel
-         (lambda (proc _event)
-           (unless (process-live-p proc)
-             (let ((out (with-current-buffer buf (buffer-string))))
-               (kill-buffer buf)
-               (funcall callback (process-exit-status proc) out)))))
+        (let ((proc
+               (make-process
+                :name (format "ordo-loop-%s" name) :buffer buf :command command
+                :connection-type 'pipe :noquery t
+                :sentinel
+                (lambda (proc _event)
+                  (unless (process-live-p proc)
+                    (when timer (cancel-timer timer))
+                    (let ((out (with-current-buffer buf (buffer-string))))
+                      (kill-buffer buf)
+                      (funcall callback
+                               (if timed-out 124 (process-exit-status proc))
+                               (if timed-out
+                                   (format "%s\nkilled after %d seconds"
+                                           out ordo-loop-gate-timeout)
+                                 out))))))))
+          (setq timer (run-at-time ordo-loop-gate-timeout nil
+                                   (lambda ()
+                                     (when (process-live-p proc)
+                                       (setq timed-out t)
+                                       (kill-process proc)))))
+          proc)
       (error
        (kill-buffer buf)
        (funcall callback 127 (error-message-string err))
        nil))))
-
-(defun ordo-loop--run-sync (command &optional environment)
-  "Run COMMAND, a list, and return (EXIT . OUTPUT).
-The synchronous half of `ordo-loop--start', for the batch tools."
-  (let ((process-environment (append environment process-environment)))
-    (with-temp-buffer
-      (let ((status (apply #'call-process (car command) nil t nil (cdr command))))
-        (cons status (buffer-string))))))
 
 (defun ordo-loop--static-command (scratch files)
   "The sandboxed command that byte-compiles FILES, relative to SCRATCH."
@@ -597,19 +643,6 @@ measuring a different package than CI builds."
                     "pass" "fail")
         :output (ordo-loop--tail output 2000)))
 
-(defun ordo-loop--static-gate (scratch target)
-  "Byte-compile TARGET, a file or a list of files, inside SCRATCH.
-Return a plist with :status and :output; see `ordo-loop--static-command' and
-`ordo-loop--static-verdict'.  Synchronous."
-  (let ((r (ordo-loop--run-sync
-            (ordo-loop--static-command scratch (ensure-list target)))))
-    (ordo-loop--static-verdict (car r) (cdr r))))
-
-(defconst ordo-loop-failures-limit 10
-  "Failing tests recorded from a suite run before the list is cut.
-A note is read by whoever decides what to do next; ten names say whether this
-is one mistake or a broken tree, and the hundredth name does not.")
-
 (defun ordo-loop--test-failures (output)
   "Return the FAILED lines of a `test/run.sh' OUTPUT, at most the limit.
 Its own function so it can be tested without running a suite.  The gate used
@@ -620,36 +653,35 @@ end of a 52-suite run, the journal kept only the summary line, and the reason
 had to be reproduced by hand."
   (seq-take (seq-filter (lambda (line) (string-match-p "\\`[ \t]*FAILED" line))
                         (split-string (or output "") "\n"))
-            ordo-loop-failures-limit))
+            ;; Ten names say whether this is one mistake or a broken tree.
+            10))
 
 (defun ordo-loop--test-command (scratch)
   "The sandboxed command that runs the package's suite inside SCRATCH.
-With the network -- see `ordo-loop--sandbox'.  `test/run.sh' rather than a
-reimplementation: it already byte-compiles everything, runs every suite, and
-fails when a suite opens the operator's real database.  Reusing it means the
-gate and CI cannot drift apart."
-  (append (ordo-loop--sandbox scratch :net)
+Without the network: the whole suite passes with none, measured on
+2026-12-07.  `test/run.sh' rather than a reimplementation: it already
+byte-compiles everything, runs every suite, and fails when a suite opens
+the operator's real database.  Reusing it means the gate and CI cannot
+drift apart."
+  (append (ordo-loop--sandbox scratch)
           (list (executable-find "bash") (expand-file-name "test/run.sh" scratch))))
 
 (defun ordo-loop--test-verdict (exit output)
-  "Return :status, :summary, :failures and :output for a suite run.
+  "Return :status, :summary, :ran, :failures and :output for a suite run.
 The failing names are taken from the WHOLE OUTPUT while :output stays a tail:
 a suite that fails early is otherwise discarded along with the text that
-names it."
+names it.  :ran is the number of tests the summary line counts, 0 without one."
   (let* ((out (ordo-loop--tail output 4000))
          (summary (car (last (seq-filter (lambda (line)
                                            (string-match-p "ordo test summary" line))
                                          (split-string out "\n"))))))
     (list :status (if (zerop exit) "pass" "fail")
           :summary (or summary (format "no summary line; exit %s" exit))
+          :ran (if (and summary (string-match "ordo test summary: \\([0-9]+\\) test" summary))
+                   (string-to-number (match-string 1 summary))
+                 0)
           :failures (ordo-loop--test-failures output)
           :output out)))
-
-(defun ordo-loop--test-gate (scratch)
-  "Run the package's own suite inside SCRATCH.  Synchronous.
-Interrupting it is C-g; a hung gate is a candidate worth discarding."
-  (let ((r (ordo-loop--run-sync (ordo-loop--test-command scratch))))
-    (ordo-loop--test-verdict (car r) (cdr r))))
 
 ;;; The score gate -----------------------------------------------------------
 
@@ -664,12 +696,9 @@ gate driver settles the latter from the former, so keying on the plan is
 keying on what the arms were actually built under.  Keying on this
 process's ambient value would make the key depend on who launched it.
 
-A class A candidate shares one cache, because class A is defined as not
-changing the arms.  A class B candidate changes them, so it gets its own --
-and the BASELINE-P run needs a third, because the baseline's arms are the
-ones the candidate is measured against and they are built from the
-baseline's settings.  Building both under one key would score the candidate
-against its own arms and call the result a comparison.
+A proposal can change the arms, so each CANDIDATE gets its own cache, and
+the BASELINE-P run another: building both under one key would score the
+proposal against its own arms and call the result a comparison.
 
 CODE, when non-nil, is a hash of the baseline's retrieval code; see
 `ordo-loop--retrieval-hash'.  The proposal gate passes it so that an
@@ -678,14 +707,13 @@ applied retrieval change invalidates the baseline arms."
   (let ((key (mapconcat #'identity
                         (delq nil (list (ordo-loop--eval-set-hash)
                                         (ordo-loop--corpus-generation)
-                                        "v2"
+                                        "v3"
                                         (mapconcat #'identity
                                                    (mapcar #'car ordo-index-plan) ",")
                                         class
-                                        (unless (equal class "a")
-                                          (if baseline-p
-                                              "baseline"
-                                            (secure-hash 'sha1 (format "%S" candidate))))
+                                        (if baseline-p
+                                            "baseline"
+                                          (secure-hash 'sha1 (format "%S" candidate)))
                                         code))
                         "-")))
     (expand-file-name (concat (secure-hash 'sha1 key) ".eld") ordo-loop-scratch-directory)))
@@ -705,10 +733,6 @@ applied retrieval change invalidates the baseline arms."
 Behind an accessor because the file also carries the fusion config the arms were
 fetched under, and every reader wants only the entries."
   (plist-get cache :entries))
-
-(defun ordo-loop--cache-config (cache)
-  "The fusion config the arms in CACHE were fetched under, or nil."
-  (plist-get cache :config))
 
 (defun ordo-loop--folds-won (base cand)
   "Folds of the dev set where CAND's document nDCG@10 beats BASE's.
@@ -730,18 +754,12 @@ which measured 155-158 seconds; rescoring a candidate against it measured 0.09.
 That is why it is a file: one build per generation, shared by every candidate.
 
 The config is stored because the arms carry a `:live-ids' reference produced by
-the live query under the config in force when they were fetched. A candidate
-that changes the fusion changes its own config, so an agreement check that used
-the candidate's config compared two different measurements -- and refused a
-legitimate class A candidate for it."
+the live query under the config in force when they were fetched, and the
+offline fusion has to be run under the same one to be compared with it."
   (if (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
-        (let ((stored (read (current-buffer))))
-          (if (eq (car-safe stored) :config)
-              stored
-            ;; pre-v2: a bare list of entries, no config recorded.
-            (list :config nil :entries stored))))
+        (read (current-buffer)))
     (let* ((config (ordo-eval-shipped-config))
            (entries (ordo-eval-cache-arms (ordo-eval-read-set ordo-eval-set-file))))
       (with-temp-file file
@@ -749,106 +767,118 @@ legitimate class A candidate for it."
           (prin1 (list :config config :entries entries) (current-buffer))))
       (list :config config :entries entries))))
 
-(defcustom ordo-loop-resample-folds 5
-  "Folds the dev set is split into for the acceptance test.
-The gate measures on dev and dev is 45 questions, which is few enough that a
-change can improve it by accident. A candidate is accepted only if its gain also
-wins most folds -- see `ordo-loop-resample-min-folds'."
-  :type 'natnum :group 'ordo-loop)
-
-(defcustom ordo-loop-resample-min-folds 4
-  "Folds a candidate must win, of `ordo-loop-resample-folds'.
-Measured, this is the difference between a gate and a machine for fitting 45
-questions: `ordo-rrf-semantic-weight=0.5' lifts dev from 0.5406 to 0.5783 and
-drops the held-out split from 0.6574 to 0.6292."
-  :type 'natnum :group 'ordo-loop)
-
-(defun ordo-loop--fold-metrics (cache config)
-  "Document nDCG@10 per fold for CACHE at CONFIG, one number per fold.
-Folds are cut by a hash of the question text, so the baseline and the candidate
--- separate processes -- partition the questions identically."
-  (let* ((folds ordo-loop-resample-folds)
-         (kmax (apply #'max ordo-eval-k))
-         (buckets (make-vector folds nil)))
-    (dolist (entry (ordo-loop--cache-entries cache))
-      ;; The same entries `ordo-eval-score-config' scores: positive, and in the
-      ;; split being measured.  Folds over held-out questions would let the
-      ;; acceptance test read the split the gate is never allowed to see.
-      (when (and (not (plist-get (plist-get entry :q) :negative))
-                 (eq (plist-get entry :split) ordo-loop-eval-split))
-        (let* ((text (or (plist-get (plist-get entry :q) :question) ""))
-               (index (mod (string-to-number (substring (secure-hash 'sha1 text) 0 8) 16)
-                           folds)))
-          (aset buckets index (cons entry (aref buckets index))))))
-    (cl-loop for bucket across buckets
-             collect (let ((m (ordo-eval-metrics
-                               (mapcar (lambda (e)
-                                         (ordo-eval--entry-ranks e config 'document))
-                                       bucket))))
-                       (or (alist-get kmax (plist-get m :ndcg)) 0.0)))))
-
-(defun ordo-loop--offline-agrees-p (cache)
-  "Return (AGREE TOTAL) for CACHE's positive questions.
-Counts the questions whose live top-k the offline `rrf' at the shipped
-settings reproduces, the same check `ordo-eval-report-string' reports.
-Class A scores are computed by the offline fusion, so a corpus where the
-two disagree is a corpus where class A is measuring code the live query
-does not run, and accepting anything there would be an accident."
+(defun ordo-loop--rankings (cache)
+  "Rank every question in CACHE, an arm cache, without grading anything.
+One plist per entry: :question, :live (the live query's top ids), :chunk
+\(the offline fusion's) and :document (one passage id per document of the
+rolled-up fusion), each cut to max(`ordo-eval-k').  The two fused lists are
+what `ordo-eval--entry-ranks' grades, taken before its grading step.  This
+runs in the score batch, on the code being measured, so the grading is not
+here: it is `ordo-loop--score', in the Emacs that started the batch."
   (let ((kmax (apply #'max ordo-eval-k))
-        ;; The config the arms were fetched under, NOT this process's: a
-        ;; candidate that changes the fusion would otherwise be checked against
-        ;; a reference taken under a different one.
-        (shipped (or (ordo-loop--cache-config cache) (ordo-eval-shipped-config)))
-        (total 0) (agree 0))
-    (dolist (entry (ordo-loop--cache-entries cache))
-      (unless (plist-get (plist-get entry :q) :negative)
-        (setq total (1+ total))
-        (when (equal (plist-get entry :live-ids)
-                     (take kmax (mapcar #'car
-                                        (ordo-eval-fuse entry shipped
-                                                       most-positive-fixnum))))
-          (setq agree (1+ agree)))))
-    (list agree total)))
+        (config (plist-get cache :config)))
+    (mapcar
+     (lambda (entry)
+       (let* ((src (plist-get entry :sources))
+              (ids (mapcar #'car (ordo-eval-fuse entry config most-positive-fixnum)))
+              (n (length ids)))
+         (list :question (plist-get (plist-get entry :q) :question)
+               :live (plist-get entry :live-ids)
+               :chunk (take kmax ids)
+               :document
+               (mapcar (lambda (d) (plist-get (car (plist-get d :passages)) :id))
+                       (take kmax
+                             (ordo-rollup
+                              (cl-loop for id in ids for i from 0
+                                       collect (list :id id
+                                                     :source-id (plist-get (gethash id src)
+                                                                           :source-id)
+                                                     :score (float (- n i))))))))))
+     (ordo-loop--cache-entries cache))))
 
-(defun ordo-loop--batch-main (cache-file result-file apply-form)
-  "Score a candidate and write the result to RESULT-FILE.
+(defun ordo-loop--group-ranks (q ids)
+  "Rank question Q's expectation groups in IDS, a list of data ids, best first.
+The source behind each id is read from this Emacs's index, never taken
+from whoever supplied IDS."
+  (unless (and (proper-list-p ids) (cl-every #'integerp ids))
+    (error "ordo-loop: a ranking is not a list of ids: %S" ids))
+  (let* ((ids (take (apply #'max ordo-eval-k) ids))
+         (table (ordo-eval--id-sources ids))
+         (sources (mapcar (lambda (id) (gethash id table)) ids)))
+    (mapcar (lambda (g) (ordo-eval--group-rank g sources)) (ordo-eval--groups q))))
+
+(defun ordo-loop--score (rankings)
+  "Grade RANKINGS, the plists a score batch emitted, one per question.
+Return (:ok t :objective OBJECTIVE :agrees (AGREE TOTAL) :folds NDCGS).
+The questions, their expectations, the split and every metric are this
+Emacs's own.  RANKINGS supplies ids and nothing else, so the code being
+measured cannot grade itself.  Signal when RANKINGS does not answer the
+eval set question for question.
+
+:agrees counts the positive questions whose live top-k the offline fusion
+reproduces.  Every number here is of the offline fusion, so where the two
+disagree the numbers are of a retriever the caller does not run.  The check
+is advisory: both lists come from the batch, so it catches a proposal whose
+two paths drifted apart, and not one that copies a list into the other.
+
+:folds is document nDCG at max(`ordo-eval-k') per fold of the measured
+split.  Folds are cut by a hash of the question text, so the baseline and
+the proposal partition the questions identically, and they never include a
+held-out question."
+  (let ((set (ordo-eval-read-set ordo-eval-set-file))
+        (kmax (apply #'max ordo-eval-k))
+        (buckets (make-vector ordo-loop-resample-folds nil))
+        (total 0) (agree 0) chunk document)
+    (unless (and (proper-list-p rankings) (= (length set) (length rankings)))
+      (error "ordo-loop: the score batch did not rank every question"))
+    (cl-loop
+     for q in set for r in rankings
+     for text = (plist-get q :question)
+     do (unless (equal text (plist-get r :question))
+          (error "ordo-loop: the score batch ranked %S where %S was asked"
+                 (plist-get r :question) text))
+     (unless (plist-get q :negative)
+       (setq total (1+ total))
+       ;; An absent list is no agreement: nil would equal nil.
+       (when (and (consp (plist-get r :live))
+                  (equal (plist-get r :live) (plist-get r :chunk)))
+         (setq agree (1+ agree)))
+       (when (eq (ordo-eval-question-split q) ordo-loop-eval-split)
+         (let ((doc (ordo-loop--group-ranks q (plist-get r :document)))
+               (fold (mod (string-to-number (substring (secure-hash 'sha1 text) 0 8) 16)
+                          ordo-loop-resample-folds)))
+           (push (ordo-loop--group-ranks q (plist-get r :chunk)) chunk)
+           (push doc document)
+           (aset buckets fold (cons doc (aref buckets fold)))))))
+    (list :ok t
+          :objective (ordo-eval--objective
+                      (list :chunk (ordo-eval-metrics chunk)
+                            :document (ordo-eval-metrics document)))
+          :agrees (list agree total)
+          :folds (cl-loop for bucket across buckets
+                          collect (or (alist-get kmax (plist-get (ordo-eval-metrics bucket)
+                                                                 :ndcg))
+                                      0.0)))))
+
+(defun ordo-loop--batch-main (cache-file result-file)
+  "Rank the eval set's questions and write the rankings to RESULT-FILE.
 Entry point of the generated batch driver: by the time this runs, the
-driver has already put the candidate's directory on `load-path', so
-`ordo-eval' and everything it uses come from the candidate's copy."
+driver has put its root on `load-path', so the retrieval that ranks is the
+root's copy.  Nothing here grades; see `ordo-loop--score'."
   (let ((result
          (condition-case err
-             (progn
-               (require 'ordo-eval)
-               ;; The apply FORM runs BEFORE the arms are fetched, because a
-               ;; class B candidate changes the arms themselves: its effect has
-               ;; to be in place when `ordo-eval-cache-arms' asks
-               ;; `ordo-search--effective-pool' how deep to look.  Applying it
-               ;; afterwards -- which the first version did -- scores every
-               ;; class B candidate against unmodified arms and finds that
-               ;; nothing changed, which is a silent no-op rather than a bug
-               ;; that announces itself.
-               (when apply-form (eval apply-form t))
-               (let* ((cache (ordo-loop--arm-cache cache-file))
-                      (entries (ordo-loop--cache-entries cache))
-                      (config (ordo-eval-shipped-config))
-                      (agrees (ordo-loop--offline-agrees-p cache))
-                      (score (ordo-eval-score-config entries config ordo-loop-eval-split))
-                      (objective (ordo-eval--objective score)))
-                 (list :ok t :objective objective :agrees agrees
-                       :shipped config
-                       :folds (ordo-loop--fold-metrics cache config)
-                       :document (plist-get score :document))))
+             (list :ok t :rankings (ordo-loop--rankings (ordo-loop--arm-cache cache-file)))
            (error (list :ok nil :error (format "%S" err))))))
     (with-temp-file result-file
       (let ((print-length nil) (print-level nil))
         (prin1 result (current-buffer))))))
 
-(defun ordo-loop--driver-source (root cache-file result-file apply-form)
+(defun ordo-loop--driver-source (root cache-file result-file set-file)
   "Return the source of the generated batch driver.
 The driver is generated rather than parametrised because it has to be
-loaded from ROOT before anything else is: for a code candidate, ROOT is
-the patched copy, and the whole point is that the patched ordo is the ordo
-that gets measured."
+loaded from ROOT before anything else is: for a proposal, ROOT is the
+patched copy, and the whole point is that the patched ordo is the ordo
+that ranks.  SET-FILE is the question set it ranks."
   (let ((print-length nil) (print-level nil))
     (format ";;; generated by ordo-loop -- do not edit\n\
 (setq package-user-dir %S)
@@ -863,8 +893,7 @@ that gets measured."
       ordo-embeddings-provider '%S
       ordo-embedding-size %S
       ordo-db-read-only t
-      ordo-eval-set-file %S
-      ordo-loop-eval-split '%S)
+      ordo-eval-set-file %S)
 (add-to-list 'load-path %S)
 (require 'ordo-loop)
 ;; An unscoped question means `ordo-enabled-collections'.  A batch Emacs has
@@ -874,32 +903,52 @@ that gets measured."
 ;; bug this loop has had; see the section of the spec on the gate measuring the
 ;; wrong corpus.
 (setq ordo-enabled-collections (mapcar #'car ordo-index-plan))
-(ordo-loop--batch-main %S %S '%S)
+(ordo-loop--batch-main %S %S)
 "
             package-user-dir ordo-sqlite-vec-path ordo-db-directory
-            ordo-embeddings-provider ordo-embedding-size ordo-eval-set-file
-            ordo-loop-eval-split root cache-file result-file apply-form)))
+            ordo-embeddings-provider ordo-embedding-size set-file
+            root cache-file result-file)))
 
-(defun ordo-loop--batch-prepare (root cache-file apply-form &optional sandboxed)
-  "Write the driver for APPLY-FORM's candidate and stage its cache.
+(defun ordo-loop--write-questions (file)
+  "Write the eval set to FILE with every expectation withheld.
+A positive question keeps a placeholder clause, because
+`ordo-eval-read-set' refuses one that has none."
+  (with-temp-file file
+    (let ((print-length nil) (print-level nil))
+      (prin1 (mapcar (lambda (q)
+                       (append (list :question (plist-get q :question)
+                                     :scope (plist-get q :scope))
+                               (if (plist-get q :negative)
+                                   '(:negative t)
+                                 '(:expect ((:kind "withheld"))))))
+                     (ordo-eval-read-set ordo-eval-set-file))
+             (current-buffer)))))
+
+(defun ordo-loop--batch-prepare (root cache-file &optional sandboxed)
+  "Write the driver for a score batch and stage its cache.
 Return (:command :environment :driver :result :cache :cache-file :sandboxed)
 for `ordo-loop--batch-finish'.  The batch loads ordo from ROOT.
 
-SANDBOXED runs it under `ordo-loop--sandbox' with ROOT, a candidate's
+SANDBOXED runs it under `ordo-loop--sandbox' with ROOT, a proposal's
 scratch copy, as the only writable directory.  The driver, its result and
-the arm cache then live in ROOT: the cache is copied in when it exists, so
-a class A candidate cannot rewrite the shared one."
+the arm cache then live in ROOT, and so does the question set, written
+there without its expectations: the eval set itself is never where a
+proposal's code can read it."
   (ordo-loop--ensure-scratch-directory)
   (let* ((dir (if sandboxed root ordo-loop-scratch-directory))
          (driver (make-temp-file (file-name-concat dir "driver-") nil ".el"))
          (result (concat driver ".result"))
          (cache (if sandboxed
                     (expand-file-name (file-name-nondirectory cache-file) root)
-                  cache-file)))
-    (when (and sandboxed (file-exists-p cache-file))
-      (copy-file cache-file cache t))
+                  cache-file))
+         (set (if sandboxed (expand-file-name "questions.eld" root) ordo-eval-set-file)))
+    (when sandboxed
+      (when (file-exists-p cache-file) (copy-file cache-file cache t))
+      (ordo-loop--write-questions set))
     (with-temp-file driver
-      (insert (ordo-loop--driver-source root cache result apply-form)))
+      (insert (ordo-loop--driver-source root cache result set)))
+    ;; `:net' because building an arm cache embeds every question through
+    ;; the operator's endpoint.
     (list :command (append (and sandboxed (ordo-loop--sandbox root :index :net))
                            (list ordo-loop-emacs "-Q" "-batch" "-l" driver))
           ;; The batch Emacs reads the configuration file this session read,
@@ -912,44 +961,38 @@ a class A candidate cannot rewrite the shared one."
           :driver driver :result result :cache cache
           :cache-file cache-file :sandboxed sandboxed)))
 
+(defun ordo-loop--plain-file-p (file)
+  "Non-nil when FILE is a regular file and not a symbolic link.
+A batch can leave a link where its result or cache belongs, and reading or
+copying through one would hand it a file of the host's."
+  (and (not (file-symlink-p file)) (file-regular-p file)))
+
 (defun ordo-loop--batch-finish (prep exit output)
-  "Collect the result of the batch PREP started, which exited EXIT with OUTPUT.
-Return the process's result plist, or (:ok nil :error STRING) when it died
-before writing one.  The cache is copied out when the run built it, which
-only a sandboxed class B candidate does and only under its own key.  The
-driver and result files are deleted."
+  "Grade the rankings of the batch PREP started, which exited EXIT with OUTPUT.
+Return what `ordo-loop--score' makes of them, or (:ok nil :error STRING)
+when the batch failed or died before writing any.  A sandboxed batch's
+cache is copied out when the run built it, under a key only its own diff
+has.  A batch killed at the timeout (EXIT 124) is neither read nor copied:
+its processes inside the sandbox outlive the kill for a moment, and could
+swap a file for a link after it was checked.  The driver and result files
+are deleted."
   (let ((result (plist-get prep :result))
         (cache (plist-get prep :cache))
         (cache-file (plist-get prep :cache-file)))
     (unwind-protect
         (progn
-          (when (and (plist-get prep :sandboxed)
-                     (not (file-exists-p cache-file)) (file-exists-p cache))
+          (when (and (plist-get prep :sandboxed) (not (eql exit 124))
+                     (not (file-exists-p cache-file)) (ordo-loop--plain-file-p cache))
             (copy-file cache cache-file))
-          (if (file-exists-p result)
-              (with-temp-buffer
-                (insert-file-contents result)
-                (read (current-buffer)))
+          (if (and (not (eql exit 124)) (ordo-loop--plain-file-p result))
+              (let ((r (with-temp-buffer
+                         (insert-file-contents result)
+                         (read (current-buffer)))))
+                (if (plist-get r :ok) (ordo-loop--score (plist-get r :rankings)) r))
             (list :ok nil :error (format "batch exited %s with no result\n%s"
                                          exit (ordo-loop--tail output 2000)))))
       (ignore-errors (delete-file (plist-get prep :driver)))
       (ignore-errors (delete-file result)))))
-
-(defun ordo-loop--run-batch (root cache-file apply-form &optional sandboxed)
-  "Score APPLY-FORM's candidate in a batch process loading ordo from ROOT.
-Synchronous; see `ordo-loop--batch-prepare' and `ordo-loop--batch-finish'."
-  (let ((prep (ordo-loop--batch-prepare root cache-file apply-form sandboxed))
-        done)
-    (unwind-protect
-        (let ((r (ordo-loop--run-sync (plist-get prep :command)
-                                     (plist-get prep :environment))))
-          (setq done t)
-          (ordo-loop--batch-finish prep (car r) (cdr r)))
-      ;; C-g or a signal during the run skips `ordo-loop--batch-finish', which
-      ;; would leave the driver and result files behind.
-      (unless done
-        (ignore-errors (delete-file (plist-get prep :driver)))
-        (ignore-errors (delete-file (plist-get prep :result)))))))
 
 ;;; The journal --------------------------------------------------------------
 
@@ -1064,117 +1107,11 @@ A nil NOTE leaves the note as it is."
 
 (defun ordo-loop--disagreement-note (agrees)
   "The journal note when the offline fusion reproduces only AGREES live top-k.
-AGREES is (AGREE TOTAL), from `ordo-loop--offline-agrees-p'."
+AGREES is (AGREE TOTAL), from `ordo-loop--score'."
   (format "the offline fusion reproduces the live top-k for only %d of %d \
 questions, so every score this loop can compute is of a retriever the caller does \
 not run; a candidate accepted here would be an accident"
           (car agrees) (cadr agrees)))
-
-;;; The loop ----------------------------------------------------------------
-
-;;;###autoload
-(defun ordo-loop-run (candidate)
-  "Gate CANDIDATE, record the outcome in the journal, and return the row.
-CANDIDATE is a plist built by `ordo-loop-setting', `ordo-loop-settings' or
-`ordo-loop-code', by hand or by `ordo-loop-propose-pool-sweep'.
-
-Nothing is written to the repository or to the running daemon.  An accepted
-SETTING is appended to `ordo-loop-baseline-file', which every later trial
-applies before it scores -- so an acceptance moves the thing the next
-candidate is measured against, rather than being re-offered forever.  An
-accepted CODE candidate has no installer yet, and its note says so."
-  (interactive (list (eval (read-from-minibuffer
-                            "Candidate: " "(ordo-loop-setting '(ordo-rrf-k 60))"
-                            read-expression-map t)
-                           t)))
-  (ordo-loop--preconditions)
-  (let ((class (or (plist-get candidate :class) "a"))
-        (kind (plist-get candidate :kind))
-        (target (or (plist-get candidate :target) "-"))
-        (eval-set-hash (ordo-loop--eval-set-hash))
-        (corpus-generation (ordo-loop--corpus-generation))
-        (static "n/a") (test "n/a") (note "")
-        (before nil) (after nil) (scratch nil) status)
-    (cl-block gate
-      (let ((hit (ordo-loop--forbidden-hit candidate)))
-        (when hit
-          (setq status "gated-out" note (format "forbidden: %s" hit))
-          (cl-return-from gate)))
-      (unless (ordo-loop--class-a-compatible-p class candidate)
-        (setq status "gated-out" note "a class A candidate may change only ordo-eval.el or the two RRF settings")
-        (cl-return-from gate))
-      (unless (member kind '("code" "setting"))
-        (setq status "gated-out" note (format "unknown candidate kind %S" kind))
-        (cl-return-from gate))
-      (when (equal kind "code")
-        (unless (ordo-loop--sandbox-available-p)
-          (setq status "gated-out" note "no sandbox: install bubblewrap")
-          (cl-return-from gate))
-        (setq scratch (ordo-loop--scratch-copy))
-        (unless (ordo-loop--apply-diff scratch target (or (plist-get candidate :diff) ""))
-          (setq status "gated-out" note "diff did not apply")
-          (cl-return-from gate))
-        (let ((g (ordo-loop--static-gate scratch target)))
-          (setq static (plist-get g :status))
-          (unless (equal static "pass")
-            (setq status "gated-out" note (format "byte-compile:\n%s" (plist-get g :output)))
-            (cl-return-from gate)))
-        (let ((g (ordo-loop--test-gate scratch)))
-          (setq test (plist-get g :status))
-          (unless (equal test "pass")
-            ;; The summary says a suite failed; the names say which, which is
-            ;; the difference between a note somebody can act on and one they
-            ;; have to reproduce.
-            (setq status "gated-out" note (ordo-loop--test-note g))
-            (cl-return-from gate))))
-      (let* ((base-cache (ordo-loop--cache-file class candidate :baseline))
-             (cand-cache (ordo-loop--cache-file class candidate))
-             (base (ordo-loop--run-batch (ordo-loop--repo-root) base-cache
-                                        (ordo-loop--baseline-apply-form)))
-             ;; Not run when the baseline failed.  For class A the two share
-             ;; a cache key, so a sandboxed candidate would build the shared
-             ;; cache itself and every later baseline would read its arms.
-             (cand (if (plist-get base :ok)
-                       (ordo-loop--run-batch (or scratch (ordo-loop--repo-root)) cand-cache
-                                            (ordo-loop--combined-apply-form candidate)
-                                            (and scratch t))
-                     (list :ok nil :error "not run: the baseline failed"))))
-        (cond
-         ((not (and (plist-get base :ok) (plist-get cand :ok)))
-          (setq status "crashed" note (ordo-loop--crash-note base cand)))
-         (t
-          (setq before (plist-get base :objective)
-                after (plist-get cand :objective))
-          (let ((agrees (plist-get cand :agrees)))
-            ;; Unconditional, not just for class A: every class is scored by
-            ;; `ordo-eval-score-config', which ranks with the offline fusion.
-            ;; A class B candidate that changes the live query path would
-            ;; change `:live-ids' and diverge here for the right reason.
-            (if (not (equal (car agrees) (cadr agrees)))
-                (setq status "gated-out" note (ordo-loop--disagreement-note agrees))
-              (setq status (if (and (ordo-eval--better-p after before)
-                                    (>= (ordo-loop--folds-won base cand)
-                                        ordo-loop-resample-min-folds))
-                               "accepted" "rejected")
-                    note (format "%s; shipped %S; offline agrees %d/%d"
-                                 (or (ordo-loop--install candidate status)
-                                     (format "no accepted gain (%d/%d folds, %d to accept)"
-                                             (ordo-loop--folds-won base cand)
-                                             ordo-loop-resample-folds
-                                             ordo-loop-resample-min-folds))
-                                 (plist-get cand :shipped)
-                                 (car agrees) (cadr agrees)))))))))
-    (let ((row (ordo-loop--journal-row
-                (list :class class :kind kind :target target :diff (or (plist-get candidate :diff) "")
-                      :eval-set-hash eval-set-hash :corpus-generation corpus-generation
-                      :static-gate static :test-gate test :status status :note note)
-                before after)))
-      (ordo-loop--journal-insert row)
-      (message "ordo-loop: %s  %s%s" status target
-               (if (and before after)
-                   (format "  %s -> %s" (ordo-loop--primary before) (ordo-loop--primary after))
-                 ""))
-      row)))
 
 ;;; A proposal, gated without blocking -------------------------------------
 
@@ -1206,6 +1143,17 @@ message and the caller would wait for a final verdict forever."
     (funcall (plist-get state :callback) (ordo-loop--gate-verdict state "gating"))
     state))
 
+(defun ordo-loop--gate-clean (state)
+  "Delete what an earlier gate added to the top of STATE's scratch copy.
+A sandbox can create files there and nowhere else in the copy, and the
+next gate must neither load one nor find it mounted read-only."
+  (dolist (p (directory-files (plist-get state :scratch) t
+                              directory-files-no-dot-files-regexp))
+    (unless (member p (plist-get state :kept))
+      (if (and (file-directory-p p) (not (file-symlink-p p)))
+          (delete-directory p t)
+        (delete-file p)))))
+
 (defun ordo-loop--gate-run (state name command next)
   "Start COMMAND, called NAME, in STATE's scratch copy.
 When it exits, call NEXT with STATE, the exit code and the output."
@@ -1219,8 +1167,9 @@ When it exits, call NEXT with STATE, the exit code and the output."
 The scratch copy goes first, so no later failure can leave it behind.  A
 journal or callback error is reported as a message rather than signalled,
 because the caller must still get exactly one final verdict."
-  (when-let* ((scratch (plist-get state :scratch)))
-    (ignore-errors (delete-directory scratch t)))
+  (dolist (key '(:scratch :baseline))
+    (when-let* ((copy (plist-get state key)))
+      (ignore-errors (delete-directory copy t))))
   (let* ((state (plist-put (plist-put state :stage nil) :note note))
          (scored (plist-get state :scored))
          (id (condition-case err
@@ -1255,7 +1204,7 @@ once: every gate runs in a process."
          (state (list :repo repo :diff diff :callback callback
                       :files files :retrieval (and (ordo-loop-retrieval-p files) t)
                       :head nil :stage nil :static nil :test nil :before nil :after nil
-                      :note nil :scratch nil :changed-test nil :scored nil
+                      :note nil :scratch nil :baseline nil :kept nil :needs-you nil :scored nil
                       :eval-set-hash nil :corpus-generation nil)))
     ;; HEAD is read before the scratch copy, so a commit in between makes
     ;; the recorded HEAD older than the gated code, and the apply refuses.
@@ -1272,7 +1221,7 @@ once: every gate runs in a process."
   nil)
 
 (defun ordo-loop--gate-prepare (state)
-  "Refuse, or copy REPO and apply the diff, then go on to the static gate."
+  "Refuse, or export the gated commit, apply the diff and go on to the static gate."
   (let* ((diff (plist-get state :diff))
          (files (plist-get state :files))
          (refusal (ordo-loop-proposal-refusal diff))
@@ -1284,14 +1233,22 @@ once: every gate runs in a process."
      ((not (ordo-loop--sandbox-available-p))
       (ordo-loop--gate-end state "gated-out" "no sandbox: install bubblewrap"))
      (t
-      (let* ((scratch (ordo-loop--scratch-copy (plist-get state :repo)))
+      (let* ((scratch (ordo-loop--scratch-copy (plist-get state :repo)
+                                              (plist-get state :head)))
              (state (plist-put state :scratch scratch))
              (before (ordo-loop-test-snapshot scratch files)))
-        (if (not (ordo-loop--apply-diff scratch nil diff))
+        (if (not (ordo-loop--apply-diff scratch diff))
             (ordo-loop--gate-end state "gated-out" "does not apply to the live checkout")
-          (ordo-loop--gate-static
-           (plist-put state :changed-test
-                      (ordo-loop-changes-existing-tests-p before scratch)))))))))
+          (plist-put state :kept (directory-files scratch t
+                                                  directory-files-no-dot-files-regexp))
+          (plist-put state :needs-you
+                     (or (when-let* ((file (ordo-loop-changes-existing-tests-p
+                                            before scratch)))
+                           (format "changes an existing test: %s" file))
+                         (when-let* ((file (ordo-loop-new-test-support-file before files)))
+                           (format "adds a file the suites can load: %s" file))
+                         (ordo-loop-proposal-needs-you diff)))
+          (ordo-loop--gate-static state)))))))
 
 (defun ordo-loop--gate-static (state)
   "Byte-compile the root-level `.el' files the proposal leaves in the scratch."
@@ -1315,25 +1272,35 @@ once: every gate runs in a process."
       (ordo-loop--gate-end state "gated-out" (format "byte-compile:\n%s" (plist-get g :output))))))
 
 (defun ordo-loop--gate-test (state)
-  "Run the package's suite in the scratch copy."
-  (ordo-loop--gate-run (ordo-loop--gate-report state "test") "test"
-                      (ordo-loop--test-command (plist-get state :scratch))
-                      #'ordo-loop--gate-test-done))
+  "Run the package's suite in the scratch copy, where no suite may skip."
+  (ordo-loop--gate-clean state)
+  ;; test/run.sh fails a run in which a suite skipped itself when this is set.
+  (let ((process-environment (cons "ORDO_REQUIRE_VEC0=1" process-environment)))
+    (ordo-loop--gate-run (ordo-loop--gate-report state "test") "test"
+                        (ordo-loop--test-command (plist-get state :scratch))
+                        #'ordo-loop--gate-test-done)))
 
 (defun ordo-loop--gate-test-done (state exit output)
   "Record the suite's EXIT and OUTPUT, then score a retrieval change or decide."
   (let* ((g (ordo-loop--test-verdict exit output))
-         (state (plist-put state :test (plist-get g :status))))
+         (state (plist-put state :test (plist-get g :status)))
+         (defined (ordo-loop--tests-defined (plist-get state :scratch))))
     (cond ((not (equal (plist-get g :status) "pass"))
            (ordo-loop--gate-end state "gated-out" (ordo-loop--test-note g)))
+          ;; Exit 0 is not enough: a suite that stops early, or loses its
+          ;; tests while loading, exits 0 as well.
+          ((< (plist-get g :ran) defined)
+           (ordo-loop--gate-end (plist-put state :test "fail") "gated-out"
+                               (format "the suite ran %d of the %d tests the tree defines"
+                                       (plist-get g :ran) defined)))
           ((plist-get state :retrieval) (ordo-loop--gate-score state))
           (t (ordo-loop--gate-decide state)))))
 
 (defun ordo-loop--gate-batch (state root cache-file sandboxed next)
   "Start the score batch loading ordo from ROOT, with CACHE-FILE.
 SANDBOXED confines it to ROOT.  Call NEXT with STATE and the result."
-  (let ((prep (ordo-loop--batch-prepare root cache-file (ordo-loop--baseline-apply-form)
-                                       sandboxed)))
+  (when sandboxed (ordo-loop--gate-clean state))
+  (let ((prep (ordo-loop--batch-prepare root cache-file sandboxed)))
     (ordo-loop--start (if sandboxed "score-candidate" "score-baseline")
                      (plist-get prep :command)
                      (lambda (exit output)
@@ -1344,15 +1311,20 @@ SANDBOXED confines it to ROOT.  Call NEXT with STATE and the result."
                      (plist-get prep :environment))))
 
 (defun ordo-loop--gate-score (state)
-  "Check the preconditions, then score the baseline from the live checkout.
-A precondition that signals is `crashed', through `ordo-loop--gate-step'."
+  "Check the preconditions, then score the baseline: the gated commit itself.
+An export of it and not the checkout, so both sides of the comparison start
+from the same code whatever the checkout has uncommitted.  A precondition
+that signals is `crashed', through `ordo-loop--gate-step'."
   (ordo-loop--preconditions)
+  (plist-put state :baseline (ordo-loop--scratch-copy (plist-get state :repo)
+                                                     (plist-get state :head)))
   (plist-put state :eval-set-hash (ordo-loop--eval-set-hash))
   (plist-put state :corpus-generation (ordo-loop--corpus-generation))
   (plist-put state :scored t)
-  (ordo-loop--gate-batch (ordo-loop--gate-report state "score") (plist-get state :repo)
+  (ordo-loop--gate-batch (ordo-loop--gate-report state "score") (plist-get state :baseline)
                         (ordo-loop--cache-file "b" nil :baseline
-                                              (ordo-loop--retrieval-hash (plist-get state :repo)))
+                                              (ordo-loop--retrieval-hash
+                                               (plist-get state :baseline)))
                         nil #'ordo-loop--gate-baseline-done))
 
 (defun ordo-loop--gate-baseline-done (state base)
@@ -1383,424 +1355,10 @@ A precondition that signals is `crashed', through `ordo-loop--gate-step'."
           (t (ordo-loop--gate-decide state)))))
 
 (defun ordo-loop--gate-decide (state)
-  "End a gate every stage passed: `needs-you' when an existing test changed."
-  (if-let* ((file (plist-get state :changed-test)))
-      (ordo-loop--gate-end state "needs-you" (format "changes an existing test: %s" file))
+  "End a gate every stage passed: `needs-you' when a person has to look."
+  (if-let* ((why (plist-get state :needs-you)))
+      (ordo-loop--gate-end state "needs-you" why)
     (ordo-loop--gate-end state "accepted")))
-
-(defun ordo-loop--apply-form (candidate)
-  "Return the form that applies CANDIDATE in a gate process, or nil.
-Settings are applied by name, after ordo has loaded; a code candidate is
-already in place, because the gate process loaded ordo from its patched
-copy.  Settings are therefore a special case of a patch, not a parallel
-mechanism."
-  (when (equal (plist-get candidate :kind) "setting")
-    (cons 'progn (mapcar (lambda (cell)
-                           (list 'setq (car cell) (list 'quote (cdr cell))))
-                         (plist-get candidate :settings)))))
-
-;;; The baseline -------------------------------------------------------------
-
-(defcustom ordo-loop-baseline-file
-  (expand-file-name "baseline.eld" ordo-loop-scratch-directory)
-  "File holding the settings this loop has accepted.
-Every trial applies it before it scores, so a candidate is measured against
-the current accepted baseline rather than against the shipped defaults.
-Without it an acceptance moves nothing, the next generation re-measures the
-same baseline, and the same candidate is accepted again.
-
-A file rather than a value in memory, because the gate runs in another
-process and the driver has no way back to this one.  It is also what makes a
-baseline inspectable: `ordo-loop-baseline' shows it, and deleting the file
-returns the loop to the shipped values."
-  :type 'file :group 'ordo-loop)
-
-(defun ordo-loop-baseline ()
-  "Return the accepted baseline as an alist of (SYMBOL . VALUE).
-An absent file and an empty one both mean nothing has been accepted yet -- an
-empty file is what `make-temp-file' leaves, and reading it unguarded signals
-`end-of-file' instead of answering the question."
-  (if (file-exists-p ordo-loop-baseline-file)
-      (with-temp-buffer
-        (insert-file-contents ordo-loop-baseline-file)
-        (goto-char (point-min))
-        (unless (eobp) (read (current-buffer))))
-    nil))
-
-(defun ordo-loop--baseline-apply-form ()
-  "Return the form that applies the accepted baseline, or nil."
-  (let ((base (ordo-loop-baseline)))
-    (when base
-      (cons 'progn (mapcar (lambda (cell) (list 'setq (car cell) (list 'quote (cdr cell))))
-                           base)))))
-
-(defun ordo-loop--baseline-append (candidate)
-  "Add CANDIDATE's settings to the baseline.  Return the merged alist.
-A later value for the same symbol wins: the baseline is one setting per name,
-not a history.  The history is the journal."
-  (let* ((base (ordo-loop-baseline))
-         (new (plist-get candidate :settings))
-         (merged (append (cl-remove-if (lambda (cell) (assq (car cell) new)) base)
-                         new)))
-    (ordo-loop--ensure-scratch-directory)
-    (with-temp-file ordo-loop-baseline-file
-      (let ((print-length nil) (print-level nil))
-        (prin1 merged (current-buffer))))
-    merged))
-
-(defun ordo-loop--current-value (symbol)
-  "Return SYMBOL's accepted value if the baseline has one, else its value now."
-  (let ((cell (assq symbol (ordo-loop-baseline))))
-    (if cell (cdr cell) (symbol-value symbol))))
-
-(defun ordo-loop--combined-apply-form (candidate)
-  "Return the form applying the baseline and then CANDIDATE, or nil.
-Candidate last, so its setting wins over a baseline entry of the same name --
-which is how a candidate can propose moving a knob the baseline already set."
-  (let ((base (ordo-loop--baseline-apply-form))
-        (own (ordo-loop--apply-form candidate)))
-    (cond ((and base own) (list 'progn base own))
-          (t (or own base)))))
-
-(defun ordo-loop--install (candidate status)
-  "Install CANDIDATE when STATUS accepted it, and describe what happened.
-Return a short note, or nil when there is nothing to say.  A setting is
-installed by appending it to the baseline, so the next trial's baseline
-includes it.
-
-A code candidate is NOT installed, and saying so plainly is the point: there
-is no installer, so the baseline would not move, and the note is what stops
-that being invisible.  `ordo-loop--already-accepted-p' is the second half of
-that guard."
-  (when (equal status "accepted")
-    (if (equal (plist-get candidate :kind) "setting")
-        (progn
-          (ordo-loop--baseline-append candidate)
-          (format "installed into the baseline: %s" (plist-get candidate :target)))
-      "ACCEPTED BUT NOT INSTALLED: code candidates have no installer, so the baseline did not move")))
-
-(defun ordo-loop--already-accepted-p (candidate)
-  "Non-nil when CANDIDATE was already accepted against this corpus generation.
-Asked of the journal rather than of the baseline, because an accepted CODE
-candidate never reaches the baseline: without this guard the next generation
-would measure it against an unmoved baseline and accept it again, for ever.
-
-The identity is kind plus target plus diff.  That is exact because a settings
-candidate's target carries its value -- see `ordo-loop-settings'."
-  (let ((generation (ordo-loop--corpus-generation)))
-    (cl-some (lambda (row)
-               (let ((p (ordo-loop--journal-row-to-plist row)))
-                 (and (equal (plist-get p :status) "accepted")
-                      (equal (plist-get p :corpus-generation) generation)
-                      (equal (plist-get p :kind) (plist-get candidate :kind))
-                      (equal (plist-get p :target) (plist-get candidate :target))
-                      (equal (plist-get p :diff) (or (plist-get candidate :diff) "")))))
-             (sqlite-select (ordo-db) "SELECT * FROM mutations WHERE status = 'accepted';"))))
-
-;;; The proposer -------------------------------------------------------------
-
-(defcustom ordo-loop-propose-pool-values '(100 300 400 600)
-  "Pool depths `ordo-loop-propose-pool-sweep' tries, in order.
-Deeper pooling is the first thing to try on a retriever whose misses are
-total: `recall@5' equals `recall@10' exactly on the 2026-11-28 corpus, which
-says the expected sources are absent from the candidate set rather than
-ranked too low.  No amount of fusion fixes a candidate that was never there."
-  :type '(repeat integer) :group 'ordo-loop)
-
-(defcustom ordo-loop-propose-knn-values '(60 100)
-  "KNN candidate counts `ordo-loop-propose-pool-sweep' tries, in order."
-  :type '(repeat integer) :group 'ordo-loop)
-
-(defun ordo-loop-propose-pool-sweep ()
-  "Return class B candidates that change how deep retrieval looks.
-Mechanical on purpose.  A grid over the knobs that decide the candidate set is
-the honest first proposer for a retriever that misses outright; the model
-belongs where a grid cannot reach, which is why this exists before any model
-does.
-
-Each candidate is class B because it changes the arms, so each one costs a
-fresh cache build.  Candidates that cannot change the arms are dropped: a
-no-op costs the same 156 seconds and proves nothing that
-`ordo-loop-null-trial' does not prove for free.
-
-There are two kinds of no-op.  One is a value equal to the effective one.  The
-other is structural: `ordo-search--effective-pool' is
-`(max ordo-search-pool ordo-knn-candidates)', so an `ordo-knn-candidates' at or
-below `ordo-search-pool' cannot move the pool at all, and for a scope on the
-brute-force branch it cannot move the plan either.  Measured on the first
-pool-sweep generation: `ordo-knn-candidates=60' and `=100' each spent 156
-seconds to reproduce the baseline objective to seventeen decimal places."
-  (let* ((pool (ordo-loop--current-value 'ordo-search-pool))
-         (candidates
-          (append
-           (mapcar (lambda (v) (ordo-loop-settings (list (cons 'ordo-search-pool v)) "b"))
-                   ordo-loop-propose-pool-values)
-           (mapcar (lambda (v) (ordo-loop-settings (list (cons 'ordo-knn-candidates v)) "b"))
-                   (cl-remove-if (lambda (v) (<= v pool)) ordo-loop-propose-knn-values)))))
-    (cl-remove-if
-     (lambda (candidate)
-       (cl-some (lambda (cell) (equal (cdr cell) (ordo-loop--current-value (car cell))))
-                (plist-get candidate :settings)))
-     candidates)))
-
-;;; A generation ------------------------------------------------------------
-
-;;;###autoload
-(defun ordo-loop-generation (candidates &optional label)
-  "Gate CANDIDATES in order and stop at the first acceptance.
-Return the accepting trial's row, or nil when none was accepted.
-
-Stopping is not an optimisation.  Every trial in a generation measures the
-baseline it started with, so a second acceptance would be a verdict about a
-baseline that no longer exists.  One accept moves the baseline and the
-generation ends; the next generation re-baselines.
-
-Candidates already accepted against this corpus generation are skipped, which
-matters because an accepted code candidate leaves the baseline where it was."
-  (interactive (list (ordo-loop-propose-pool-sweep)))
-  (ordo-loop--preconditions)
-  (let ((started (float-time)) (tried 0) (skipped 0) (total (length candidates))
-        (accepted nil))
-    (cl-block done
-      (dolist (candidate candidates)
-        (if (ordo-loop--already-accepted-p candidate)
-            (setq skipped (1+ skipped))
-          (setq tried (1+ tried))
-          (message "ordo-loop: %s trial %d/%d -- %s" (or label "-") tried total
-                   (plist-get candidate :target))
-          (let ((row (ordo-loop-run candidate)))
-            (when (equal (plist-get row :status) "accepted")
-              (setq accepted row)
-              (cl-return-from done))))))
-    (message "ordo-loop: %s -- %d tried, %d skipped, %s, %.1f min"
-             (or label "-") tried skipped
-             (if accepted
-                 (format "accepted %s" (plist-get accepted :target))
-               "nothing accepted")
-             (/ (- (float-time) started) 60.0))
-    accepted))
-
-;;; Diagnostics ---------------------------------------------------------------
-;;
-;; These live here rather than in ordo-eval.el because they read THIS module's
-;; cache: `ordo-loop--cache-file` and `ordo-loop--arm-cache`.  ordo-eval.el cannot
-;; hold them -- ordo-loop requires ordo-eval, so calling back the other way is a
-;; cycle -- and the cache is the loop's, so this is also the honest home.
-
-(defun ordo-loop--rank-buckets (ranks)
-  "RANKS bucketed for printing: (TOTAL 1-5 6-10 11-20 21-50 51-200 absent)."
-  (let (buckets)
-    (dolist (r ranks)
-      (push (cond ((null r) 'absent) ((<= r 5) 'a1) ((<= r 10) 'a2)
-                  ((<= r 20) 'a3) ((<= r 50) 'a4) (t 'a5))
-            buckets))
-    (cons (length ranks)
-          (mapcar (lambda (k) (cl-count k buckets)) '(a1 a2 a3 a4 a5 absent)))))
-
-;;;###autoload
-(defun ordo-loop-rank-distribution ()
-  "Show where the expected sources actually land, by rank bucket.
-Chunk level and document level, read out of a cached pair of arms, so it
-costs no embedding.  This is the diagnostic that turned one number into
-the next: recall@10 0.48 became 39% of groups outside the candidate set,
-which became those groups being outside the scope being searched."
-  (interactive)
-  ;; The buckets below reach 200, so the measurement must reach 200.  Without
-  ;; this the run reports "0% at rank 11-200" having only ever looked at the
-  ;; top ten -- an empty bucket that reads as a finding, which is how a
-  ;; diagnostic becomes a source of wrong numbers rather than of evidence.
-  (let* ((ordo-eval-k (sort (delete-dups (append ordo-eval-k '(200))) #'<))
-         (cache (ordo-loop--arm-cache (ordo-loop--cache-file "b" nil :baseline)))
-         (shipped (ordo-eval-shipped-config))
-         (dev (cl-remove-if-not
-               (lambda (e) (and (not (plist-get (plist-get e :q) :negative))
-                                (eq 'dev (plist-get e :split))))
-               (ordo-loop--cache-entries cache))))
-    (ordo-eval--diagnose-scope)
-    (princ (format "%d positive dev questions\n\n" (length dev)))
-    (dolist (level '(chunk document))
-      (let* ((ranks (apply #'append
-                           (mapcar (lambda (e) (ordo-eval--entry-ranks e shipped level)) dev)))
-             (h (ordo-loop--rank-buckets ranks))
-             (n (float (car h))))
-        (princ (format "%s level, %d expectation groups\n" level (car h)))
-        (cl-loop for label in '("rank 1-5" "rank 6-10" "rank 11-20" "rank 21-50"
-                                "rank 51-200" "absent")
-                 for value in (cdr h)
-                 do (princ (format "  %-12s %4d  %5.1f%%\n" label value
-                                   (if (zerop n) 0.0 (* 100 (/ value n))))))
-        (princ "\n")))))
-
-;;;###autoload
-(defun ordo-loop-arm-depth ()
-  "Compare the arms at `ordo-knn-candidates' with the arms at the scope's pool.
-`ordo-eval-cache-arms' binds `ordo-knn-candidates' to the pool, and that
-binding moves the PLAN as well as the LIMIT: `ordo-scope-vector-plan'
-computes its vec0 k from the value it sees, as ceil(k * total / n).  So
-the depth the metrics are computed at changes which neighbours vec0 is
-asked for, not merely how many are kept.  Printing the two plans side by
-side is what made that visible rather than assumed."
-  (interactive)
-  (let ((cache (ordo-loop--arm-cache (ordo-loop--cache-file "b" nil :baseline)))
-        (tested 0))
-    (ordo-eval--diagnose-scope)
-    (dolist (e (take 25 (ordo-loop--cache-entries cache)))
-      (let* ((q (plist-get e :q))
-             (text (plist-get q :question))
-             (scope (ordo-scope-normalize (plist-get q :scope))))
-        (when (and text scope)
-          (setq tested (1+ tested))
-          (let* ((pool (ordo-search--effective-pool scope))
-                 (vec (ordo-vector-to-sqlite (llm-embedding ordo-embeddings-provider text)))
-                 (shallow (let ((ordo-knn-candidates ordo-knn-candidates))
-                            (sqlite-select (ordo-db) (ordo-eval--arm-sql-semantic scope vec))))
-                 (deep (let ((ordo-knn-candidates pool))
-                         (sqlite-select (ordo-db) (ordo-eval--arm-sql-semantic scope vec)))))
-            (princ (format "%-52s pool %-5d plan@%d %-14S plan@pool %-14S rows %d vs %d\n"
-                           (substring text 0 (min 50 (length text))) pool
-                           ordo-knn-candidates
-                           (let ((ordo-knn-candidates ordo-knn-candidates))
-                             (ordo-scope-vector-plan scope))
-                           (let ((ordo-knn-candidates pool)) (ordo-scope-vector-plan scope))
-                           (length shallow) (length deep)))))))
-    (princ (format "\n%d question(s)\n" tested))))
-
-;;; Which expectation groups are missed, and why --------------------------------
-
-(defun ordo-loop--absent-expected-ids (group)
-  "Source ids GROUP's clauses expect.
-GROUP is a LIST OF CLAUSES: `ordo-eval--groups' normalizes every group,
-including (:any ...), to that shape before any caller sees it."
-  (let (ids)
-    (dolist (clause group)
-      (setq ids
-            (append ids
-                    (mapcar #'car
-                            (sqlite-select
-                             (ordo-db)
-                             (format "SELECT id FROM sources WHERE %s;"
-                                     (ordo-eval--expect-sql clause)))))))
-    (delete-dups ids)))
-
-(defun ordo-loop--absent-label (group)
-  "A short name for what GROUP's first clause asks for."
-  (let ((clause (car group)))
-    (or (plist-get clause :option-name)
-        (plist-get clause :path-suffix)
-        (plist-get clause :info-node)
-        (plist-get clause :path)
-        "(by kind only)")))
-
-(defun ordo-loop--pool-source-ids (source-table)
-  "Source ids present in the arms, read from the cache's own table.
-Membership in that table IS membership in the arms, so there is no second
-id space to confuse -- which is how two earlier attempts at this went wrong."
-  (let (ids)
-    (maphash (lambda (_data-id source) (push (plist-get source :source-id) ids))
-             source-table)
-    (delete-dups (delq nil ids))))
-
-(defun ordo-loop--best-arm-rank (rows source-table expected)
-  "Lowest arm rank in ROWS belonging to one of EXPECTED, or nil.
-An arm row is (ID RANK SCORE), so the rank is already in the cache and
-nothing has to be re-derived to ask this."
-  (let (best)
-    (dolist (row rows)
-      (let ((sid (plist-get (gethash (car row) source-table) :source-id)))
-        (when (and sid (memq sid expected))
-          (let ((rank (nth 1 row)))
-            (when (or (null best) (< rank best)) (setq best rank))))))
-    best))
-
-(defun ordo-loop--fused-position (entry expected)
-  "Return (POSITION TOTAL) for the first fused row belonging to EXPECTED."
-  (let* ((source-table (plist-get entry :sources))
-         (rows (ordo-eval-fuse entry (ordo-eval-shipped-config) most-positive-fixnum))
-         (position 0)
-         (found nil))
-    (dolist (row rows)
-      (setq position (1+ position))
-      (let ((sid (plist-get (gethash (car row) source-table) :source-id)))
-        (when (and (not found) sid (memq sid expected)) (setq found position))))
-    (list found position)))
-
-;;;###autoload
-(defun ordo-loop-absent-groups ()
-  "Classify every missed `dev' group, and say which arm is failing.
-Five classes, mutually exclusive, each pointing at a different fix: a source
-the corpus lacks (a grader defect), a source with no content, an answer
-outside its own question's scope, a source the arms never surface, and a
-source in the pool but ranked below the cutoff.
-
-The last class carries the arm ranks, because ranked-low is not a fix until
-you know whether the rank is low in the semantic arm, the keyword arm, or
-both: those are different levers, and only one of them is a query problem."
-  (interactive)
-  (ordo-eval--diagnose-scope)
-  (let* ((file (ordo-loop--cache-file "b" nil :baseline))
-         (existed (file-exists-p file))
-         (cache (ordo-loop--arm-cache file))
-         (shipped (ordo-eval-shipped-config))
-         (tally (make-hash-table :test #'eq))
-         (absent 0)
-         (rows nil))
-    (princ (format "cache %s (%s)\n%-13s %-30s %-8s %-8s %-9s %s\n\n"
-                   (file-name-nondirectory file)
-                   (if existed "reused" "built")
-                   "class" "question" "sem" "kw" "fused" "expects"))
-    (dolist (entry (ordo-loop--cache-entries cache))
-      (let ((q (plist-get entry :q)))
-        (unless (or (plist-get q :negative)
-                    (not (eq 'dev (ordo-eval-question-split q))))
-          (let* ((src (plist-get entry :sources))
-                 (pred (ordo-scope-predicate (ordo-scope-normalize (plist-get q :scope))))
-                 (groups (ordo-eval--groups q))
-                 (ranks (ordo-eval--entry-ranks entry shipped 'chunk)))
-            (dotimes (i (length groups))
-              (when (null (nth i ranks))
-                (setq absent (1+ absent))
-                (let* ((g (nth i groups))
-                       (ids (ordo-loop--absent-expected-ids g))
-                       (list-sql (and ids (ordo-sqlite-format-int-list ids)))
-                       (chunks (if list-sql
-                                   (caar (sqlite-select
-                                          (ordo-db)
-                                          (format "SELECT count(*) FROM data WHERE source_id IN %s;"
-                                                  list-sql)))
-                                 0))
-                       (in-scope (if (zerop chunks)
-                                     0
-                                   (caar (sqlite-select
-                                          (ordo-db)
-                                          (format "SELECT count(*) FROM data d
-                                                   JOIN sources s ON s.id = d.source_id
-                                                   WHERE s.id IN %s AND (%s);"
-                                                  list-sql pred)))))
-                       (pool (ordo-loop--pool-source-ids src))
-                       (in-pool (cl-some (lambda (sid) (memq sid pool)) ids))
-                       (sem (ordo-loop--best-arm-rank (plist-get entry :semantic) src ids))
-                       (kw (ordo-loop--best-arm-rank (plist-get entry :keyword) src ids))
-                       (fused (ordo-loop--fused-position entry ids))
-                       (class (cond ((null ids) 'no-source)
-                                    ((zerop chunks) 'no-chunks)
-                                    ((zerop in-scope) 'out-of-scope)
-                                    ((not in-pool) 'not-in-pool)
-                                    (t 'ranked-low))))
-                  (puthash class (1+ (gethash class tally 0)) tally)
-                  (push (format "%-13s %-30s %-8s %-8s %-9s %s"
-                                class
-                                (substring (plist-get q :question) 0
-                                           (min 28 (length (plist-get q :question))))
-                                (or sem "-")
-                                (or kw "-")
-                                (format "%s/%s" (or (nth 0 fused) "-") (nth 1 fused))
-                                (ordo-loop--absent-label g))
-                        rows))))))))
-    (princ (format "missed groups: %d\n" absent))
-    (dolist (class '(no-source no-chunks out-of-scope not-in-pool ranked-low))
-      (princ (format "  %-14s %d\n" class (gethash class tally 0))))
-    (princ "\n")
-    (dolist (row (reverse rows)) (princ (concat row "\n")))))
 
 (provide 'ordo-loop)
 ;;; ordo-loop.el ends here

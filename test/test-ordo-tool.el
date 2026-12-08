@@ -28,7 +28,7 @@
       :chunks ((:text "alpha one" :line-start 1 :line-end 1)))
     "test")
    (let* ((ordo-rollup-function 'max)
-          (out (att--parse (ordo-tool-search "alpha" "everything" 10 'keyword)))
+          (out (att--parse (ordo-tool-search-filtered "alpha" "everything" 10 'keyword)))
           (results (alist-get 'results out)))
      (should (equal (alist-get 'query out) "alpha"))
      (should (= (length results) 1))
@@ -53,7 +53,7 @@
       :chunks ((:text "org search token" :line-start 1 :line-end 1)))
     "test")
    (let* ((ordo-rollup-function 'max)
-          (out (att--parse (ordo-tool-search "org search token" "everything"
+          (out (att--parse (ordo-tool-search-filtered "org search token" "everything"
                                              10 'keyword)))
           (result (car (alist-get 'results out))))
      (should (= (length (alist-get 'results out)) 1))
@@ -74,7 +74,7 @@
       :chunks ((:text "tier token" :line-start 1 :line-end 1)))
     "test")
    (let* ((ordo-rollup-function 'max)
-          (out (att--parse (ordo-tool-search "tier token" "everything"
+          (out (att--parse (ordo-tool-search-filtered "tier token" "everything"
                                             10 'keyword)))
           (result (car (alist-get 'results out))))
      (should (equal (alist-get 'tags result) '("basic"))))))
@@ -86,7 +86,7 @@
       :chunks ((:text "untagged token" :line-start 1 :line-end 1)))
     "test")
    (let* ((ordo-rollup-function 'max)
-          (json (ordo-tool-search "untagged token" "everything" 10 'keyword))
+          (json (ordo-tool-search-filtered "untagged token" "everything" 10 'keyword))
           (result (car (alist-get 'results (att--parse json)))))
      ;; Both an empty array and null read back as nil through `json-read',
      ;; so the array-ness has to be asserted on the wire form itself.
@@ -171,22 +171,9 @@ that has to distinguish them will get it wrong otherwise."
     '(:kind "file" :path "/tmp/a.txt"
       :chunks ((:text "alpha" :line-start 1 :line-end 1)))
     "test")
-   (let ((out (ordo-tool-search "zzzznomatch" "everything" 10 'keyword)))
+   (let ((out (ordo-tool-search-filtered "zzzznomatch" "everything" 10 'keyword)))
      (should (string-match-p "\"results\":\\[\\]" out))
      (should (null (alist-get 'results (att--parse out)))))))
-
-(ert-deftest att-legacy-search-still-accepts-the-semantic-arm ()
-  "The original in-Emacs four-argument entry point keeps semantic retrieval.
-The CLI-facing filtered entry point remains deliberately limited to keyword
-and fused so its wire contract is explicit."
-  (cl-letf (((symbol-function 'ordo-search-documents)
-             (lambda (_query _scope arm)
-               (should (eq arm 'semantic))
-               nil)))
-    (let ((out (att--parse (ordo-tool-search "semantic query" "everything"
-                                            3 'semantic))))
-      (should (equal (alist-get 'arm out) "semantic"))
-      (should (= (alist-get 'count out) 0)))))
 
 (ert-deftest att-search-rejects-a-nonpositive-limit ()
   (should-error (ordo-tool-search-filtered "x" nil 0 'keyword))
@@ -247,18 +234,18 @@ indistinguishable from one whose documents genuinely do not exist."
 
 (ert-deftest att-search-rejects-an-unknown-scope-by-name ()
   (ordo-test-with-temp-db
-   (should-error (ordo-tool-search "alpha" "nosuchscope" 10 'keyword))))
+   (should-error (ordo-tool-search-filtered "alpha" "nosuchscope" 10 'keyword))))
 
 (ert-deftest att-search-rejects-an-unrecognised-arm-rather-than-mislabel-it ()
   "`ordo--find-similar' silently falls through an unrecognised arm to
-`fused'; `ordo-tool-search' must not echo the caller's typo back in its
+`fused'; `ordo-tool-search-filtered' must not echo the caller's typo back in its
 `:arm' field as though that arm had actually run."
   (ordo-test-with-temp-db
    (ordo-index-source
     '(:kind "file" :path "/tmp/a.txt"
       :chunks ((:text "alpha one" :line-start 1 :line-end 1)))
     "test")
-   (should-error (ordo-tool-search "alpha" "everything" 10 'bogus))))
+   (should-error (ordo-tool-search-filtered "alpha" "everything" 10 'bogus))))
 
 (ert-deftest att-search-normalises-a-nil-arm-to-fused-in-its-own-report ()
   (ordo-test-with-temp-db
@@ -267,7 +254,7 @@ indistinguishable from one whose documents genuinely do not exist."
       :chunks ((:text "alpha one" :line-start 1 :line-end 1)))
     "test")
    (cl-letf (((symbol-function 'llm-embedding) (lambda (_p _t) [1.0 0.0 0.0])))
-     (let ((out (att--parse (ordo-tool-search "alpha" "everything" 10 nil))))
+     (let ((out (att--parse (ordo-tool-search-filtered "alpha" "everything" 10 nil))))
        (should (equal (alist-get 'arm out) "fused"))))))
 
 (ert-deftest att-scopes-lists-every-preset ()
@@ -453,6 +440,40 @@ for `absent'."
       (should (eq (alist-get 'id failure) :json-null))
       (should (= (alist-get 'code (alist-get 'error failure)) -32601)))))
 
+(ert-deftest att-mcp-an-unreadable-id-goes-out-as-json-null ()
+  "An error with no id to carry says `\"id\":null'.  `json-serialize' writes
+a bare nil as `{}', and that reached the wire for a parse error, a
+non-object request, an invalid id and an invalid id-less envelope.  The
+text is matched because a JSON parser that maps null to nil cannot tell
+the two apart, which is how it went unseen."
+  (dolist (line '("not json"
+                  "[]"
+                  "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}"
+                  "{\"jsonrpc\":\"1.0\",\"method\":\"ping\"}"))
+    (let ((out (ordo-tool-mcp-dispatch line)))
+      (should (string-match-p "\"id\":null" out))
+      (should-not (string-match-p "\"id\":{}" out)))))
+
+(ert-deftest att-default-scope-accepts-a-collections-filter ()
+  "With no scope named, `filters.collections' chooses the collections.
+It used to be refused as duplicating the default scope's dimension, so
+the filter could only be used beside a scope that constrains none."
+  (ordo-test-with-temp-db
+   (let ((ordo-enabled-collections '("builtin manuals")))
+     (ordo-index-source
+      '(:kind "file" :path "/tmp/dflt.txt"
+        :chunks ((:text "defaultscope token" :line-start 1 :line-end 1)))
+      "test")
+     (let ((out (att--parse (ordo-tool-search-filtered
+                             "defaultscope" nil 10 'keyword
+                             '(:collections ("test"))))))
+       (should (= (alist-get 'count out) 1)))
+     ;; A NAMED preset's dimension is still not overridable.
+     (let ((ordo-scope-presets '(("only" . (:collections ("builtin manuals"))))))
+       (should-error (ordo-tool-search-filtered
+                      "defaultscope" "only" 10 'keyword
+                      '(:collections ("test"))))))))
+
 (ert-deftest att-mcp-tool-schemas-are-explicit-and-read-only ()
   (let* ((out (att--parse
                (ordo-tool-mcp-dispatch
@@ -633,7 +654,7 @@ unable to match the failure to its call."
 
 (ert-deftest att-mcp-internal-error-on-a-notification-sends-nothing ()
   "JSON-RPC forbids replying to a notification, even with an error."
-  (cl-letf (((symbol-function 'ordo-tool--mcp-params-valid-p)
+  (cl-letf (((symbol-function 'ordo-tool--mcp-param)
              (lambda (&rest _) (error "Boom"))))
     (should-not (ordo-tool-mcp-dispatch "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}"))
     (let ((out (att--parse
@@ -658,7 +679,7 @@ unable to match the failure to its call."
       :chunks ((:text "schema token" :line-start 1 :line-end 1)))
     "test")
    (let ((source-id (caar (sqlite-select (ordo-db) "SELECT id FROM sources;"))))
-     (dolist (payload (list (ordo-tool-search "schema token" "everything" 5 'keyword)
+     (dolist (payload (list (ordo-tool-search-filtered "schema token" "everything" 5 'keyword)
                             (ordo-tool-search-filtered "schema token" nil 5 'keyword)
                             (ordo-tool-preview source-id)
                             (ordo-tool-scopes)
@@ -705,7 +726,9 @@ mislabeling cannot pass by coincidence."
              (dolist (key '(missing_file_sources freshness phantom_sources orphan_data))
                (let ((group (alist-get key out)))
                  (should (= (alist-get 'count group) 0))
-                 (should-not (alist-get 'truncated group))
+                 ;; JSON false, not `{}': nil used to serialise as an empty
+                 ;; object, which this parser also reads back as nil.
+                 (should (eq (alist-get 'truncated group) :json-false))
                  (should (equal (alist-get 'items group) '()))))))
        (delete-file path))))))
 
@@ -756,10 +779,10 @@ mislabeling cannot pass by coincidence."
           (phantoms (alist-get 'phantom_sources out))
           (orphans (alist-get 'orphan_data out)))
      (should (= (alist-get 'count phantoms) 3))
-     (should (alist-get 'truncated phantoms))
+     (should (eq (alist-get 'truncated phantoms) t))
      (should (= (length (alist-get 'items phantoms)) 1))
      (should (= (alist-get 'count orphans) 1))
-     (should-not (alist-get 'truncated orphans))
+     (should (eq (alist-get 'truncated orphans) :json-false))
      (should (= (alist-get 'source_id (car (alist-get 'items orphans))) 999999)))))
 
 (provide 'test-ordo-tool)

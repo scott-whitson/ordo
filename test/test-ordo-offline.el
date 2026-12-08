@@ -21,9 +21,8 @@ of scope for this scan on purpose.
 Loopback HTTP to a locally-running service is not \"network\" in the
 sense this test polices: \"no network at query time\" means no
 outbound internet access, not no localhost. Ollama on
-localhost:11434 and the optional reranker's POST to 127.0.0.1 are
-both loopback-only and are intentionally left alone -- do not add
-them here.")
+localhost:11434 is loopback-only and is intentionally left alone -- do
+not add it here.")
 
 (defconst ao-policed-files '("ordo.el")
   "Files scanned for `ao-forbidden' identifiers.
@@ -44,4 +43,4 @@ absence tests.")
 
 (ert-deftest ao-kinds-are-local-only ()
   (require 'ordo)
-  (should (equal (ordo-kinds) '("file" "info" "org-node" "nix-option" "hm-option"))))
+  (should (equal ordo-kind-list '("file" "info" "org-node" "nix-option" "hm-option"))))

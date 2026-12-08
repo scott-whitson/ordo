@@ -264,7 +264,7 @@ or `keyword' to measure one arm alone."
   (let* ((ordo-limit k)
          (scope (ordo-scope-normalize scope))
          (sql (ordo--find-similar question scope arm))
-         (ids (ordo--retrieve-ids sql question)))
+         (ids (ordo--retrieve-ids sql)))
     (mapcar #'ordo-row-to-source (ordo--retrieve-rows ids))))
 
 (defun ordo-eval-run (&optional set arm)
@@ -629,7 +629,7 @@ That last reference is taken with the same `ordo-knn-candidates' binding
               ;; depth did not change the top ten.
               (live (let ((ordo-limit kmax)
                           (ordo-knn-candidates pool))
-                      (ordo--retrieve-ids (ordo--find-similar text scope) text)))
+                      (ordo--retrieve-ids (ordo--find-similar text scope))))
               (t4 (float-time)))
          (list :q q :split (ordo-eval-question-split q)
                :semantic sem :keyword kw
