@@ -1291,7 +1291,7 @@ ANSWER `cancelled' ends the turn with the request unanswered."
 (defun crew-test--brief-rule-labels ()
   "Every rule label in the generic briefs: all-caps words before a colon or stop."
   (let ((case-fold-search nil) labels)
-    (dolist (role '("owner" "check" "lead" "protocol"))
+    (dolist (role '("owner" "check" "check-gated" "lead" "protocol"))
       (with-temp-buffer
         (insert-file-contents
          (expand-file-name (format "crew/briefs/%s.md" role) ordo-crew--package-dir))
@@ -1299,6 +1299,27 @@ ANSWER `cancelled' ends the turn with the request unanswered."
         (while (re-search-forward "^\\(?:- \\)?\\([A-Z][A-Z' ,/-]*[A-Z]\\)[.:]" nil t)
           (push (match-string 1) labels))))
     (delete-dups (nreverse labels))))
+
+;; The gated checker brief
+
+(ert-deftest crew-a-gated-checker-reads-and-does-not-re-run ()
+  (let ((root (make-temp-file "crew-gated" t)))
+    (let ((ordo-crew-profiles
+           `(("my-app" :root ,root :check ("sh" "check.sh") :members ((:role "owner") (:role "check"))))))
+      (should (string-match-p "READ, DON'T RE-RUN" (ordo-crew--intro "check" "check@my-app" root)))
+      (should-not (string-match-p "READ, DON'T RE-RUN" (ordo-crew--intro "owner" "owner@my-app" root))))
+    (let ((ordo-crew-profiles nil))
+      (should-not (string-match-p "READ, DON'T RE-RUN" (ordo-crew--intro "check" "check@my-app" root)))
+      (should (string-match-p "Run the tests yourself" (ordo-crew--intro "check" "check@my-app" root))))))
+
+(ert-deftest crew-the-gated-brief-has-its-own-fingerprint ()
+  (let ((root (make-temp-file "crew-gated" t)))
+    (should-not (equal (let ((ordo-crew-profiles
+                              `(("my-app" :root ,root :check ("sh" "check.sh")
+                                 :members ((:role "check"))))))
+                         (ordo-crew--brief-fingerprint '(:role "check") root))
+                       (let ((ordo-crew-profiles nil))
+                         (ordo-crew--brief-fingerprint '(:role "check") root))))))
 
 (ert-deftest crew-every-brief-rule-has-a-ledger-row ()
   (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))

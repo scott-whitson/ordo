@@ -291,7 +291,8 @@ crew MCP server to `:mcp-servers`; then sends the role's brief as the first
 prompt. Every member is a **new** session (`agent-shell-session-strategy` is
 bound to `new`), never a resumed one. Nudges that arrive while a session is
 starting wait until its brief has been sent. The package does not manage git:
-bring your own worktree.
+bring your own worktree. The one exception is the gate (see "The gate"), which
+writes only its own worktree, the remote trunk and `gate/*` branches.
 
 Two things are checked before a member starts, because both used to fail
 silently. **A brief or protocol written as an absolute file name that
@@ -384,7 +385,8 @@ see each other.
 not already running. `ordo-crew-start` is unchanged: a crew without a
 profile behaves exactly as before, every member in the root.
 
-The package still does not manage git. Creating the worktrees, and anything
+The package still does not manage git, except for the gate (see "The gate").
+Creating the worktrees, and anything
 that should be true of them (database ports, local permission rules), is the
 user's own setup. The one exception is Claude Code settings: a role or member
 `:claude-settings` plist is merged into a member's
@@ -550,6 +552,50 @@ OpenDuet, where every action passes a gateway that writes an audit record).
 The item's log then shows what its owner was allowed to do, which is the
 evidence for pre-allowing a tool per role. On by default, unlike most
 settings, because it is a log line and changes nothing a member does.
+
+## The gate
+
+A crew whose profile has `:check` turns checked work into landed work after
+one human approval per bundle. The decisions are in
+`docs/design/2026-12-09-crew-gate.md`. This is the one place the package runs
+git on its own. It writes the gate's worktree under `ordo-crew-directory`, the
+remote trunk, and branches named `gate/*`. In the human's repository it also
+updates `refs/remotes/<remote>/*` when it fetches and the worktree records
+under `.git/worktrees/`. It never moves a branch or a file in the human's
+checkout.
+
+A bundle is a queue item from `gate`, owned by the human, with its state kept
+in `GATE_*` properties. `GATE_STATE` is one of `merge`, `check`, `trunk`,
+`bisect`, `alone`, `await`, `land`, `stranded` or `after`. The other
+properties are `GATE_TRUNK` (the base sha), `GATE_ITEMS` (the item ids),
+`GATE_HEAD` (the merged head), `GATE_RUN` and `GATE_RUNNER` (the run number
+and `systemd` or `process`), `GATE_KEY` (the cache key of the run in flight),
+`GATE_CULPRIT` (the item bisect named) and `GATE_RETRY` (a decision that
+stopped on an error, which "(1)" repeats). A closed item carries `GATE_READY`
+(the sha the checker approved), `GATE_READY_AT` (when it became ready, which
+orders a bundle and times the quiet period) and `GATE_LANDED`.
+
+Files live in `gate/<queue file name>/` under `ordo-crew-directory`: `tree/`
+is the worktree, `runs/<bundle>-<run>/` holds the `output`, `exit` and
+`boot_id` files of one run, and `cache.eld` maps a check command, a trunk sha
+and a set of branch shas to an exit code. The cache can be deleted at any time.
+
+`ordo-crew-watch-mode` calls `ordo-crew-gate-tick` for each running crew with a
+gate. A tick reads the queue and changes it only through the queue writers, so
+a hand-edited, unsaved queue buffer is not overwritten. After a restart the
+next tick resumes the bundle from its recorded state. A `systemd` run is left
+alone until it writes `exit`, unless it started under another boot, or
+`systemctl --user is-active`, asked once per run per Emacs, says its unit no
+longer runs. A `process` run with no live process and no `exit` file was lost
+with Emacs. A lost run parks on the human with "(1) run it again; (2) reject
+the bundle"; it never counts as a pass. The crew loads the gate on any `done`
+or `decide` in a gated queue, so items are marked ready and decisions act
+whether or not a member runs; a decision that no tick acted on yet, because
+Emacs stopped, is acted on by the next tick. A bundle left in `await` or `stranded` without
+its park, because Emacs stopped in between, is parked again with the same
+question. A bundle in `merge` repeats
+the merge. A bundle in `land` resumes landing, which fetches first and does
+not push a head the remote already has.
 
 ## Human commands
 

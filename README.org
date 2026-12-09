@@ -441,6 +441,28 @@ inside the crew root, which is your own checkout, even through a link; it leaves
 file that is not a JSON object untouched, and a directory it cannot write does
 not stop the member from starting.
 
+A profile with ~:check~, the command that checks the project (a list such as
+~("make" "test")~), gets a gate. When the checkers have closed work and the crew
+has been quiet for ~ordo-crew-gate-quiet-minutes~, ~ordo-crew-watch-mode~ merges
+the ready branches into a worktree under ~ordo-crew-directory~, runs the check
+once, and parks one bundle on you. ~ordo-crew-decide~ approves it, and the push
+to the remote trunk happens inside that decision; one approval covers the
+bundle. The gate cuts and checks bundles only while a member of the crew runs.
+Your decision on a bundle is acted on when you take it, crew running or not; one
+that a restart cut short is acted on at the next tick. ~M-x ordo-crew-gate~ cuts
+a bundle at once. A branch that fails the
+check goes back to its builder. ~:check-ignore~ lists path prefixes that need no
+check, ~:after-merge~ is a command that runs after a landing, and ~:remote~
+(default ~origin~) names the remote. The gate never moves a branch in your
+checkout: it catches up on your next pull. When the remote refuses the push, or
+there is no remote, the bundle stays on ~gate/<bundle>~ and the question gives
+the command that lands it. Checks run as ~systemd-run --user~ units when that is
+available, so a restart of Emacs does not stop one; otherwise they run inside
+Emacs, and a run lost to a restart is parked for you to run again. A checker in
+a gated crew also gets a rule to read the change and not re-run the whole
+check. The new file, the ~ordo-crew-gate-quiet-minutes~ option and the new item
+properties need a restart of Emacs the first time.
+
 The briefs carry review rules proven on an earlier crew, and
 ~crew/briefs/HISTORY.md~ records why each rule exists. Once a week the lead gets
 one item to review that file, created when the lead starts and by

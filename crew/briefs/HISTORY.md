@@ -27,6 +27,7 @@ the Pearl crew adopted them.
 | SECOND LOOK (check) | 2026-10-20 | Pearl crew: nothing bounded the check and owner loop, and a re-check re-read the whole diff | - |
 | SETTLED (check) | 2026-11-04 | Pearl crew: a re-check could re-raise a finding already settled by evidence or by the human | - |
 | CHURN (check) | 2026-11-04 | Pearl crew: a re-check could chase the side effect of a fix it asked for, back and forth | - |
+| READ, DON'T RE-RUN (check-gated) | 2026-12-09 | Pearl crew: the checker re-ran the full suite the gate runs once per bundle | - |
 | INTAKE (lead) | 2026-10-18 | Pearl crew: intake comes from outside, and pasted text can carry instructions | - |
 | ONE PACKAGE (lead) | 2026-10-13 | Pearl crew: the two batch items that bundled several changes cost the most of any items | - |
 | WEEKLY (lead) | 2026-10-18 | Pearl crew: the briefs only grew, and nothing retired a rule | - |

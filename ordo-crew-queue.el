@@ -468,6 +468,8 @@ opening the new item are one save."
           :model (org-entry-get nil "MODEL")
           :question (org-entry-get nil "QUESTION")
           :decision (org-entry-get nil "DECISION")
+          :gate (cl-loop for (name . value) in (org-entry-properties nil 'standard)
+                         when (string-prefix-p "GATE_" name) collect (cons name value))
           :brief (string-trim (buffer-substring-no-properties
                                (min body-start body-end) body-end))
           :log log)))
@@ -654,6 +656,20 @@ compared per brief version and model."
       (org-entry-put nil "BRIEF_VERSION" (ordo-crew--clean-line brief)))
     (unless (ordo-crew--blank-p model)
       (org-entry-put nil "MODEL" (ordo-crew--clean-line model)))))
+
+(defun ordo-crew-queue-record-gate (root id props &optional line)
+  "Set the `GATE_' properties PROPS on item ID in ROOT's queue.
+PROPS is an alist of (NAME . VALUE); a nil VALUE deletes the property.
+LINE, when non-nil, is logged as \"gate: LINE\".  Written by the crew
+itself, like `ordo-crew-queue-record-run', so any state and no owner check.
+Returns nil."
+  (ordo-crew--mutate root id 'gate
+    (pcase-dolist (`(,name . ,value) props)
+      (if value
+          (org-entry-put nil name (ordo-crew--clean-line value))
+        (org-entry-delete nil name)))
+    (when line (ordo-crew--log "gate: %s" (ordo-crew--clean-line line))))
+  nil)
 
 (defun ordo-crew-queue-record-permission (root id member tool outcome)
   "Log on item ID in ROOT's queue that MEMBER was asked about TOOL: OUTCOME.
@@ -958,7 +974,8 @@ nil when nothing has been archived."
 (defun ordo-crew--archivable (items days)
   "The ids among ITEMS to archive.
 An item qualifies when it closed more than DAYS ago and no open item
-shares its ref."
+shares its ref.  An item marked ready for the gate (`GATE_READY') stays
+until it has landed (`GATE_LANDED')."
   (let* ((cutoff (time-subtract nil (* days 86400)))
          (open-keys (delq nil (mapcar (lambda (i)
                                         (and (member (plist-get i :state) ordo-crew--open-states)
@@ -970,6 +987,9 @@ shares its ref."
                       (and (member (plist-get i :state) '("DONE" "HANDED" "CANCELED"))
                            time (time-less-p time cutoff)
                            (not (member (or (plist-get i :ref) (plist-get i :id)) open-keys))
+                           (let ((gate (plist-get i :gate)))
+                             (or (not (assoc "GATE_READY" gate))
+                                 (assoc "GATE_LANDED" gate)))
                            (plist-get i :id))))
                   items))))
 

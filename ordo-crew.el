@@ -83,7 +83,15 @@ root (it names the queue and the @PROJECT of every member), and
 name or the brief text, overriding the role's) and :claude-settings
 \(overriding the role's).  :fresh-per-item t, on
 the profile or a member (the member's wins), gives that member a new
-session after each item it closes; see `ordo-crew--maybe-refresh'."
+session after each item it closes; see `ordo-crew--maybe-refresh'.
+
+:check, an argv list, gates the crew's work: a checked item is merged
+into trunk after one approval, see `ordo-crew-gate'.  The other gate
+keys are optional: :check-ignore, a list of path prefixes whose changes
+need no check; :after-merge, an argv run after a landing; :remote, the
+remote the gate pushes to (default \"origin\").  One profile per root
+sets :check; a second profile for the root may omit it and shares the
+gate, but two different :check values are refused."
   :type '(alist :key-type string :value-type plist)
   :group 'ordo-crew)
 
@@ -94,6 +102,29 @@ session after each item it closes; see `ordo-crew--maybe-refresh'."
                   (when-let* ((r (plist-get (cdr profile) :root)))
                     (equal (ordo-crew--normal-root r) root)))
                 ordo-crew-profiles)))
+
+(defun ordo-crew--gated-p (root)
+  "Non-nil when any profile for ROOT has a non-nil :check."
+  (seq-some (lambda (profile) (plist-get (cdr profile) :check))
+            (ordo-crew--profiles-for-root root)))
+
+(declare-function ordo-crew-gate-config "ordo-crew-gate")
+(declare-function ordo-crew-gate-tick "ordo-crew-gate")
+(declare-function ordo-crew-gate--on-change "ordo-crew-gate")
+
+(defun ordo-crew--gate-on-change (root id verb)
+  "Hand a `done' or `decide' on ROOT's queue to its gate, loading it first.
+A gated root's checked items are marked ready, and its bundles decided,
+whether or not a crew member runs; see `ordo-crew-gate--on-change'."
+  (when (and (memq verb '(done decide)) (ordo-crew--gated-p root))
+    (require 'ordo-crew-gate)
+    (ordo-crew-gate--on-change root id verb)))
+
+(add-hook 'ordo-crew-changed-hook #'ordo-crew--gate-on-change)
+
+(defconst ordo-crew--gated-check-brief
+  (expand-file-name "crew/briefs/check-gated.md" ordo-crew--package-dir)
+  "The extra rule a checker gets in a crew with a gate.")
 
 (defun ordo-crew--spec-name (spec)
   "Return the member name of profile member SPEC, without @PROJECT."
@@ -302,6 +333,14 @@ Either may be an absolute file name or the text itself; no brief at
 all is the empty string."
   (ordo-crew--text (or override (plist-get (ordo-crew--role role) :brief) "")))
 
+(defun ordo-crew--role-brief (role root &optional override)
+  "The brief ROLE gets in ROOT's crew, OVERRIDE as for `ordo-crew--brief'.
+A checker in a crew with a gate also gets `ordo-crew--gated-check-brief'."
+  (concat (ordo-crew--brief role override)
+          (if (and (equal role "check") (ordo-crew--gated-p root))
+              (concat "\n\n" (ordo-crew--text ordo-crew--gated-check-brief))
+            "")))
+
 (defun ordo-crew--unreadable (text)
   "Return TEXT when it is a file name that cannot be read, else nil.
 Plain text is not an absolute file name, so a brief written out in the
@@ -334,7 +373,7 @@ BRIEF overrides ROLE's brief."
                            (ordo-crew-queue-list root member))))
     (concat (format "You are %s, the %s in this project's crew.  Your crew identity is %s; the crew_* tools act as you.\n\n"
                     member role member)
-            (ordo-crew--brief role brief)
+            (ordo-crew--role-brief role root brief)
             (if ordo-crew-protocol
                 (concat "\n\n" (ordo-crew--text ordo-crew-protocol))
               "")
@@ -735,7 +774,12 @@ First delivers nudges held by an idle member whose turn end was missed."
     (dolist (root (ordo-crew--running-roots))
       (condition-case err (ordo-crew--ensure-rule-review root)
         (error (message "ordo-crew: weekly rule review for %s: %s"
-                        root (error-message-string err)))))
+                        root (error-message-string err))))
+      (condition-case err
+          (when (ordo-crew--gated-p root)
+            (require 'ordo-crew-gate)
+            (ordo-crew-gate-tick root))
+        (error (message "ordo-crew: gate for %s: %s" root (error-message-string err)))))
     (dolist (session sessions)
       (condition-case nil (ordo-crew--deliver-stranded session) (error nil))
       (let ((why (ordo-crew--member-stuck session))
@@ -762,7 +806,8 @@ First delivers nudges held by an idle member whose turn end was missed."
 (define-minor-mode ordo-crew-watch-mode
   "Check every crew member each minute, and warn once when one is stuck.
 Also archives each running crew's long-closed items once a day; see
-`ordo-crew-archive-days'."
+`ordo-crew-archive-days', and advances the gate of each running crew
+with a `:check' profile; see `ordo-crew-gate'."
   :global t
   :group 'ordo-crew
   (when ordo-crew--watch-timer
@@ -941,11 +986,11 @@ be read; see `ordo-crew--start-refusal'."
 
 ;;; A fresh context per item
 
-(defun ordo-crew--brief-fingerprint (spec)
-  "A short fingerprint of the brief and protocol a member with SPEC is given.
+(defun ordo-crew--brief-fingerprint (spec root)
+  "A short fingerprint of the brief and protocol for a SPEC member in ROOT.
 It changes when either text changes, so a report can tell versions apart."
   (when spec
-    (substring (sha1 (concat (ordo-crew--brief (plist-get spec :role) (plist-get spec :brief))
+    (substring (sha1 (concat (ordo-crew--role-brief (plist-get spec :role) root (plist-get spec :brief))
                              "\n" (if ordo-crew-protocol
                                       (ordo-crew--text ordo-crew-protocol)
                                     "")))
@@ -972,7 +1017,7 @@ a fresh context (see `ordo-crew--fresh-due')."
                           id (error-message-string err)))))
       (condition-case err
           (ordo-crew-queue-record-run
-           root id (ordo-crew--brief-fingerprint (ordo-crew--get session :spec))
+           root id (ordo-crew--brief-fingerprint (ordo-crew--get session :spec) root)
            (ordo-session-model session))
         (error (message "ordo-crew: brief and model for %s not recorded: %s"
                         id (error-message-string err))))))
@@ -1184,6 +1229,9 @@ member name used twice starts nothing.  Returns the sessions started."
           (when-let* ((refusal (ordo-crew--start-refusal
                                 member (plist-get spec :role) brief)))
             (user-error "%s" refusal)))))
+    (when (ordo-crew--gated-p root)
+      (require 'ordo-crew-gate)
+      (ordo-crew-gate-config root))
     (let ((socket (ordo-crew--server-socket)))
       (delq nil (mapcar (lambda (spec)
                           (ordo-crew--start-member
