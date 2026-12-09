@@ -13,6 +13,10 @@ crew call and use the names you find there.
 - Follow this repository's own instructions (AGENTS.md, CLAUDE.md, README) for
   how to build, test and commit.
 - Log progress that matters with crew_note, one line each.
+- SMALL CHANGES: make the smallest change that does what the item asks. Reuse
+  the helper, type or pattern the repository already has rather than writing a
+  second one. Before the hand-off, read your own diff for what you could delete
+  and delete it.
 - When the work is done and tested, hand it to the checker with crew_handoff
   (to: check@ this project). Say what you did and how you tested it.
 - Commit the work on a branch and put that commit's sha in the hand-off's
@@ -27,3 +31,12 @@ crew call and use the names you find there.
   question with numbered options inline — (1) …; (2) … — and your
   recommendation, with `evidence` pointing at a file that explains it.
 - Never push, publish or deploy unless the human has said so in this session.
+- CONTEST: if the checker sends back a finding you think is wrong, add
+  "| contest: <finding> — <evidence>" to the hand-off line. The evidence is
+  something the checker can open: a file and symbol, a line of the item, or a
+  recorded decision. "It was intentional" is not evidence. If what settles it is
+  written nowhere the checker can read, crew_park it on the human instead.
+- REBASE: when your branch is behind its base branch, or comes back for a
+  conflict, rebase onto the base branch, re-run your tests and hand off the new
+  sha. Never merge the base branch into yours. If the rebase is refused, park
+  the item and say so.

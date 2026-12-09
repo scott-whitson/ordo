@@ -58,7 +58,10 @@
 Each element is (ROLE . PLIST).  PLIST has :brief, a file name or the
 brief text itself; :backend, the name in `ordo-session-backends' of the
 agent a member runs (default `ordo-session-default-backend'); and
-optionally :model, the model id its session asks the agent for."
+optionally :model, the model id its session asks the agent for; and
+optionally :claude-settings, a plist of Claude Code settings merged into
+a member's .claude/settings.local.json when it starts in a directory
+other than the crew root (see `ordo-crew--write-claude-settings')."
   :type '(alist :key-type string :value-type plist)
   :group 'ordo-crew)
 
@@ -77,7 +80,8 @@ Each element is (NAME . PLIST).  PLIST has :root, the crew's project
 root (it names the queue and the @PROJECT of every member), and
 :members, a list of member plists: :role, and optionally :name
 \(default: the role), :directory (default: the root) and :brief (a file
-name or the brief text, overriding the role's).  :fresh-per-item t, on
+name or the brief text, overriding the role's) and :claude-settings
+\(overriding the role's).  :fresh-per-item t, on
 the profile or a member (the member's wins), gives that member a new
 session after each item it closes; see `ordo-crew--maybe-refresh'."
   :type '(alist :key-type string :value-type plist)
@@ -702,10 +706,36 @@ nothing is running."
              (eq (ordo-session-status session) 'idle))
     (ordo-crew--flush session)))
 
+(defun ordo-crew--ensure-rule-review (root &optional time)
+  "Give ROOT's lead its rule-review item for the ISO week of TIME (default now).
+Returns the item's id, or nil when no lead member of ROOT's crew is
+running.  The request id is the week, so a second call in the same week
+finds the item it made instead of creating another; see
+`ordo-crew-queue-find-request'."
+  (let ((lead (seq-some (lambda (session)
+                          (and (equal (plist-get (ordo-crew--get session :spec) :role) "lead")
+                               (ordo-crew--get session :member)))
+                        (ordo-crew--member-sessions root)))
+        (request (format-time-string "rule-review-%G-W%V" time)))
+    (when lead
+      (or (ordo-crew-queue-find-request root "ordo" request)
+          (ordo-crew-queue-create
+           root "ordo"
+           :title (format-time-string "Weekly rule review %G-W%V" time)
+           :owner lead
+           :request request
+           :brief (format "Review the rules in %s, as your WEEKLY rule says."
+                          (expand-file-name "crew/briefs/HISTORY.md"
+                                            ordo-crew--package-dir)))))))
+
 (defun ordo-crew--watch ()
   "Warn once about each member that has become stuck, recovering it if allowed.
 First delivers nudges held by an idle member whose turn end was missed."
   (let ((sessions (ordo-crew--member-sessions)))
+    (dolist (root (ordo-crew--running-roots))
+      (condition-case err (ordo-crew--ensure-rule-review root)
+        (error (message "ordo-crew: weekly rule review for %s: %s"
+                        root (error-message-string err)))))
     (dolist (session sessions)
       (condition-case nil (ordo-crew--deliver-stranded session) (error nil))
       (let ((why (ordo-crew--member-stuck session))
@@ -808,12 +838,61 @@ one; with several, a choice among them; with none, a directory."
   "Return the current project root, or `default-directory'."
   (if-let* ((project (project-current))) (project-root project) default-directory))
 
-(cl-defun ordo-crew--start-member (root role &key name directory brief socket fresh)
+(defun ordo-crew--write-claude-settings (directory root settings)
+  "Merge SETTINGS into DIRECTORY's .claude/settings.local.json.
+SETTINGS is a plist of top-level Claude Code settings, keyword keys as
+`json-serialize' takes them.  Keys already in the file and not in
+SETTINGS, such as `permissions', are kept.  Returns `written';
+`skipped-root' when the settings directory, links followed, is inside
+the crew ROOT (the human's own checkout is never written);
+`skipped-malformed' when the existing file is not a JSON object (it is
+left untouched); `failed' when the file cannot be written; or nil when
+SETTINGS is nil."
+  (let ((dir (file-truename (expand-file-name ".claude/" directory))))
+    (cond
+     ((null settings) nil)
+     ((file-in-directory-p dir (file-truename root)) 'skipped-root)
+     (t
+      (condition-case nil
+          (ordo-crew--merge-claude-settings
+           (expand-file-name "settings.local.json" dir) settings)
+        (file-error 'failed))))))
+
+(defun ordo-crew--merge-claude-settings (file settings)
+  "Merge SETTINGS into the JSON object in FILE.
+See `ordo-crew--write-claude-settings' for the result."
+  (let ((current (if (file-exists-p file)
+                        (condition-case nil
+                            (with-temp-buffer
+                              (insert-file-contents file)
+                              (json-parse-buffer :object-type 'plist
+                                                 :null-object :null :false-object :false))
+                          (error 'malformed))
+                      nil)))
+    (if (or (eq current 'malformed) (and current (not (plistp current))))
+        'skipped-malformed
+      (cl-loop for (key value) on settings by #'cddr
+               do (setq current (plist-put current key value)))
+      (make-directory (file-name-directory file) t)
+      (let ((temp (make-temp-file (expand-file-name ".settings-" (file-name-directory file))))
+            (coding-system-for-write 'utf-8-unix))
+        (unwind-protect
+            (progn
+              (with-temp-file temp (json-insert current))
+              (rename-file temp file t))
+          (when (file-exists-p temp) (delete-file temp))))
+      'written)))
+
+(cl-defun ordo-crew--start-member (root role &key name directory brief socket fresh
+                                        claude-settings)
   "Start crew member NAME (default ROLE) of ROOT's crew and return its session.
 The session runs in DIRECTORY (default ROOT) but acts on ROOT's queue.
 BRIEF overrides ROLE's brief.  SOCKET is the Emacs server to reach.
 FRESH non-nil gives the member a new session after each item it closes;
-see `ordo-crew--maybe-refresh'.  Nudges a failed session of the member
+see `ordo-crew--maybe-refresh'.  CLAUDE-SETTINGS, else ROLE's
+:claude-settings, is merged into DIRECTORY's Claude settings when the
+member runs the \"claude\" backend; see
+`ordo-crew--write-claude-settings'.  Nudges a failed session of the member
 was holding go to the new one.  Returns nil when the member is already
 running, and signals `user-error' when its brief or the protocol cannot
 be read; see `ordo-crew--start-refusal'."
@@ -827,24 +906,37 @@ be read; see `ordo-crew--start-refusal'."
       (when-let* ((refusal (ordo-crew--start-refusal
                             member role (or brief (plist-get (ordo-crew--role role) :brief)))))
         (user-error "%s" refusal))
-      (let* ((held (ordo-crew--take-dead-pending member root))
-             (plist (ordo-crew--role role))
+      (let* ((plist (ordo-crew--role role))
+             (backend (or (plist-get plist :backend) ordo-session-default-backend))
+             (settings (or claude-settings (plist-get plist :claude-settings)))
+             (written (and (equal backend "claude")
+                           (ordo-crew--write-claude-settings (or directory root) root settings)))
+             (held (ordo-crew--take-dead-pending member root))
              (session (ordo-session-create
-                       (ordo-session-make-backend
-                        (or (plist-get plist :backend) ordo-session-default-backend))
+                       (ordo-session-make-backend backend)
                        (ordo-crew--normal-root (or directory root))
                        member)))
         (puthash (ordo-session-id session)
                  (list :member member :root root
                        :spec (list :role role :name name :directory directory
-                                   :brief brief :socket socket :fresh fresh)
+                                   :brief brief :socket socket :fresh fresh
+                                   :claude-settings claude-settings)
                        :pending held :urgent nil :refresh nil :heard nil :turns 0
                        :expected nil :cost-baseline 0 :last-activity (current-time))
                  ordo-crew--members)
         (setf (ordo-session-mcp-servers session)
               (append ordo-session-mcp-servers (list (ordo-crew--mcp-server member root socket))))
         (setf (ordo-session-model session) (plist-get plist :model))
+        (when-let* ((why (alist-get written
+                                    '((skipped-root . "it runs in the crew root")
+                                      (skipped-malformed . ".claude/settings.local.json is not a JSON object")
+                                      (failed . ".claude/settings.local.json cannot be written")))))
+          (message "ordo-crew: %s: Claude settings not written (%s)" member why))
         (ordo-backend-start (ordo-session-backend session) session)
+        (when (equal role "lead")
+          (condition-case err (ordo-crew--ensure-rule-review root)
+            (error (message "ordo-crew: weekly rule review for %s: %s"
+                            root (error-message-string err)))))
         session))))
 
 ;;; A fresh context per item
@@ -925,7 +1017,7 @@ Returns the new session, or nil."
                         root (plist-get spec :role)
                         :name (plist-get spec :name) :directory (plist-get spec :directory)
                         :brief (plist-get spec :brief) :socket (plist-get spec :socket)
-                        :fresh t)))
+                        :fresh t :claude-settings (plist-get spec :claude-settings))))
         (ordo-crew--put new :pending held)
         new))))
 
@@ -1102,7 +1194,8 @@ member name used twice starts nothing.  Returns the sessions started."
                            :socket socket
                            :fresh (if (plist-member spec :fresh-per-item)
                                       (plist-get spec :fresh-per-item)
-                                    (plist-get (cdr profile) :fresh-per-item))))
+                                    (plist-get (cdr profile) :fresh-per-item))
+                           :claude-settings (plist-get spec :claude-settings)))
                         specs)))))
 
 (defun ordo-crew--owner-candidates (root)

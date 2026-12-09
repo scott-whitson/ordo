@@ -1286,4 +1286,193 @@ ANSWER `cancelled' ends the turn with the request unanswered."
     (should (equal (ordo-crew--workdir "/x/my-app/" "owner-1@my-app") "/x/lane-1/"))
     (should (equal (ordo-crew--workdir "/x/my-app/" "lead@my-app") "/x/my-app/"))))
 
+;;;; The rule ledger
+
+(defun crew-test--brief-rule-labels ()
+  "Every rule label in the generic briefs: all-caps words before a colon or stop."
+  (let ((case-fold-search nil) labels)
+    (dolist (role '("owner" "check" "lead" "protocol"))
+      (with-temp-buffer
+        (insert-file-contents
+         (expand-file-name (format "crew/briefs/%s.md" role) ordo-crew--package-dir))
+        (goto-char (point-min))
+        (while (re-search-forward "^\\(?:- \\)?\\([A-Z][A-Z' ,/-]*[A-Z]\\)[.:]" nil t)
+          (push (match-string 1) labels))))
+    (delete-dups (nreverse labels))))
+
+(ert-deftest crew-every-brief-rule-has-a-ledger-row ()
+  (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))
+         (ledger (and (file-readable-p file)
+                      (with-temp-buffer (insert-file-contents file) (buffer-string))))
+         (missing (cl-remove-if
+                   (lambda (label)
+                     (and ledger
+                          (string-match-p (concat "^| " (regexp-quote label) "\\b") ledger)))
+                   (crew-test--brief-rule-labels))))
+    (should (crew-test--brief-rule-labels))
+    (should-not missing)))
+
+;;;; Lean Claude settings for members
+
+(defun crew-test--settings-file (dir)
+  (expand-file-name ".claude/settings.local.json" dir))
+
+(defun crew-test--read-json (file)
+  (with-temp-buffer
+    (insert-file-contents file)
+    (json-parse-buffer :object-type 'plist :false-object :false :null-object :null)))
+
+(ert-deftest crew-claude-settings-merge-keeps-permissions ()
+  (let* ((dir (file-name-as-directory (make-temp-file "crew-wt" t)))
+         (file (crew-test--settings-file dir)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file
+      (insert "{\"permissions\":{\"allow\":[\"Bash(ls)\"]},\"autoMemoryEnabled\":true}"))
+    (should (eq (ordo-crew--write-claude-settings dir "/elsewhere/" '(:autoMemoryEnabled :false))
+                'written))
+    (let ((json (crew-test--read-json file)))
+      (should (equal (plist-get json :permissions) '(:allow ["Bash(ls)"])))
+      (should (eq (plist-get json :autoMemoryEnabled) :false)))))
+
+(ert-deftest crew-claude-settings-never-touch-the-root ()
+  (let ((dir (file-name-as-directory (make-temp-file "crew-root" t))))
+    (should (eq (ordo-crew--write-claude-settings dir dir '(:autoMemoryEnabled :false))
+                'skipped-root))
+    (should-not (file-exists-p (crew-test--settings-file dir)))))
+
+(ert-deftest crew-claude-settings-malformed-file-is-left-alone ()
+  (let* ((dir (file-name-as-directory (make-temp-file "crew-wt" t)))
+         (file (crew-test--settings-file dir)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert "{not json"))
+    (should (eq (ordo-crew--write-claude-settings dir "/elsewhere/" '(:autoMemoryEnabled :false))
+                'skipped-malformed))
+    (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) "{not json"))))
+
+(ert-deftest crew-claude-settings-creates-the-file ()
+  (let ((dir (file-name-as-directory (make-temp-file "crew-wt" t))))
+    (should (eq (ordo-crew--write-claude-settings
+                 dir "/elsewhere/" '(:enabledPlugins (:superpowers@claude-plugins-official :false)))
+                'written))
+    (should (equal (crew-test--read-json (crew-test--settings-file dir))
+                   '(:enabledPlugins (:superpowers@claude-plugins-official :false))))))
+
+(ert-deftest crew-claude-settings-nil-writes-nothing ()
+  (let ((dir (file-name-as-directory (make-temp-file "crew-wt" t))))
+    (should-not (ordo-crew--write-claude-settings dir "/elsewhere/" nil))
+    (should-not (file-exists-p (crew-test--settings-file dir)))))
+
+(ert-deftest crew-a-claude-member-gets-its-settings-at-start ()
+  (crew-main-test--with root
+    (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
+           (ordo-crew-roles `(("owner" :brief "b" :backend "claude"
+                               :claude-settings (:autoMemoryEnabled :false)))))
+      (ordo-crew--start-member root "owner" :directory wt)
+      (should (eq (plist-get (crew-test--read-json (crew-test--settings-file wt))
+                             :autoMemoryEnabled)
+                  :false)))))
+
+(ert-deftest crew-a-member-setting-wins-over-the-role ()
+  (crew-main-test--with root
+    (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
+           (ordo-crew-roles `(("owner" :brief "b" :backend "claude"
+                               :claude-settings (:autoMemoryEnabled :false)))))
+      (ordo-crew--start-member root "owner" :directory wt
+                               :claude-settings '(:autoMemoryEnabled t))
+      (should (eq (plist-get (crew-test--read-json (crew-test--settings-file wt))
+                             :autoMemoryEnabled)
+                  t)))))
+
+(ert-deftest crew-a-pi-member-gets-no-settings ()
+  (crew-main-test--with root
+    (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
+           (ordo-crew-roles `(("owner" :brief "b" :backend "pi"
+                               :claude-settings (:autoMemoryEnabled :false)))))
+      (ordo-crew--start-member root "owner" :directory wt)
+      (should-not (file-exists-p (crew-test--settings-file wt))))))
+
+;;;; The weekly rule review
+
+(defconst crew-test--week-50 (encode-time '(0 0 12 9 12 2026 nil nil t))
+  "Noon UTC on 2026-12-09, inside ISO week 2026-W50.")
+
+(ert-deftest crew-rule-review-once-a-week ()
+  (crew-main-test--with root
+    (ordo-crew--start-member root "lead")
+    (let ((a (ordo-crew--ensure-rule-review root crew-test--week-50))
+          (b (ordo-crew--ensure-rule-review root crew-test--week-50)))
+      (should a)
+      (should (equal a b))
+      (should (equal (ordo-crew-queue-find-request root "ordo" "rule-review-2026-W50") a))
+      (should (= 1 (length (ordo-crew-queue-list root "lead@my-app")))))))
+
+(ert-deftest crew-rule-review-a-new-week-makes-a-new-item ()
+  (crew-main-test--with root
+    (ordo-crew--start-member root "lead")
+    (let ((a (ordo-crew--ensure-rule-review root crew-test--week-50))
+          (b (ordo-crew--ensure-rule-review
+              root (time-add crew-test--week-50 (* 7 24 3600)))))
+      (should (and a b (not (equal a b))))
+      (should (ordo-crew-queue-find-request root "ordo" "rule-review-2026-W51")))))
+
+(ert-deftest crew-rule-review-needs-a-lead ()
+  (crew-main-test--with root
+    (ordo-crew--start-member root "owner")
+    (should-not (ordo-crew--ensure-rule-review root crew-test--week-50))
+    (should-not (ordo-crew-queue-list root))))
+
+(ert-deftest crew-watch-creates-the-rule-review ()
+  (crew-main-test--with root
+    (ordo-crew--start-member root "lead")
+    (ordo-crew--watch)
+    (should (ordo-crew-queue-find-request
+             root "ordo" (format-time-string "rule-review-%G-W%V")))))
+
+(ert-deftest crew-claude-settings-keep-non-ascii-text ()
+  (let* ((dir (file-name-as-directory (make-temp-file "crew-wt" t)))
+         (file (crew-test--settings-file dir)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert "{\"env\":{\"A\":\"é\"}}"))
+    (should (eq (ordo-crew--write-claude-settings dir "/elsewhere/" '(:autoMemoryEnabled :false))
+                'written))
+    (should (equal (plist-get (plist-get (crew-test--read-json file) :env) :A) "é"))
+    (should (equal (directory-files (file-name-directory file) nil "\\`\\.settings-") nil))))
+
+(ert-deftest crew-claude-settings-never-follow-a-link-into-the-root ()
+  (let* ((root (file-name-as-directory (make-temp-file "crew-root" t)))
+         (wt (file-name-as-directory (make-temp-file "crew-wt" t))))
+    (make-directory (expand-file-name ".claude" root))
+    (make-symbolic-link (expand-file-name ".claude" root) (expand-file-name ".claude" wt))
+    (should (eq (ordo-crew--write-claude-settings wt root '(:autoMemoryEnabled :false))
+                'skipped-root))
+    (should-not (file-exists-p (expand-file-name ".claude/settings.local.json" root)))))
+
+(ert-deftest crew-an-unwritable-settings-dir-does-not-stop-the-start ()
+  (crew-main-test--with root
+    (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
+           (claude (expand-file-name ".claude" wt))
+           (ordo-crew-roles `(("owner" :brief "b" :backend "claude"
+                               :claude-settings (:autoMemoryEnabled :false)))))
+      (make-directory claude)
+      (set-file-modes claude #o555)
+      (unwind-protect
+          (progn
+            (should (eq (ordo-crew--write-claude-settings wt root '(:a 1)) 'failed))
+            (should (ordo-crew--start-member root "owner" :directory wt)))
+        (set-file-modes claude #o755)))))
+
+(ert-deftest crew-starting-a-lead-makes-the-weeks-review-without-the-watch ()
+  (crew-main-test--with root
+    (let ((ordo-crew-watch-mode nil))
+      (ordo-crew--start-member root "lead")
+      (should (ordo-crew-queue-find-request
+               root "ordo" (format-time-string "rule-review-%G-W%V"))))))
+
+(ert-deftest crew-rule-review-goes-to-a-lead-with-its-own-name ()
+  (crew-main-test--with root
+    (ordo-crew--start-member root "lead" :name "boss")
+    (let ((id (ordo-crew--ensure-rule-review root crew-test--week-50)))
+      (should id)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :owner) "boss@my-app")))))
+
 ;;; test-ordo-crew.el ends here

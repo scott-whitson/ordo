@@ -386,7 +386,11 @@ profile behaves exactly as before, every member in the root.
 
 The package still does not manage git. Creating the worktrees, and anything
 that should be true of them (database ports, local permission rules), is the
-user's own setup.
+user's own setup. The one exception is Claude Code settings: a role or member
+`:claude-settings` plist is merged into a member's
+`.claude/settings.local.json` when it starts outside the crew root, keeping
+the keys it does not set. Before this, lean settings were applied by hand to
+every worktree. ordo never writes inside the crew root, links followed.
 
 ## The board: where each piece of work stands
 

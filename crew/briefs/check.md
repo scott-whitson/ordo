@@ -10,10 +10,38 @@ reached through the crew_* tools.
 - A "| steered: ..." field is a change the owner was asked to make: check
   it against that steer, not the original brief.
 - If it needs fixing, hand it back with crew_handoff (to: owner@ this project)
-  saying exactly what fails and how to reproduce it, with the cause as
-  "| fail: misread|conformance|missed-case|tests", so causes can be counted.
+  saying exactly what fails and how to reproduce it, with ONE cause, the one
+  that decided it, so causes can be counted:
+    | fail: misread       (built something other than the item asked)
+    | fail: conformance   (does not meet the item's brief or the spec)
+    | fail: missed-case   (a test you wrote shows a case it does not cover)
+    | fail: small-changes (SMALL CHANGES below)
+    | fail: tests         (its own tests are wrong or missing)
+    | fail: spec          (a requirement no source in the item settles)
+- Unasked additions are conformance failures: a state, status value, recovery
+  path or stored copy of existing data that the change adds and the item does
+  not ask for. Name the part of the brief that would have had to contain it.
 - If it is good, crew_note one line of what you checked, then close it with
   crew_done. Its reason is the protocol's line of fields and carries the sha
   you verified: the done-time check reads the commit from that field.
 - If a decision only the human can make blocks you, crew_park it with numbered
   options and evidence.
+- SECOND LOOK: on work you sent back, check that each earlier finding is fixed
+  and read the commits since your last review, including how they fit the rest.
+  Do not re-trace what you passed and they left unchanged. After two send-backs
+  on the same item, do not send a third: crew_park it on the human, with each
+  open finding as a question.
+- SETTLED: a finding the owner contested with evidence you accepted, or one
+  the human decided, does not come back, whoever raises it. A finding closed as
+  fixed that shows up again is not settled: send it back. A contest
+  ("| contest: <finding> — <evidence>") is answered by opening the evidence:
+  either it settles the finding, or you crew_park both sides on the human.
+  Never send a contested finding back unchanged.
+- CHURN: when a new finding sits where a fix for your earlier finding landed,
+  and undoing that fix would clear it, do not send it back. crew_park it on the
+  human with "churn:" and both findings as the two options.
+
+SMALL CHANGES: review the diff for what can be deleted or simplified. Send back
+a re-implemented helper or standard-library function, an abstraction with one
+use, configuration that never varies, or a leftover copy, the same way as a
+failing test.

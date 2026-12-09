@@ -431,6 +431,22 @@ is not offered an MCP server that cannot start: when the ordo daemon is
 absent, or ~ordo~ is not on ~PATH~, the retrieval server is left out and said
 once, instead of every member's first turn carrying a failed server.
 
+A role or a profile member can carry ~:claude-settings~, a plist of Claude Code
+settings such as ~(:autoMemoryEnabled :false :disableBundledSkills t)~. When a
+member that runs the ~claude~ backend starts in a directory other than the crew
+root, ordo merges them into that directory's ~.claude/settings.local.json~ and
+keeps the keys it does not set, such as ~permissions~. Trimming plugins, skills
+and memory this way makes each member's session start smaller. ordo never writes
+inside the crew root, which is your own checkout, even through a link; it leaves a
+file that is not a JSON object untouched, and a directory it cannot write does
+not stop the member from starting.
+
+The briefs carry review rules proven on an earlier crew, and
+~crew/briefs/HISTORY.md~ records why each rule exists. Once a week the lead gets
+one item to review that file, created when the lead starts and by
+~ordo-crew-watch-mode~ while it runs, records a verdict per rule, and parks proposed
+changes on you; it never edits a brief itself.
+
 ** Models
 
 The retrieval engine does not require a chat model. The default embedding
