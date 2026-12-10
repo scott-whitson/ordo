@@ -28,6 +28,9 @@
 ;; idle timer and the redraw happens once.  An event does not say that a
 ;; status changed, only that something might have, so the redraw reads
 ;; every status afresh.
+;;
+;; A session titled NAME@PROJECT is a crew member's.  Those sit under one
+;; Crews heading after the projects, folded until TAB or RET opens it.
 
 ;;; Code:
 
@@ -195,6 +198,7 @@ makes the next redraw read it whatever they are.")
     (set-keymap-parent map tabulated-list-mode-map)
     (define-key map "c" #'ordo-session-new)
     (define-key map (kbd "RET") #'ordo-sessions-open)
+    (define-key map (kbd "TAB") #'ordo-sessions-toggle-crews)
     (define-key map "k" #'ordo-sessions-end)
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
@@ -271,23 +275,22 @@ Its three cells are the status mark, the title and the age."
         (list 'new-home (vector "+" (propertize "New home session" 'face 'link) "")))
   "The pane's start rows, as `tabulated-list-entries' entries.")
 
-(defun ordo-sessions--rows ()
-  "Return the pane's entries: the two start rows, then a heading row per
-project followed by its sessions.  A start row's id is `new' or
-`new-home', a heading's id is the project directory, a session row's id
-the session.
-Projects come first by their newest change; inside a project, newest
-change first.  Asking a question is itself a change, so a session
-waiting on the person is normally newest and sits at the top.
+(defvar ordo-sessions--crews-open nil
+  "Non-nil when the pane shows the crew sessions under the Crews heading.
+It lasts for the Emacs session and is not saved.")
 
-Every redraw passes through here, so this is where a transcript the
-database has no row for joins the registry -- one read of
-`ordo-session-directory' each time the directory has changed, and
-nothing written: see `ordo-sessions--adopt'."
-  (ordo-sessions--adopt)
-  (let ((groups (make-hash-table :test #'equal)) projects
-        (rows (reverse ordo-sessions--actions)))
-    (dolist (session (ordo-session-all))
+(defun ordo-sessions--crew-p (title)
+  "Return non-nil when TITLE has a crew member's name shape, NAME@PROJECT.
+ordo-crew names every member session that way; this file does not
+require it, so the pane works without it."
+  (string-match-p "\\`[^@ \t]+@[^@ \t]+\\'" title))
+
+(defun ordo-sessions--project-rows (sessions indent)
+  "Return the rows of SESSIONS, a heading per project then its sessions.
+Projects come first by their newest change; inside a project, newest
+change first.  INDENT, a string, is put before each heading and title."
+  (let ((groups (make-hash-table :test #'equal)) projects rows)
+    (dolist (session sessions)
       (push session (gethash (ordo-session--root (ordo-session-project session))
                              groups)))
     (dolist (project (hash-table-keys groups))
@@ -296,19 +299,63 @@ nothing written: see `ordo-sessions--adopt'."
           (sort projects
                 (lambda (a b) (> (ordo-sessions--newest (cdr a))
                                  (ordo-sessions--newest (cdr b))))))
-    (setq projects (mapcar (lambda (g) (cons (car g) (ordo-sessions--sort-group (cdr g))))
-                           projects))
     (dolist (group projects)
       ;; Underlined, not bold: a project heading must not read as one of
       ;; the session rows beneath it.
       (push (list (car group)
-                  (vector "" (propertize (abbreviate-file-name (car group))
-                                         'face 'underline)
+                  (vector "" (concat indent
+                                     (propertize (abbreviate-file-name (car group))
+                                                 'face 'underline))
                           ""))
             rows)
-      (dolist (session (cdr group))
-        (push (ordo-sessions--row session) rows)))
+      (dolist (session (ordo-sessions--sort-group (cdr group)))
+        (let ((row (ordo-sessions--row session)))
+          (aset (cadr row) 1 (concat indent (aref (cadr row) 1)))
+          (push row rows))))
     (nreverse rows)))
+
+(defun ordo-sessions--crews-heading (crews)
+  "Return the Crews heading row for the session list CREWS.
+It shows the fold mark and the count; folded, it also counts the
+sessions that need you, so a request is not hidden."
+  (let ((needs (cl-count 'needs-you crews :key #'ordo-session-status)))
+    (list 'crews
+          (vector "" (format "%s Crews (%d%s)"
+                             (if ordo-sessions--crews-open "▾" "▸")
+                             (length crews)
+                             (if (and (not ordo-sessions--crews-open) (> needs 0))
+                                 (format ", %d %s you" needs (if (= needs 1) "needs" "need"))
+                               ""))
+                  ""))))
+
+(defun ordo-sessions--rows ()
+  "Return the pane's entries: the two start rows, then a heading row per
+project followed by its sessions, then the Crews heading.  A start row's
+id is `new' or `new-home', a heading's id is the project directory, the
+Crews heading's id is `crews', a session row's id the session.
+Projects come first by their newest change; inside a project, newest
+change first.  Asking a question is itself a change, so a session
+waiting on the person is normally newest and sits at the top.
+Sessions named NAME@PROJECT (see `ordo-sessions--crew-p') are crew
+members.  They sit under the Crews heading, grouped the same way and
+indented, and only while `ordo-sessions--crews-open' is non-nil.
+
+Every redraw passes through here, so this is where a transcript the
+database has no row for joins the registry -- one read of
+`ordo-session-directory' each time the directory has changed, and
+nothing written: see `ordo-sessions--adopt'."
+  (ordo-sessions--adopt)
+  (let (plain crews)
+    (dolist (session (ordo-session-all))
+      (if (ordo-sessions--crew-p (ordo-session-title session))
+          (push session crews)
+        (push session plain)))
+    (append ordo-sessions--actions
+            (ordo-sessions--project-rows plain "")
+            (and crews
+                 (cons (ordo-sessions--crews-heading crews)
+                       (and ordo-sessions--crews-open
+                            (ordo-sessions--project-rows crews "  ")))))))
 
 (defun ordo-sessions--refresh ()
   "Redraw the pane now, if it still exists."
@@ -368,7 +415,8 @@ interval and not once a burst."
 
 (defun ordo-sessions-open (&optional pick)
   "Show the chat buffer of the session at point in the main window.
-On a start row, start a session instead: \"New session\" in the project
+On the Crews heading, fold or unfold it.  On a start row, start a session
+instead: \"New session\" in the project
 `ordo-session-new' offers, \"New home session\" in `~/'.  With prefix
 argument PICK, choose the agent and model first, as `ordo-session-new' does."
   (interactive "P")
@@ -381,6 +429,7 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
        (when window (select-window window))
        (let ((display-buffer-overriding-action '(display-buffer-same-window)))
          (ordo-session-new pick nil (and (eq id 'new-home) "~/"))))
+      ('crews (ordo-sessions-toggle-crews))
       ((pred ordo-session-p)
        ;; A `done' or `failed' session has no agent.  Resuming rebuilds
        ;; its entries, so a chat buffer drawn from the old ones is closed
@@ -393,6 +442,13 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
          (if window
              (progn (set-window-buffer window buffer) (select-window window))
            (pop-to-buffer buffer)))))))
+
+(defun ordo-sessions-toggle-crews ()
+  "Fold or unfold the Crews heading when point is on it."
+  (interactive)
+  (when (eq (tabulated-list-get-id) 'crews)
+    (setq ordo-sessions--crews-open (not ordo-sessions--crews-open))
+    (tabulated-list-print t)))
 
 (defun ordo-sessions-end ()
   "End the session at point, after confirming."

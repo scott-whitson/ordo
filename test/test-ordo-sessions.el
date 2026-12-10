@@ -781,6 +781,61 @@ type at the row the way a person would."
       ;; The start rows keep the face they had.
       (should (eq 'link (get-text-property 0 'face (aref (cadr (car rows)) 1)))))))
 
+;;; Crew sessions fold under one heading
+
+(ert-deftest asp-a-crew-title-is-name-at-project ()
+  (should (ordo-sessions--crew-p "lead@ordo"))
+  (should (ordo-sessions--crew-p "Ana-2@my.proj"))
+  (should-not (ordo-sessions--crew-p "ordo"))
+  (should-not (ordo-sessions--crew-p "fix the bug @ home"))
+  (should-not (ordo-sessions--crew-p "mail me@x now"))
+  (should-not (ordo-sessions--crew-p "a@b@c"))
+  (should-not (ordo-sessions--crew-p "@x"))
+  (should-not (ordo-sessions--crew-p "x@")))
+
+(defun asp--crews-heading ()
+  (seq-find (lambda (row) (eq (car row) 'crews)) (ordo-sessions--rows)))
+
+(ert-deftest asp-crews-are-collapsed-by-default ()
+  (let ((ordo-sessions--crews-open nil))
+    (asp-with-sessions ((a "/p/" idle 5.0) (lead@p "/p/" idle 9.0)
+                        (bob@q "/q/" idle 8.0))
+      (should (equal (asp-ids) '(new new-home "/p/" "a" crews)))
+      (should (string-match-p "▸ Crews (2)\\'"
+                              (aref (cadr (asp--crews-heading)) 1))))))
+
+(ert-deftest asp-the-collapsed-heading-counts-who-needs-you ()
+  (let ((ordo-sessions--crews-open nil))
+    (asp-with-sessions ((lead@p "/p/" needs-you 9.0) (bob@q "/q/" idle 8.0)
+                        (cy@q "/q/" needs-you 7.0))
+      (should (string-match-p "▸ Crews (3, 2 need you)\\'"
+                              (aref (cadr (asp--crews-heading)) 1)))
+      (setq ordo-sessions--crews-open t)
+      (should (string-match-p "▾ Crews (3)\\'"
+                              (aref (cadr (asp--crews-heading)) 1))))))
+
+(ert-deftest asp-tab-toggles-the-crews-and-nests-them ()
+  (let ((ordo-sessions--crews-open nil))
+    (asp-with-sessions ((a "/p/" idle 5.0) (lead@p "/p/" idle 9.0)
+                        (bob@q "/q/" idle 8.0) (cy@q "/q/" idle 7.0))
+      (asp-with-pane 'crews
+        (execute-kbd-macro (kbd "TAB"))
+        (should ordo-sessions--crews-open)
+        (should (eq (tabulated-list-get-id) 'crews))
+        (should (equal (asp-ids)
+                       '(new new-home "/p/" "a" crews
+                         "/p/" "lead@p" "/q/" "bob@q" "cy@q")))
+        (let ((rows (ordo-sessions--rows)))
+          (should (string-prefix-p "  " (aref (cadr (nth 5 rows)) 1)))
+          (should (string-prefix-p "  " (aref (cadr (nth 6 rows)) 1))))
+        (execute-kbd-macro (kbd "RET"))
+        (should-not ordo-sessions--crews-open)
+        (should (equal (asp-ids) '(new new-home "/p/" "a" crews)))))))
+
+(ert-deftest asp-no-crew-sessions-no-crews-heading ()
+  (asp-with-sessions ((a "/p/" idle 5.0))
+    (should-not (asp--crews-heading))))
+
 ;;; Transcripts the database does not know
 
 (defun asp--write-transcript (name title project backend)

@@ -177,6 +177,14 @@ status:
 | ~✓~  | done      | ended, or loaded from storage; it has no agent       |
 | ~✗~  | failed    | the agent did not start, or died                     |
 
+Sessions of crew members, whose titles have the form ~NAME@PROJECT~, are not
+listed among the projects. They sit under one "Crews" heading after the last
+project, grouped by project in the same way and indented. The heading is folded
+at first and shows the number of crew sessions, for example "▸ Crews (12)".
+~TAB~ or ~RET~ on it opens and closes it. While it is closed, it also counts
+the crew sessions that need you, as in "▸ Crews (12, 1 needs you)". The fold
+lasts until Emacs exits.
+
 Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 
 - ~c~ starts a new session, in the project of the row at point.
