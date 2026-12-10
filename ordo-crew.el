@@ -83,7 +83,16 @@ root (it names the queue and the @PROJECT of every member), and
 name or the brief text, overriding the role's), :claude-settings, :backend
 and :model (each overriding the role's).  :fresh-per-item t, on
 the profile or a member (the member's wins), gives that member a new
-session after each item it closes; see `ordo-crew--maybe-refresh'.
+session after each item it closes; see `ordo-crew--maybe-refresh'.  Such
+a member sleeps when it has no PENDING or ACTIVE item and no message
+waiting: its session ends until a nudge wakes it; see
+`ordo-crew--maybe-sleep'.  :fresh-at-context N, on the profile or a
+member (the member's wins), asks a member whose context passes N tokens
+while it owns an ACTIVE item to checkpoint, then gives it a new session;
+see `ordo-crew--context-check'.  :max-awake N, on the profile, lets at
+most N of the crew's members run: another wake waits until one sleeps or
+ends.  The lead and a member the human wakes start at once and count
+towards N; see `ordo-crew-wake'.
 
 :check, an argv list, gates the crew's work: a checked item is merged
 into trunk after one approval, see `ordo-crew-gate'.  The other gate
@@ -158,10 +167,13 @@ member's session changes status or ends, and when it is first heard from.")
 :member   the member name, MEMBER@PROJECT.
 :root     the crew's project root.
 :spec     how it was started, so it can be started again the same way:
-          a plist of :role, :name, :directory, :brief, :socket and :fresh.
+          a plist of :role, :name, :directory, :brief, :socket, :fresh,
+          :fresh-at-context, :claude-settings, :backend and :model.
 :pending  nudges held until the session is idle, then sent as one prompt.
 :urgent   non-nil when a held nudge asked to be steered into the turn.
 :refresh  non-nil once it closed an item and is due a fresh session.
+:context-asked  non-nil once it was asked to checkpoint because its
+          context passed its :fresh-at-context.
 :heard    non-nil once its crew MCP program has been heard from.  A
           member whose tools never load looks just like one with
           nothing to do; see `ordo-crew--member-stuck'.
@@ -231,6 +243,34 @@ have members with the same name; ROOT tells them apart."
     (dolist (id dead) (remhash id ordo-crew--members))
     held))
 
+(defvar ordo-crew--sleepers nil
+  "Members asleep, as a list of (ROOT MEMBER . SPEC).
+SPEC is the :spec the member is started from again when it wakes; see
+`ordo-crew--maybe-sleep'.  In memory only: `ordo-crew-start-profile'
+rebuilds it after a restart of Emacs.")
+
+(defvar ordo-crew--wake-queue nil
+  "Wakes waiting for room under a profile's :max-awake, oldest first.
+Each is (ROOT MEMBER TIME . TEXTS): TIME is when it began to wait, and
+TEXTS the nudges it gets once it starts.")
+
+(defvar ordo-crew--failed-starts nil
+  "Alist of ((ROOT . MEMBER) . N): sessions of a fresh member that failed
+before finishing a turn, in a row.  From 2 on, only the human restarts
+it (see `ordo-crew-wake'): each start costs a brief's worth of tokens,
+and a member whose agent cannot start would otherwise restart every
+minute.")
+
+(defvar ordo-crew--wake-expected nil
+  "Alist of ((ROOT . MEMBER) . IDS): items a sleeping member is told about.
+They become its session's :expected when it wakes; see `ordo-crew--expect'.")
+
+(defun ordo-crew--asleep (member root)
+  "Return MEMBER of ROOT's entry in `ordo-crew--sleepers', or nil."
+  (let ((root (ordo-crew--normal-root root)))
+    (seq-find (lambda (e) (and (equal (car e) root) (equal (cadr e) member)))
+              ordo-crew--sleepers)))
+
 (defun ordo-crew-member-name (role root)
   "Return the member name for ROLE in the project at ROOT."
   (format "%s@%s" role (ordo-crew-project-name root)))
@@ -283,10 +323,11 @@ item can be checked against a member that has not started yet."
   "Return MEMBER's status in ROOT's crew.
 One of `working', `needs-you' (at a permission prompt), `limited'
 \(waiting inside a usage limit whose reset is still to come), `idle',
-`stuck' (see `ordo-crew--member-stuck') or `not-running'.  A session
-still starting is `idle': nudges wait for it either way."
+`stuck' (see `ordo-crew--member-stuck'), `asleep' (see
+`ordo-crew--maybe-sleep') or `not-running'.  A session still starting
+is `idle': nudges wait for it either way."
   (let ((session (ordo-crew-member-session member root)))
-    (cond ((not session) 'not-running)
+    (cond ((not session) (if (ordo-crew--asleep member root) 'asleep 'not-running))
           ((ordo-crew--limit-waiting session) 'limited)
           ((ordo-crew--member-stuck session) 'stuck)
           (t (pcase (ordo-session-status session)
@@ -472,11 +513,16 @@ and is `working' again now the prompt is answered."
     (ordo-crew--steer session texts)))
 
 (defun ordo-crew--turn-ended (session)
-  "Refresh SESSION if due now its turn has ended, else deliver its held nudges.
-A refresh carries the held nudges into the new session, so new work
-starts in a fresh context rather than at the end of the old one."
+  "Act on SESSION's member now its turn has ended.
+It sleeps when it has nothing to do (see `ordo-crew--maybe-sleep'), is
+refreshed when due, or is asked to checkpoint when its context is past
+its limit (see `ordo-crew--context-check'); otherwise its held nudges are
+delivered.  A refresh carries the held nudges into the new session, so
+new work starts in a fresh context rather than at the end of the old one."
   (ordo-crew--count-turn session)
-  (unless (ordo-crew--maybe-refresh session)
+  (unless (or (ordo-crew--maybe-sleep session)
+              (ordo-crew--maybe-refresh session)
+              (ordo-crew--context-check session))
     (ordo-crew--flush session)))
 
 ;;; Heard from, and acted on
@@ -484,6 +530,9 @@ starts in a fresh context rather than at the end of the old one."
 (defun ordo-crew--count-turn (session)
   "Count a finished turn of SESSION, and against each item it was told about."
   (ordo-crew--put session :turns (1+ (or (ordo-crew--get session :turns) 0)))
+  (setf (alist-get (cons (ordo-crew--get session :root) (ordo-crew--get session :member))
+                   ordo-crew--failed-starts nil t #'equal)
+        nil)
   (dolist (entry (ordo-crew--get session :expected))
     (when (cdr entry) (setcdr entry (1+ (cdr entry))))))
 
@@ -493,10 +542,15 @@ starts in a fresh context rather than at the end of the old one."
     (unless (cdr entry) (setcdr entry 0))))
 
 (defun ordo-crew--expect (member root id)
-  "Expect MEMBER of ROOT's crew to act on item ID it is about to be told about."
-  (when-let* ((session (ordo-crew-member-session member root)))
-    (ordo-crew--put session :expected
-                   (cons (cons id nil) (assoc-delete-all id (ordo-crew--get session :expected))))))
+  "Expect MEMBER of ROOT's crew to act on item ID it is about to be told about.
+A sleeping member's expectation waits for the session its wake starts."
+  (if-let* ((session (ordo-crew-member-session member root)))
+      (ordo-crew--put session :expected
+                     (cons (cons id nil) (assoc-delete-all id (ordo-crew--get session :expected))))
+    (when (ordo-crew--asleep member root)
+      (let ((key (cons (ordo-crew--normal-root root) member)))
+        (cl-pushnew id (alist-get key ordo-crew--wake-expected nil nil #'equal)
+                    :test #'equal)))))
 
 (defun ordo-crew--heard (actor root id)
   "Note a request from ACTOR of ROOT's crew, naming item ID or nil.
@@ -762,13 +816,20 @@ file name with a readable HISTORY.md in its directory, else the generic
 (defun ordo-crew--ensure-rule-review (root &optional time)
   "Give ROOT's lead its rule-review item for the ISO week of TIME (default now).
 Returns the item's id, or nil when no lead member of ROOT's crew is
-running.  The request id is the week, so a second call in the same week
-finds the item it made instead of creating another; see
+running or asleep.  The request id is the week, so a second call in the
+same week finds the item it made instead of creating another; see
 `ordo-crew-queue-find-request'."
   (let* ((session (seq-find (lambda (session)
                               (equal (plist-get (ordo-crew--get session :spec) :role) "lead"))
                             (ordo-crew--member-sessions root)))
-         (lead (and session (ordo-crew--get session :member)))
+         ;; A sleeping lead gets it too; the item is PENDING, so the
+         ;; watch tick wakes the lead for it.
+         (asleep (and (not session)
+                      (seq-find (lambda (e) (and (equal (car e) (ordo-crew--normal-root root))
+                                                 (equal (plist-get (cddr e) :role) "lead")))
+                                ordo-crew--sleepers)))
+         (lead (if session (ordo-crew--get session :member) (cadr asleep)))
+         (spec (if session (ordo-crew--get session :spec) (cddr asleep)))
         (request (format-time-string "rule-review-%G-W%V" time)))
     (when lead
       (or (ordo-crew-queue-find-request root "ordo" request)
@@ -778,11 +839,12 @@ finds the item it made instead of creating another; see
            :owner lead
            :request request
            :brief (format "Review the rules in %s, as your WEEKLY rule says."
-                          (ordo-crew--ledger (ordo-crew--get session :spec))))))))
+                          (ordo-crew--ledger spec)))))))
 
 (defun ordo-crew--watch ()
   "Warn once about each member that has become stuck, recovering it if allowed.
-First delivers nudges held by an idle member whose turn end was missed."
+First wakes each sleeping member that owns a PENDING or ACTIVE item, and
+delivers nudges held by an idle member whose turn end was missed."
   (let ((sessions (ordo-crew--member-sessions)))
     (dolist (root (ordo-crew--running-roots))
       (condition-case err (ordo-crew--ensure-rule-review root)
@@ -793,6 +855,18 @@ First delivers nudges held by an idle member whose turn end was missed."
             (require 'ordo-crew-gate)
             (ordo-crew-gate-tick root))
         (error (message "ordo-crew: gate for %s: %s" root (error-message-string err)))))
+    ;; Room can appear without an end: a cap raised, a member failed
+    ;; while its event was missed.
+    (dolist (root (ordo-crew--running-roots))
+      (condition-case err (ordo-crew--admit root)
+        (error (message "ordo-crew: waking %s: %s" root (error-message-string err)))))
+    ;; The backstop wake: an item written into the queue by hand, or a
+    ;; wake whose start failed.
+    (dolist (entry (copy-sequence ordo-crew--sleepers))
+      (condition-case err
+          (when (ordo-crew--owns-work-p (cadr entry) (car entry))
+            (ordo-crew-wake (cadr entry) (car entry)))
+        (error (message "ordo-crew: waking %s: %s" (cadr entry) (error-message-string err)))))
     (dolist (session sessions)
       (condition-case nil (ordo-crew--deliver-stranded session) (error nil))
       (let ((why (ordo-crew--member-stuck session))
@@ -832,9 +906,11 @@ with a `:check' profile; see `ordo-crew-gate'."
 
 (defun ordo-crew--notify (member root text &optional urgent)
   "Tell crew MEMBER of the project at ROOT TEXT if its session is running.
-URGENT is as for `ordo-crew--deliver'."
-  (when-let* ((session (ordo-crew-member-session member root)))
-    (ordo-crew--deliver session text urgent)))
+A sleeping member is woken, and gets TEXT after its brief; see
+`ordo-crew-wake'.  URGENT is as for `ordo-crew--deliver'."
+  (if-let* ((session (ordo-crew-member-session member root)))
+      (ordo-crew--deliver session text urgent)
+    (ordo-crew-wake member root (list text))))
 
 ;;; Session events
 
@@ -843,6 +919,10 @@ URGENT is as for `ordo-crew--deliver'."
   (condition-case nil
       (run-hook-with-args 'ordo-crew-session-changed-hook root)
     (error nil)))
+
+(defvar ordo-crew--restarting nil
+  "Non-nil while a member's session ends only to start again at once.
+Its place under :max-awake is its own, so no waiting wake is admitted.")
 
 (defun ordo-crew--on-event (session event entry)
   "Hook function: follow member SESSION through EVENT with ENTRY.
@@ -865,20 +945,41 @@ entry is input submitted, and an answered permission is logged."
                ('idle (if (ordo-session-last-entry session 'user)
                           (ordo-crew--turn-ended session)
                         (ordo-crew--introduce session)))
-               ('working (ordo-crew--steer-held session)))
+               ('working (ordo-crew--steer-held session))
+               ('failed (ordo-crew--failed session)
+                        (ordo-crew--admit root)))
              (ordo-crew--session-changed root))
             ('ended
              (remhash (ordo-session-id session) ordo-crew--members)
+             (unless ordo-crew--restarting (ordo-crew--admit root))
              (ordo-crew--session-changed root)))
         (error (message "ordo-crew: %s: %s" (ordo-session-title session)
                         (error-message-string err)))))))
 
 (add-hook 'ordo-session-events-functions #'ordo-crew--on-event)
 
+(defun ordo-crew--failed (session)
+  "Record SESSION's member asleep when its session failed and it was fresh.
+Otherwise a member a wake started would be neither running nor asleep,
+and no nudge or tick would start it again.  The nudges it held stay with
+the failed session and go to the next one; see
+`ordo-crew--take-dead-pending'."
+  (let ((spec (ordo-crew--get session :spec))
+        (root (ordo-crew--get session :root))
+        (member (ordo-crew--get session :member)))
+    (when (and (plist-get spec :fresh)
+               (not (ordo-crew-member-session member root)))
+      (when (zerop (or (ordo-crew--get session :turns) 0))
+        (cl-incf (alist-get (cons root member) ordo-crew--failed-starts 0 nil #'equal)))
+      (ordo-crew--record-asleep root member spec)
+      (ordo-crew--session-changed root))))
+
 (defun ordo-crew--running-roots ()
-  "Return the roots of every crew with a running member, most recent first."
-  (delete-dups (mapcar (lambda (session) (ordo-crew--get session :root))
-                       (ordo-crew--member-sessions))))
+  "Return the roots of every crew with a running member, most recent first.
+A crew whose members are all asleep still runs."
+  (delete-dups (append (mapcar (lambda (session) (ordo-crew--get session :root))
+                               (ordo-crew--member-sessions))
+                       (mapcar #'car ordo-crew--sleepers))))
 
 (defun ordo-crew--read-root (prompt)
   "Return a crew root, asking with PROMPT only when it is not obvious.
@@ -942,12 +1043,14 @@ See `ordo-crew--write-claude-settings' for the result."
       'written)))
 
 (cl-defun ordo-crew--start-member (root role &key name directory brief socket fresh
-                                        claude-settings backend model)
+                                        fresh-at-context claude-settings backend model)
   "Start crew member NAME (default ROLE) of ROOT's crew and return its session.
 The session runs in DIRECTORY (default ROOT) but acts on ROOT's queue.
 BRIEF overrides ROLE's brief.  SOCKET is the Emacs server to reach.
 FRESH non-nil gives the member a new session after each item it closes;
-see `ordo-crew--maybe-refresh'.  BACKEND and MODEL, else ROLE's :backend
+see `ordo-crew--maybe-refresh'.  FRESH-AT-CONTEXT, a number of tokens,
+asks the member to checkpoint once its context passes it; see
+`ordo-crew--context-check'.  BACKEND and MODEL, else ROLE's :backend
 and :model, choose the agent and its model.  CLAUDE-SETTINGS, else ROLE's
 :claude-settings, is merged into DIRECTORY's Claude settings when the
 member runs the \"claude\" backend; see
@@ -976,10 +1079,13 @@ be read; see `ordo-crew--start-refusal'."
                        (ordo-session-make-backend backend)
                        (ordo-crew--normal-root (or directory root))
                        member)))
+        ;; However it starts, it is no longer asleep.
+        (setq ordo-crew--sleepers (delq (ordo-crew--asleep member root) ordo-crew--sleepers))
         (puthash (ordo-session-id session)
                  (list :member member :root root
                        :spec (list :role role :name name :directory directory
                                    :brief brief :socket socket :fresh fresh
+                                   :fresh-at-context fresh-at-context
                                    :claude-settings claude-settings
                                    :backend backend-arg :model model)
                        :pending held :urgent nil :refresh nil :heard nil :turns 0
@@ -1019,25 +1125,39 @@ Records on ID what the member's session spent since its last close (see
 work (see `ordo-crew-queue-record-run'), then marks the member due
 a fresh context (see `ordo-crew--fresh-due')."
   (when-let* ((session (ordo-crew-member-session member root)))
-    ;; The agent's usage: `used' is the context in tokens, 0 when the
-    ;; agent sent none, and `cost' the session's cost so far.
-    (let* ((usage (ordo-session-usage-summary session))
-           (used (plist-get usage :used))
-           (cost (or (plist-get usage :cost) 0))
-           (spent (max 0 (- cost (or (ordo-crew--get session :cost-baseline) 0)))))
-      (ordo-crew--put session :cost-baseline cost)
-      (when (> spent 0)
-        (condition-case err
-            (ordo-crew-queue-record-usage root id spent (and (> used 0) used))
-          (error (message "ordo-crew: usage for %s not recorded: %s"
-                          id (error-message-string err)))))
-      (condition-case err
-          (ordo-crew-queue-record-run
-           root id (ordo-crew--brief-fingerprint (ordo-crew--get session :spec) root)
-           (ordo-session-model session))
-        (error (message "ordo-crew: brief and model for %s not recorded: %s"
-                        id (error-message-string err))))))
+    (ordo-crew--record-usage session id)
+    (condition-case err
+        (ordo-crew-queue-record-run
+         root id (ordo-crew--brief-fingerprint (ordo-crew--get session :spec) root)
+         (ordo-session-model session))
+      (error (message "ordo-crew: brief and model for %s not recorded: %s"
+                      id (error-message-string err)))))
   (ordo-crew--fresh-due member root))
+
+(defun ordo-crew--record-usage (session id)
+  "Record on item ID what SESSION spent since its member's last close.
+See `ordo-crew-queue-record-usage'.  The spend counts from now on."
+  ;; The agent's usage: `used' is the context in tokens, 0 when the
+  ;; agent sent none, and `cost' the session's cost so far.
+  (let* ((root (ordo-crew--get session :root))
+         (usage (ordo-session-usage-summary session))
+         (used (plist-get usage :used))
+         (cost (or (plist-get usage :cost) 0))
+         (spent (max 0 (- cost (or (ordo-crew--get session :cost-baseline) 0)))))
+    (ordo-crew--put session :cost-baseline cost)
+    (when (> spent 0)
+      (condition-case err
+          (ordo-crew-queue-record-usage root id spent (and (> used 0) used))
+        (error (message "ordo-crew: usage for %s not recorded: %s"
+                        id (error-message-string err)))))))
+
+(defun ordo-crew--record-spend (session)
+  "Record what SESSION spent since its last close on its member's ACTIVE item.
+Called before the session ends for a restart or for sleep, which would
+otherwise lose that spend.  Nothing is recorded without an ACTIVE item."
+  (when-let* ((item (ordo-crew--working-item (ordo-crew--get session :root)
+                                             (ordo-crew--get session :member))))
+    (ordo-crew--record-usage session (plist-get item :id))))
 
 (defun ordo-crew--fresh-due (member root)
   "Note that MEMBER of ROOT's crew closed an item.
@@ -1067,21 +1187,207 @@ items the member still owns with their checkpoints: Pi's reset to a
 handoff note.  Nudges SESSION was holding move to the new session.  When
 something blocks it, it stays due and the next turn end tries again.
 Returns the new session, or nil."
-  (when (and (ordo-crew--get session :refresh)
-             (ordo-crew--live-p session)
-             (not (ordo-crew--refresh-blocker session)))
+  (when-let* (((ordo-crew--get session :refresh))
+              ((ordo-crew--live-p session))
+              ((not (ordo-crew--refresh-blocker session)))
+              ;; A brief that can no longer be read would leave no session
+              ;; at all: keep this one, still due, with what it holds.
+              ((not (ordo-crew--refresh-refusal session))))
     (let ((spec (ordo-crew--get session :spec))
           (root (ordo-crew--get session :root))
           (held (ordo-crew--get session :pending)))
-      (ordo-session-end session)
-      (when-let* ((new (ordo-crew--start-member
-                        root (plist-get spec :role)
-                        :name (plist-get spec :name) :directory (plist-get spec :directory)
-                        :brief (plist-get spec :brief) :socket (plist-get spec :socket)
-                        :fresh t :claude-settings (plist-get spec :claude-settings)
-                        :backend (plist-get spec :backend) :model (plist-get spec :model))))
+      (ordo-crew--record-spend session)
+      (let ((ordo-crew--restarting t))
+        (ordo-session-end session))
+      (when-let* ((new (ordo-crew--start-spec root spec)))
         (ordo-crew--put new :pending held)
         new))))
+
+(defun ordo-crew--refresh-refusal (session)
+  "Why SESSION's member could not be started again now, or nil.
+See `ordo-crew--start-refusal'.  The reason is also said in the echo area."
+  (let* ((spec (ordo-crew--get session :spec))
+         (role (plist-get spec :role))
+         (why (ordo-crew--start-refusal
+               (ordo-crew--get session :member) role
+               (or (plist-get spec :brief) (plist-get (ordo-crew--role role) :brief)))))
+    (when why (message "ordo-crew: not refreshed: %s" why))
+    why))
+
+(defun ordo-crew--start-spec (root spec)
+  "Start the member SPEC describes in ROOT's crew; return its session, or nil.
+SPEC is a member's :spec, so a restart or a wake starts it as it was:
+with its own :fresh, :fresh-at-context, :backend, :model and
+:claude-settings."
+  (apply #'ordo-crew--start-member root (plist-get spec :role)
+         (cl-loop for key in '(:name :directory :brief :socket :fresh :fresh-at-context
+                               :claude-settings :backend :model)
+                  append (list key (plist-get spec key)))))
+
+;;; A fresh session at a context threshold
+
+(defun ordo-crew--context-check (session)
+  "Ask SESSION's member once to checkpoint, when its context is past its limit.
+The limit is the member's :fresh-at-context, in tokens.  Only a member
+that owns an ACTIVE item is asked, and only when nothing blocks a
+refresh.  The member is then due one, so its next turn end gives it a
+new session with its items and checkpoints in the intro (see
+`ordo-crew--maybe-refresh').  Owners once closed at a median of 119k
+tokens of context, with a tail past 500k, and every call re-reads it
+all.  Returns non-nil when it asked."
+  (let ((limit (plist-get (ordo-crew--get session :spec) :fresh-at-context))
+        (used (plist-get (ordo-session-usage-summary session) :used)))
+    (when (and (numberp limit) (> used limit)
+               (not (ordo-crew--get session :context-asked))
+               (not (ordo-crew--refresh-blocker session))
+               (ordo-crew--working-item (ordo-crew--get session :root)
+                                        (ordo-crew--get session :member)))
+      (ordo-crew--put session :context-asked t)
+      (ordo-crew--put session :refresh t)
+      (ordo-crew--deliver
+       session
+       (format (concat "Your context is %dk, over the crew's limit of %dk. "
+                       "Call crew_checkpoint on each item you are working on with exactly "
+                       "where you are and what is next, then end your turn. "
+                       "You will continue in a fresh session.")
+               (round used 1000) (round limit 1000)))
+      t)))
+
+;;; Sleeping members
+
+(defun ordo-crew--owns-work-p (member root)
+  "Non-nil when MEMBER owns a PENDING or ACTIVE item in ROOT's queue.
+A PARKED item does not count: it waits on the human, and the decision
+comes as a nudge."
+  (seq-some (lambda (item) (member (plist-get item :state) '("PENDING" "ACTIVE")))
+            (ordo-crew-queue-list root member)))
+
+(defun ordo-crew--record-asleep (root member spec)
+  "Record MEMBER of ROOT's crew asleep, to be started again from SPEC."
+  (let ((root (ordo-crew--normal-root root)))
+    (setq ordo-crew--sleepers
+          (cons (cons root (cons member spec))
+                (delq (ordo-crew--asleep member root) ordo-crew--sleepers)))))
+
+(defun ordo-crew--maybe-sleep (session)
+  "End SESSION and record its member asleep when it has nothing to do.
+Only a member started with :fresh-per-item whose crew tools have
+answered, with nothing blocking a refresh, no PENDING or ACTIVE item
+and no held messages.  A member whose tools never answered stays awake,
+so its stuck warning is seen.  Each session holds about 250 MB, and a
+full crew plus a build has run whistle out of memory.  A nudge wakes the
+member; see `ordo-crew-wake'.  Returns non-nil when it slept."
+  (let ((spec (ordo-crew--get session :spec))
+        (root (ordo-crew--get session :root))
+        (member (ordo-crew--get session :member)))
+    (when (and (plist-get spec :fresh)
+               (ordo-crew--get session :heard)
+               (ordo-crew--live-p session)
+               (not (ordo-crew--refresh-blocker session))
+               (zerop (ordo-crew--held session))
+               (not (ordo-crew--owns-work-p member root)))
+      (ordo-crew--record-spend session)
+      (ordo-crew--record-asleep root member spec)
+      (ordo-session-end session)
+      t)))
+
+(defun ordo-crew--max-awake (root)
+  "The :max-awake of ROOT's profiles, or nil when none sets it."
+  (seq-some (lambda (profile) (plist-get (cdr profile) :max-awake))
+            (ordo-crew--profiles-for-root root)))
+
+(defun ordo-crew--room-p (root)
+  "Non-nil when one more of ROOT's members may run under its :max-awake."
+  (let ((cap (ordo-crew--max-awake root)))
+    (or (null cap) (< (length (ordo-crew--member-sessions root)) cap))))
+
+(defun ordo-crew--queued (member root)
+  "Return MEMBER of ROOT's entry in `ordo-crew--wake-queue', or nil."
+  (seq-find (lambda (e) (and (equal (car e) root) (equal (cadr e) member)))
+            ordo-crew--wake-queue))
+
+(defun ordo-crew-wake (member root &optional texts now)
+  "Wake MEMBER of ROOT's crew, which is asleep, and give it TEXTS after its brief.
+TEXTS is a list of nudges.  The wake waits in `ordo-crew--wake-queue'
+with its TEXTS when there is no room under the profile's :max-awake, or
+when older wakes wait: they go first.  It starts when another member
+sleeps or ends, or at the watch tick.  The lead, and a wake with NOW
+non-nil (the human's, or the queue's own), start at once and count
+towards the cap.  A wake whose start fails stays in the queue, in its
+place, with its TEXTS.  A member whose session failed twice before
+finishing a turn (see `ordo-crew--failed-starts') only queues its TEXTS,
+until NOW is `human', which also clears the count.  Returns the new
+session, or nil."
+  (let* ((root (ordo-crew--normal-root root))
+         (entry (ordo-crew--asleep member root))
+         (queued (ordo-crew--queued member root))
+         (texts (append (cdddr queued) texts))
+         (key (cons root member)))
+    (when (eq now 'human)
+      (setf (alist-get key ordo-crew--failed-starts nil t #'equal) nil))
+    (cond
+     ;; Started some other way while its wake waited: it gets the texts.
+     ((null entry)
+      (when queued
+        (setq ordo-crew--wake-queue (delq queued ordo-crew--wake-queue))
+        (when-let* ((session (ordo-crew-member-session member root)))
+          (dolist (text texts) (ordo-crew--deliver session text))))
+      nil)
+     ((and (>= (alist-get key ordo-crew--failed-starts 0 nil #'equal) 2)
+           (not (eq now 'human)))
+      (if queued
+          (setcdr (cddr queued) texts)
+        (setq ordo-crew--wake-queue
+              (append ordo-crew--wake-queue (list (cl-list* root member (current-time) texts)))))
+      nil)
+     ((or now (equal (plist-get (cddr entry) :role) "lead")
+          (and (ordo-crew--room-p root)
+               (not (seq-find (lambda (e) (and (equal (car e) root) (not (eq e queued))))
+                              ordo-crew--wake-queue))))
+      (condition-case err
+          (when-let* ((session (ordo-crew--start-spec root (cddr entry))))
+            (setq ordo-crew--wake-queue (delq queued ordo-crew--wake-queue))
+            (ordo-crew--put session :pending (append (ordo-crew--get session :pending) texts))
+            (when-let* ((ids (alist-get key ordo-crew--wake-expected nil nil #'equal)))
+              (ordo-crew--put session :expected (mapcar #'list ids))
+              (setf (alist-get key ordo-crew--wake-expected nil t #'equal) nil))
+            (ordo-crew--session-changed root)
+            session)
+        (error
+         (if queued
+             (setcdr (cddr queued) texts)
+           (setq ordo-crew--wake-queue
+                 (append ordo-crew--wake-queue (list (cl-list* root member (current-time) texts)))))
+         (message "ordo-crew: %s did not wake: %s" member (error-message-string err))
+         nil)))
+     (queued (setcdr (cddr queued) texts) nil)
+     (t (setq ordo-crew--wake-queue
+              (append ordo-crew--wake-queue (list (cl-list* root member (current-time) texts))))
+        nil))))
+
+(defun ordo-crew--admit (root)
+  "Start the wakes waiting for ROOT's crew, oldest first, while there is room.
+A wake that does not start stops the rest, so none passes it."
+  (let ((root (ordo-crew--normal-root root)))
+    (catch 'done
+      (dolist (entry (seq-filter (lambda (e) (equal (car e) root)) ordo-crew--wake-queue))
+        (unless (and (ordo-crew--room-p root)
+                     (or (ordo-crew-wake (cadr entry) root nil t)
+                         ;; One only the human restarts does not hold back the rest.
+                         (>= (alist-get (cons root (cadr entry)) ordo-crew--failed-starts
+                                        0 nil #'equal)
+                             2)))
+          (throw 'done nil))))))
+
+(defun ordo-crew--wake-waits (root &optional minutes)
+  "ROOT's queued wakes that have waited MINUTES or longer, as (MEMBER . MINUTES).
+MINUTES defaults to `ordo-crew-stall-minutes'."
+  (let ((root (ordo-crew--normal-root root)) waits)
+    (dolist (e ordo-crew--wake-queue)
+      (let ((waited (/ (float-time (time-subtract nil (nth 2 e))) 60)))
+        (when (and (equal (car e) root) (>= waited (or minutes ordo-crew-stall-minutes)))
+          (push (cons (cadr e) (round waited)) waits))))
+    (nreverse waits)))
 
 ;;;###autoload
 (defun ordo-crew-start (root roles)
@@ -1137,7 +1443,8 @@ See `ordo-crew-queue-archive'.  The board still shows them."
 (defun ordo-crew--stop-blockers (root)
   "Why stopping ROOT's crew now would lose work, as a list of strings.
 A member mid-turn, at a permission prompt or holding queued messages loses
-them; an item still ACTIVE loses the session that was doing it."
+them, as does a wake waiting with messages; an item still ACTIVE loses the
+session that was doing it."
   (let (reasons)
     (dolist (session (ordo-crew--member-sessions root))
       (let ((name (ordo-crew--get session :member))
@@ -1147,6 +1454,12 @@ them; an item still ACTIVE loses the session that was doing it."
           ('working (push (format "%s is working" name) reasons)))
         (when (> held 0)
           (push (format "%s has %d queued message%s" name held (if (= held 1) "" "s")) reasons))))
+    (dolist (entry ordo-crew--wake-queue)
+      (when-let* (((equal (car entry) (ordo-crew--normal-root root)))
+                  (n (length (cdddr entry)))
+                  ((> n 0)))
+        (push (format "%s has %d queued wake message%s" (cadr entry) n (if (= n 1) "" "s"))
+              reasons)))
     (dolist (item (ordo-crew-queue-list root))
       (when (and (equal (plist-get item :state) "ACTIVE")
                  (not (equal (plist-get item :owner) "human")))
@@ -1158,7 +1471,8 @@ them; an item still ACTIVE loses the session that was doing it."
   "End every member session of the crew at ROOT; return how many ended.
 Refuses while stopping would lose work -- a member working, at a prompt or
 holding messages, or an item still ACTIVE -- and says which.  FORCE, the
-prefix argument, stops anyway.  The queue is untouched: a restarted crew
+prefix argument, stops anyway.  Its sleeping members and waiting wakes
+are forgotten.  The queue is untouched: a restarted crew
 picks up where its items say.  The ended sessions stay listed, and
 searchable, like any past session."
   (interactive (list (ordo-crew--read-root "Stop crew: ") current-prefix-arg))
@@ -1166,6 +1480,16 @@ searchable, like any past session."
         (sessions (ordo-crew--member-sessions root)))
     (when (and blockers (not force))
       (user-error "Not stopping the crew: %s (C-u to stop anyway)" (string-join blockers "; ")))
+    ;; Forgotten first, so no nudge wakes a stopped crew and no ending
+    ;; session admits a waiting wake.
+    (let ((root (ordo-crew--normal-root root)))
+      (setq ordo-crew--sleepers (seq-remove (lambda (e) (equal (car e) root)) ordo-crew--sleepers)
+            ordo-crew--wake-queue (seq-remove (lambda (e) (equal (car e) root))
+                                              ordo-crew--wake-queue)
+            ordo-crew--wake-expected (seq-remove (lambda (e) (equal (caar e) root))
+                                                 ordo-crew--wake-expected)
+            ordo-crew--failed-starts (seq-remove (lambda (e) (equal (caar e) root))
+                                                 ordo-crew--failed-starts)))
     (mapc #'ordo-session-end sessions)
     (ordo-crew--session-changed (ordo-crew--normal-root root))
     (when (called-interactively-p 'interactive)
@@ -1218,7 +1542,12 @@ unless FORCE (the prefix argument)."
   "Start every member of crew profile NAME that is not already running.
 See `ordo-crew-profiles'.  The whole profile is checked first:
 a missing directory, a missing or unreadable brief or protocol, or a
-member name used twice starts nothing.  Returns the sessions started."
+member name used twice starts nothing.  A :fresh-per-item member that
+owns no PENDING or ACTIVE item is recorded asleep instead of started: it
+would only sleep at its first turn end.  The lead starts first, and at
+once.  Any other member that owns such an item starts through a wake,
+so :max-awake holds (see `ordo-crew-wake').  Returns the sessions
+started."
   (interactive
    (list (completing-read "Crew profile: " (mapcar #'car ordo-crew-profiles) nil t)))
   (let* ((profile (or (assoc name ordo-crew-profiles)
@@ -1249,21 +1578,42 @@ member name used twice starts nothing.  Returns the sessions started."
     (when (ordo-crew--gated-p root)
       (require 'ordo-crew-gate)
       (ordo-crew-gate-config root))
-    (let ((socket (ordo-crew--server-socket)))
-      (delq nil (mapcar (lambda (spec)
-                          (ordo-crew--start-member
-                           root (plist-get spec :role)
-                           :name (plist-get spec :name)
-                           :directory (plist-get spec :directory)
-                           :brief (plist-get spec :brief)
-                           :socket socket
-                           :fresh (if (plist-member spec :fresh-per-item)
-                                      (plist-get spec :fresh-per-item)
-                                    (plist-get (cdr profile) :fresh-per-item))
-                           :claude-settings (plist-get spec :claude-settings)
-                           :backend (plist-get spec :backend)
-                           :model (plist-get spec :model)))
-                        specs)))))
+    (let ((socket (ordo-crew--server-socket))
+          (either (lambda (spec key)
+                    (if (plist-member spec key) (plist-get spec key)
+                      (plist-get (cdr profile) key)))))
+      (prog1
+          (delq nil (mapcar
+                     (lambda (spec)
+                       (let ((member (ordo-crew-member-name (ordo-crew--spec-name spec) root))
+                             (start (list :role (plist-get spec :role)
+                                          :name (plist-get spec :name)
+                                          :directory (plist-get spec :directory)
+                                          :brief (plist-get spec :brief)
+                                          :socket socket
+                                          :fresh (funcall either spec :fresh-per-item)
+                                          :fresh-at-context (funcall either spec :fresh-at-context)
+                                          :claude-settings (plist-get spec :claude-settings)
+                                          :backend (plist-get spec :backend)
+                                          :model (plist-get spec :model))))
+                         (cond
+                          ((ordo-crew-member-session member root)
+                           (ordo-crew--start-spec root start))
+                          ((and (plist-get start :fresh)
+                                (not (ordo-crew--owns-work-p member root)))
+                           (ordo-crew--record-asleep root member start)
+                           nil)
+                          ;; Other work goes through a wake, so a restart
+                          ;; of a busy crew keeps to :max-awake.
+                          ((and (not (equal (plist-get start :role) "lead"))
+                                (ordo-crew--owns-work-p member root))
+                           (ordo-crew--record-asleep root member start)
+                           (ordo-crew-wake member root))
+                          (t (ordo-crew--start-spec root start)))))
+                     ;; The lead first: it starts at once and counts.
+                     (append (seq-filter (lambda (spec) (equal (plist-get spec :role) "lead")) specs)
+                             (seq-remove (lambda (spec) (equal (plist-get spec :role) "lead")) specs))))
+        (ordo-crew--session-changed root)))))
 
 (defun ordo-crew--owner-candidates (root)
   "Return the members of ROOT's crew who can own an item, running ones first.

@@ -395,8 +395,9 @@ see each other.
   `:claude-settings`, `:backend` and `:model`. The last three override the
   role's own, so a member can run another agent or model and keep the role the
   gate and the weekly review look for.
-  `:fresh-per-item` (see "A fresh context per item") and `:stages` (see "The
-  board") may sit on the profile. The gate keys `:check` (an argv list),
+  `:fresh-per-item` (see "A fresh context per item"), `:fresh-at-context`,
+  `:max-awake` (see "Sleeping members") and `:stages` (see "The board") may
+  sit on the profile. The gate keys `:check` (an argv list),
   `:check-ignore` (path prefixes whose changes need no check), `:after-merge`
   (an argv run after a landing) and `:remote` (default `"origin"`) are
   described under "The gate".
@@ -476,6 +477,61 @@ Checkpoints make that safe: a member writes `crew_checkpoint` at each task
 boundary, so a restart (or a usage-limit cut-off) resumes from the last
 phase instead of re-reading a transcript. Off by default; a lead that keeps
 context across items should leave it off.
+
+## A fresh session at a context threshold
+
+`:fresh-per-item` bounds a member between items, not within one: owners
+once closed at a median of 119k tokens of context, with a tail past 500k.
+`:fresh-at-context N`, on a profile or one member (the member's wins), asks
+a member whose context (`ordo-session-usage-summary` `:used`) is over N
+tokens at a turn end, while it owns an ACTIVE item, to call
+`crew_checkpoint` on each item and end its turn. The ask goes once per
+session and marks the member due. At its next turn end the refresh above
+runs with the same blockers, so the new session gets its items and
+checkpoints from the intro. Before the old session ends, its spend since
+the last close is recorded on its ACTIVE item, as a close records it. A
+refresh starts the member from its own spec, so a member with only the
+threshold does not become fresh per item. The ask comes at a turn end
+only: a steer mid-turn would interrupt an edit.
+
+## Sleeping members
+
+Each Claude session holds about 250 MB, and checkers sit idle most of
+the time. A `:fresh-per-item` member sleeps at a turn end when nothing
+blocks a refresh, it owns no PENDING or ACTIVE item, it holds no messages
+and its crew tools have answered. Its session ends and the crew records it
+asleep, in memory, keyed by root. A PARKED item does not keep it awake: the
+decision comes as a nudge. `ordo-crew--notify` wakes a sleeper from its
+spec, and the text arrives after the brief. The watch tick wakes a sleeper
+that owns a PENDING or ACTIVE item, which covers an item written by hand
+and a wake whose start failed. `ordo-crew-start-profile` records an idle
+fresh member asleep instead of starting it, and `ordo-crew-stop` forgets
+the root's sleepers and waiting wakes. A member whose crew tools never
+answered stays awake, so its stuck warning is still seen.
+
+A fresh member whose session fails is recorded asleep again, so a nudge
+or the tick starts it; the nudges it held go to its next session. After
+two sessions in a row fail before finishing a turn, only RET in the crew
+list starts it again: each start costs a brief's worth of tokens. Its
+nudges wait in the wake queue, and health reads stalled with the count. A
+sleeping lead still gets its weekly rule review, and the tick wakes it for
+the item.
+
+`:max-awake N`, on a profile, caps how many of the crew's members run. A
+wake that would pass N, or that finds older wakes waiting, joins a
+first-in, first-out queue with its text. A member that sleeps, stops, ends
+or fails admits the head, and so does the watch tick. A refresh does not,
+because the slot is the refreshed member's. A head whose start fails keeps
+its place and holds back the rest. The lead and a member the human wakes
+with RET in the crew list start at once and count towards N.
+`ordo-crew-start-profile` starts the lead first and starts every other
+member that owns work through a wake, so a restart keeps to the cap.
+Health names a wake that has waited past `ordo-crew-stall-minutes`, and
+`ordo-crew-stop` refuses while a waiting wake holds messages. A refresh
+whose brief can no longer be read keeps the old session, still due.
+The crew list shows `asleep`, health does not count a sleeper as an owner
+that is not running, and a crew whose members are all asleep keeps its
+dot.
 
 ## Urgent messages: steering
 

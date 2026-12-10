@@ -21,7 +21,11 @@ Every member gets an `ordo-test-backend'."
             (,root (let ((d (expand-file-name "my-app/" (make-temp-file "crew-root" t))))
                      (make-directory d t) d))
             (ordo-session-directory (make-temp-file "crew-sessions" t))
-            (ordo-crew--members (make-hash-table :test #'equal)))
+            (ordo-crew--members (make-hash-table :test #'equal))
+            (ordo-crew--sleepers nil)
+            (ordo-crew--wake-queue nil)
+            (ordo-crew--wake-expected nil)
+            (ordo-crew--failed-starts nil))
        (cl-letf (((symbol-function 'ordo-crew--server-socket) (lambda () "/tmp/test-socket"))
                  ((symbol-function 'ordo-session-make-backend)
                   (lambda (_name) (make-ordo-test-backend))))
@@ -505,5 +509,108 @@ Call it after the status is set: a status change counts as activity."
           (setq ordo-crew--runs-cache (list (cons root (cons (time-subtract nil 5) nil))))
           (should (eq (car (ordo-crew-health root)) 'stalled)))
         (should (= scans 0))))))
+
+;;; Sleeping members (2026-12-09)
+
+(defmacro crew-list-test--asleep (root &rest body)
+  "A profile at ROOT whose owner-1 and owner-2 start asleep, :max-awake 1, for BODY."
+  (declare (indent 1))
+  `(let ((ordo-crew-profiles
+          `(("app" :root ,,root :fresh-per-item t :max-awake 1
+             :members ((:role "owner" :name "owner-1") (:role "owner" :name "owner-2"))))))
+     (ordo-crew-start-profile "app")
+     ,@body))
+
+(ert-deftest crew-list-shows-asleep-and-ret-wakes-the-member ()
+  "RET is the human asking for it: it starts at once, past :max-awake."
+  (crew-list-test--with root
+    (crew-list-test--asleep root
+      (ordo-crew--notify "owner-1@my-app" root "one")
+      (should (ordo-crew-member-session "owner-1@my-app" root))
+      (should (equal (assoc "owner-2@my-app" (crew-list-test--rows root))
+                     '("owner-2@my-app" asleep nil nil)))
+      (with-current-buffer (ordo-crew-list root)
+        (goto-char (point-min))
+        (should (search-forward "asleep" nil t))
+        (goto-char (point-min))
+        (search-forward "owner-2@my-app")
+        (ordo-crew-list-goto)
+        (let ((s (ordo-crew-member-session "owner-2@my-app" root)))
+          (should s)
+          (should (eq (window-buffer (selected-window)) (ordo-chat-buffer s))))
+        (should (= (length (ordo-crew--member-sessions root)) 2))))))
+
+(ert-deftest crew-health-a-sleeper-with-a-parked-item-is-not-stalled ()
+  (crew-list-test--with root
+    (crew-list-test--asleep root
+      (let ((id (ordo-crew-queue-create root "human" :title "Ask" :owner "owner-1@my-app")))
+        (ordo-crew-queue-claim root "owner-1@my-app" id)
+        (ordo-crew-queue-park root "owner-1@my-app" id "Which? (1) a; (2) b"))
+      (should (eq (ordo-crew-member-status "owner-1@my-app" root) 'asleep))
+      (should (equal (ordo-crew-health root) '(attention . "1 waiting on you"))))))
+
+(ert-deftest crew-an-all-asleep-crew-keeps-its-dot ()
+  (crew-list-test--with root
+    (setq ordo-crew--health-cache nil)
+    (crew-list-test--asleep root
+      (should-not (ordo-crew--member-sessions root))
+      (should (equal (ordo-crew--running-roots) (list root)))
+      (let ((dot (ordo-crew-status-segment)))
+        (should dot)
+        (should (eq (get-text-property 0 'face dot) 'ordo-crew-health-idle))))))
+
+(ert-deftest crew-review-health-names-a-wake-waiting-past-the-stall-time ()
+  "Finding 4: the human is told to press RET."
+  (crew-list-test--with root
+    (crew-list-test--asleep root
+      (ordo-crew--notify "owner-1@my-app" root "one")
+      (ordo-crew--notify "owner-2@my-app" root "two")
+      (should (equal (ordo-crew-health root) '(idle . "running, nothing open")))
+      (setf (nth 2 (car ordo-crew--wake-queue)) (time-subtract nil 1200))
+      (should (equal (ordo-crew-health root)
+                     '(attention . "owner-2@my-app has waited 20 min to wake; RET on it in the crew list starts it"))))))
+
+(defun crew-list-test--fail-start (root member)
+  "Fail MEMBER of ROOT's running session before it finishes a turn."
+  (ordo-session-set-status (ordo-crew-member-session member root) 'failed))
+
+(defmacro crew-list-test--failing (root &rest body)
+  "A fresh owner-1 at ROOT that owns work and failed to start twice, for BODY."
+  (declare (indent 1))
+  `(let ((ordo-crew-profiles
+          `(("app" :root ,,root :fresh-per-item t
+             :members ((:role "owner" :name "owner-1"))))))
+     (ordo-crew-queue-create ,root "human" :title "Job" :owner "owner-1@my-app")
+     (cl-letf (((symbol-function 'ordo-crew--archive-daily) #'ignore))
+       (ordo-crew-start-profile "app")
+       (crew-list-test--fail-start ,root "owner-1@my-app")
+       (ordo-crew--watch)
+       (crew-list-test--fail-start ,root "owner-1@my-app")
+       ,@body)))
+
+(ert-deftest crew-a-member-that-fails-to-start-twice-is-not-retried ()
+  (crew-list-test--with root
+    (crew-list-test--failing root
+      (ordo-crew--watch)
+      (ordo-crew--notify "owner-1@my-app" root "hello")
+      (should-not (ordo-crew-member-session "owner-1@my-app" root))
+      (should (equal (cdddr (car ordo-crew--wake-queue)) '("hello")))
+      (should (equal (ordo-crew-health root)
+                     '(stalled . "owner-1@my-app failed to start 2 times; RET on it in the crew list retries"))))))
+
+(ert-deftest crew-ret-retries-a-member-that-failed-to-start ()
+  (crew-list-test--with root
+    (crew-list-test--failing root
+      (should (equal (alist-get (cons root "owner-1@my-app") ordo-crew--failed-starts
+                                nil nil #'equal)
+                     2))
+      (ordo-crew--watch)
+      (should-not (ordo-crew-member-session "owner-1@my-app" root))
+      (with-current-buffer (ordo-crew-list root)
+        (goto-char (point-min))
+        (search-forward "owner-1@my-app")
+        (ordo-crew-list-goto))
+      (should (ordo-crew-member-session "owner-1@my-app" root))
+      (should-not ordo-crew--failed-starts))))
 
 ;;; test-ordo-crew-list.el ends here

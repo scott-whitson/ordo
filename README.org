@@ -485,6 +485,22 @@ each item it closes. Start one with ~M-x ordo-crew-start-profile~. Closed items
 move to an archive file after ~ordo-crew-archive-days~ (7), through
 ~ordo-crew-queue-archive~ and the ~ordo-crew-watch-mode~ timer.
 
+Three profile keys keep a crew's tokens and memory down. A member over
+~:fresh-at-context N~ tokens at a turn end, while it owns an ACTIVE item, is
+asked once to checkpoint its items and end its turn; at its next turn end it
+gets a new session with its items and checkpoints, and what the old session
+spent is recorded on the item. A ~:fresh-per-item~ member with no PENDING or
+ACTIVE item and no messages waiting sleeps at its turn end: its session ends,
+the crew list shows it ~asleep~, and a nudge, the watch tick or RET in the list
+wakes it, with the nudge after its brief. ~:max-awake N~ lets at most N of the
+crew's members run; another wake waits its turn and starts when one sleeps or
+ends, or at the watch tick, while the lead and a member you wake start at once.
+The health dot names a wake that has waited past ~ordo-crew-stall-minutes~, and
+~ordo-crew-stop~ refuses while a waiting wake holds messages. The first two keys
+work on a profile or a member (the member's wins); all three are off unless
+set. Sleep is kept in memory, so ~ordo-crew-start-profile~ rebuilds it after a
+restart of Emacs. The new variables need a restart of Emacs the first time.
+
 A role or a profile member can carry ~:claude-settings~, a plist of Claude Code
 settings such as ~(:autoMemoryEnabled :false :disableBundledSkills t)~. When a
 member that runs the ~claude~ backend starts in a directory other than the crew

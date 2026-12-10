@@ -45,6 +45,7 @@
     (limited "◔" "limited")
     (stuck "◌" "stuck")
     (ready "●" "ready")
+    (asleep "z" "asleep")
     (not-running "○" "not running"))
   "Icon and label for each member status.
 The `limited' label is completed with the reset time by
@@ -170,12 +171,15 @@ Returns the list buffer."
   (or (tabulated-list-get-id) (user-error "No crew row here")))
 
 (defun ordo-crew-list-goto ()
-  "Go to the session of the member on this row."
+  "Go to the session of the member on this row.
+A sleeping member is woken first, at once: the human asked for it.  That
+also retries one that failed to start; see `ordo-crew-wake'."
   (interactive)
   (let* ((row (ordo-crew-list--row-at-point))
          (member (plist-get row :member))
          (session (and (not (equal member "human"))
-                       (ordo-crew-member-session member ordo-crew-list--root))))
+                       (or (ordo-crew-member-session member ordo-crew-list--root)
+                           (ordo-crew-wake member ordo-crew-list--root nil 'human)))))
     (if session
         (pop-to-buffer (ordo-chat-open session))
       (user-error "%s has no running session; M-x ordo-crew-start" member))))
@@ -310,12 +314,16 @@ Set by `ordo-crew-board' when it loads; nil means no stages.")
 (defun ordo-crew-health (root &optional all-items)
   "Return the health of ROOT's crew as (STATE . REASON).
 STATE is, worst first:
-  `stalled'   a member is stuck (see `ordo-crew--member-stuck'),
-              an open item's owner is not running, an item's checkpoint
+  `stalled'   a member is stuck (see `ordo-crew--member-stuck'), a
+              member failed to start twice in a row (see
+              `ordo-crew--failed-starts'),
+              an open item's owner is not running (a sleeping one
+              is not orphaned), an item's checkpoint
               says a run is in progress and none is alive, or there is
               open work, no member is working and no run is alive;
   `attention' something waits on the human: a parked item, an item the
-              human owns, a member blocked on a prompt, or -- when no
+              human owns, a member blocked on a prompt, a wake queued
+              under :max-awake past `ordo-crew-stall-minutes', or -- when no
               member is working -- merged work at a stage the human owns;
   `limited'   a member waits inside a usage limit whose reset has not
               come (see `ordo-crew--limit-waiting'): nothing is wrong
@@ -341,6 +349,8 @@ REASON is one line saying why.  ALL-ITEMS is as for
                                        (seq-filter (lambda (r) (eq (plist-get r :status) 'blocked))
                                                    member-rows))))
          (limited (seq-filter (lambda (r) (eq (plist-get r :status) 'limited)) member-rows))
+         ;; A sleeping owner is not orphaned: a nudge or the watch tick
+         ;; wakes it, and its PARKED item waits on the human.
          (orphaned (seq-filter (lambda (r)
                                  (let ((owner (plist-get r :member)))
                                    (and (not (equal owner "human"))
@@ -378,6 +388,10 @@ REASON is one line saying why.  ALL-ITEMS is as for
                            (setq runs (ignore-errors (funcall ordo-crew-runs-function root)))
                            (funcall claimed-dead))))))
          (running (seq-remove (lambda (run) (member (car run) working)) runs))
+         (waits (ordo-crew--wake-waits root))
+         (failing (seq-filter (lambda (e) (and (equal (caar e) (ordo-crew--normal-root root))
+                                                (>= (cdr e) 2)))
+                              ordo-crew--failed-starts))
          (at-stage (and ordo-crew-waiting-function
                         (ignore-errors (funcall ordo-crew-waiting-function root)))))
     (cond
@@ -386,12 +400,23 @@ REASON is one line saying why.  ALL-ITEMS is as for
              (session (ordo-crew-member-session name root)))
         (cons 'stalled (format "%s %s" name (or (and session (ordo-crew--member-stuck session))
                                                  "is stuck")))))
+     (failing
+      (cons 'stalled (mapconcat (lambda (e)
+                                  (format "%s failed to start %d times; RET on it in the crew list retries"
+                                          (cdar e) (cdr e)))
+                                failing "; ")))
      (orphaned
       (cons 'stalled (format "%s is owned by %s, which is not running"
                              (funcall title (car orphaned)) (plist-get (car orphaned) :member))))
      (dead-run
       (cons 'stalled (format "%s: %s says a run is in progress, but none is alive"
                              (funcall title dead-run) (plist-get dead-run :member))))
+     (waits
+      (cons 'attention
+            (mapconcat (lambda (w)
+                         (format "%s has waited %d min to wake; RET on it in the crew list starts it"
+                                 (car w) (cdr w)))
+                       waits "; ")))
      ((and crew-work (not working) (not running) (not blocked) (not yours)
            (not limited))
       (cons 'stalled (format "%d open item%s and no member is working"
