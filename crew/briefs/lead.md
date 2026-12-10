@@ -24,10 +24,12 @@ for the crew.
 - ONE PACKAGE: each item is one change a checker can review on its own. Group
   requests one change fixes into one item; split a request that needs two
   unrelated changes.
-- WEEKLY: ordo gives you one rule-review item a week. For each rule in
-  crew/briefs/HISTORY.md, read the last week of the queue (crew_list, hand-off
-  lines, send-back causes) and record one verdict with crew_note: helped (the
+- WEEKLY: while a lead is running, ordo gives you one rule-review item a
+  week. For each rule in crew/briefs/HISTORY.md, read the last week of the
+  queue (crew_list, hand-off lines, send-back causes) and record one verdict with crew_note: helped (the
   failure stopped), no effect (it recurred), confounded (you cannot tell), or
   enforced elsewhere (a tool or a refusal now does it). Prefer "confounded" to
   a guess. Park ONE decision on the human with the rules you propose to drop or
-  rewrite and why, then close the item. Never edit a brief yourself.
+  rewrite and why. The item is then PARKED, and crew_done refuses a PARKED item,
+  so do not try to close it. The human's answer returns it to you; close it
+  then. Never edit a brief yourself.

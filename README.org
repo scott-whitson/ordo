@@ -33,6 +33,11 @@ exception to the "no internet" claim above. ~M-x ordo-reindex-all~ runs the buil
 as a subprocess, so Emacs stays usable while it fetches; the synchronous
 reindex, ~ordo-index-plan-census~ and ~ordo-eval-plan-sources~ wait for it.
 
+The crew gate also uses the network: it runs ~git fetch~ and ~git push~ against
+the profile's ~:remote~, and it runs the profile's ~:check~ and ~:after-merge~
+commands. A session sends its prompts through whatever network the configured
+agent uses.
+
 ** Data sources
 
 ordo indexes five kinds of source:
@@ -59,7 +64,10 @@ through a JSON tool interface; neither path generates prose.
   timing is consult's own, governed by ~consult-async-input-debounce~, which
   restarts the computation if a keystroke interrupts it. The marginalia
   annotation on each candidate says which arm actually produced it, so you can
-  see the keyword-only paint settle into the fused one. Requires ~consult~;
+  see the keyword-only paint settle into the fused one. ~M-RET~
+  (~ordo-search-to-buffer~) sends the whole candidate set to the results
+  buffer. Nothing is computed for the first 3 characters
+  (~consult-async-min-input~). Requires ~consult~;
   ordo loads and works without it, minus this command.
 + ~M-x ordo-search-show~ :: the same search rendered into ~*ordo-search*~, where
   ~TAB~ expands a document to every passage that matched, ~g~ re-runs and ~s~
@@ -78,7 +86,12 @@ picked the default.
 ~bin/ordo~ exposes ~search~, ~scopes~, ~stats~, ~preview~, ~lifecycle~, and
 ~mcp~ to anything outside Emacs, through ~emacsclient~ and the running daemon
 -- so the database stays warm and there is no second index process to babysit.
-Symlink it onto ~PATH~:
+The daemon is the dedicated serving daemon of ~ordo-serve.el~, reached as
+~emacsclient -s ordo~. Start it as ~emacs -Q --init-directory ~/.config/emacs
+--fg-daemon=ordo -L <checkout> -l ordo-serve~; it needs a ~config.eld~ in
+place. An ordinary Emacs daemon is reached only when ~ORDO_SOCKET~ is set to
+the empty string. Elsewhere in this file, "the ~ordo~ daemon" means this one.
+Symlink ~bin/ordo~ onto ~PATH~:
 
 #+begin_src sh
 ln -s /path/to/ordo/bin/ordo ~/.local/bin/ordo
@@ -98,6 +111,9 @@ combination is rejected rather than broadened silently. ~--path-prefix~ takes
 an *absolute* path, because stored paths are absolute: a relative prefix is
 refused rather than answered with an empty result set that reads as "no such
 document".
+~search~, ~preview~ and ~lifecycle~ also take ~--limit N~, and ~search~ takes
+~--arm keyword|fused|exact~. Without ~--json~, the output is plain text that
+~bin/ordo~ formats with ~jq~.
 
 ~mcp~ starts a local stdio MCP server. It exposes the same five read-only
 operations -- search, preview, scopes, stats, and lifecycle -- to an MCP
@@ -107,9 +123,10 @@ that provider's network behavior; the
 keyword arm skips embedding calls. See [[file:docs/mcp.md][docs/mcp.md]] for
 the configuration example and the retrieved-data trust boundary.
 
-Exit status is 0 on success, 1 on error, and 2 specifically when the Emacs
-daemon is not running -- the one failure mode this transport has that the
-in-Emacs commands do not.
+Exit status is 0 on success, 1 on error, 2 when the Emacs daemon is not
+running, and 3 when the daemon is running but gave no answer within
+~ORDO_TIMEOUT~ seconds (default 30). A value of ~ORDO_TIMEOUT~ that is not a
+positive integer is an error.
 
 There is deliberately no ~ask~ verb. A caller that wants prose already has its
 own model; ordo's job here is retrieval.
@@ -188,11 +205,18 @@ of the buffer:
   An agent that cannot take a steer has its turn cancelled, and the text is sent
   next.
 - ~C-c C-c~ cancels the running turn.
-- ~TAB~ on a tool call expands or collapses its output or diff.
+- ~TAB~ moves to the next item (~ordo-chat-next-item~), and ~n~ and ~p~ move
+  between items on the transcript. ~RET~ or mouse-1 on a tool call's fold
+  indicator expands or collapses its output or diff.
+- ~C-c C-p~ opens the permission menu, ~C-<tab>~ cycles the mode, ~C-c C-m~
+  sets the mode, ~C-c C-t~ the thought level, ~C-c C-s~ a config option and
+  ~C-c C-o~ switches to the other buffer. ~r~ quotes the region, and ~+~, ~-~
+  and ~0~ scale an image.
 - ~y~ allows a permission request once, ~!~ allows it from now on, and ~C-c C-c~
   rejects it, on the request's card. The keys work only on that line; typing
-  them in the prompt inserts the letters. ~ordo-chat-permission-mode~ is a menu
-  with ~y~, ~!~, ~n~, ~v~ and ~q~.
+  them in the prompt inserts the letters. ~ordo-chat-permission-mode~ is a
+  global minor mode that opens the transient menu ~ordo-chat-permission-menu~,
+  with ~y~, ~!~, ~n~, ~v~ (only when the request has diffs) and ~q~ (Defer).
 - When an agent asks a question, ~ordo-chat-elicit-mode~ shows its options as
   numbered choices in the minibuffer once its chat buffer is selected: type a
   number to pick one, or type your own answer instead. ~C-c C-e~ answers a
@@ -206,8 +230,12 @@ of the buffer:
 
 *** Configuration
 
-Five settings in ~~/.config/ordo/config.eld~ choose the agents. They are read as
-data, like the rest of that file, and their variables are
+Five settings in ~config.eld~ choose the agents. The file is ~$ORDO_CONFIG~
+when that is set, otherwise ~$XDG_CONFIG_HOME/ordo/config.eld~ (usually
+~~/.config/ordo/config.eld~). It also takes ~:index-plan~,
+~:enabled-collections~, ~:scopes~ and ~:embedding~, and an unknown or duplicate
+key is an error. The five settings are read as data, like the rest of that
+file, and their variables are
 ~ordo-session-backends~, ~ordo-session-default-backend~,
 ~ordo-session-project-backends~, ~ordo-session-mcp-servers~ and
 ~ordo-session-default-modes~.
@@ -289,7 +317,11 @@ machine where that matters.
 
 ~RET~ on a ~done~ or ~failed~ session, including one loaded from the database
 after a restart, starts its agent again. If the agent offers ACP
-~session/load~, ordo replays the stored conversation into the chat. Otherwise
+~session/load~, ordo replays the stored conversation into the chat.
+~ordo-chat-session-restore-verbosity~ (default ~minimal~) decides how much of
+the replay is drawn: ~minimal~, ~last~, ~first-last~ or ~full~. With ~minimal~
+and an agent that can load a session but not resume one, ordo uses
+~first-last~. Otherwise
 it stops the agent and opens the saved transcript read-only.
 
 A resume never shortens the stored transcript. When the replay holds at least
@@ -351,14 +383,26 @@ computes every number.
 | changes a line of a non-test =.el= file that names an ~ert-~ symbol,  | ~needs-you~ |
 | ~kill-emacs~ or ~noninteractive~                                      |             |
 
+A proposal that names a file outside root ~ordo*.el~, ~README.org~ and the
+directories ~test/~, ~bin/~, ~docs/~ and ~crew/~ is ~refused~ ("outside the gated
+tree"), as is an empty diff or a diff header ordo cannot parse. A proposal is
+~gated-out~ when bubblewrap is not installed, when the byte-compile or test
+gate fails, when the diff does not apply, or when the score arms disagree. A
+proposal that regresses the score is ~rejected~ ("the baseline wins N of M
+folds"), one whose score run fails is ~crashed~, and one that passes every
+gate with nothing for you to read is ~accepted~.
+
 A ~needs-you~ proposal runs every gate, then waits for your approval. A gate
 process that runs longer than 30 minutes is killed, and the proposal is
 ~gated-out~.
 
 On a proposal in the chat buffer, ~RET~ shows the diff, ~a~ approves a
 ~needs-you~ proposal, and ~A~ applies an accepted or approved one. ~A~ works
-only while the session is idle and no other proposal is being applied, and
-refuses when the checkout has uncommitted changes to the proposal's files. It
+only while the session is idle and no other proposal is being applied. It
+refuses when the checkout has uncommitted changes to the proposal's files, and
+when the checkout's HEAD is not the commit that was gated ("The checkout moved
+since this proposal was gated; end another turn to gate it again"). The checkout
+is ~ordo-self-repository~, by default the one ordo was loaded from. ~A~
 then:
 
 1. applies the diff to the checkout with ~git apply --index~;
@@ -414,7 +458,10 @@ instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the
 
 A claim is refused when the member's working directory is not on the item's
 recorded base: a dirty tree, a HEAD that does not descend from it, or a branch
-that is gone. A refused claim means the member stops and parks the item on you,
+that is gone. A role in ~ordo-crew-clean-claim-roles~ (default ~("check")~) is
+exempt from the dirty-tree case, because a checker reads other people's
+uncommitted work. A claim is also refused for a directory that is not a git
+repository and for one that lacks the recorded base commit. A refused claim means the member stops and parks the item on you,
 with a question whose numbered options are to put the workspace back on the
 base and have it re-claim, or to cancel the item -- it does not work in the
 tree and leave the item pending with its work done. Your answer returns the
@@ -431,6 +478,13 @@ is not offered an MCP server that cannot start: when the ordo daemon is
 absent, or ~ordo~ is not on ~PATH~, the retrieval server is left out and said
 once, instead of every member's first turn carrying a failed server.
 
+A profile also takes ~:root~, ~:members~ (each with ~:role~, ~:name~ and
+~:directory~, and optionally ~:backend~ and ~:model~, which override the role's
+so a member can run another model and keep its role) and ~:fresh-per-item~, which gives a member a new session after
+each item it closes. Start one with ~M-x ordo-crew-start-profile~. Closed items
+move to an archive file after ~ordo-crew-archive-days~ (7), through
+~ordo-crew-queue-archive~ and the ~ordo-crew-watch-mode~ timer.
+
 A role or a profile member can carry ~:claude-settings~, a plist of Claude Code
 settings such as ~(:autoMemoryEnabled :false :disableBundledSkills t)~. When a
 member that runs the ~claude~ backend starts in a directory other than the crew
@@ -445,13 +499,27 @@ A profile with ~:check~, the command that checks the project (a list such as
 ~("make" "test")~), gets a gate. When the checkers have closed work and the crew
 has been quiet for ~ordo-crew-gate-quiet-minutes~, ~ordo-crew-watch-mode~ merges
 the ready branches into a worktree under ~ordo-crew-directory~, runs the check
-once, and parks one bundle on you. ~ordo-crew-decide~ approves it, and the push
-to the remote trunk happens inside that decision; one approval covers the
-bundle. The gate cuts and checks bundles only while a member of the crew runs.
+once, and parks one bundle on you. ~ordo-crew-decide~ approves it. The decision
+text must begin with ~1~ or ~2~, or with ~approve~, ~retry~ or ~landed~ for
+(1), or ~reject~ or ~close~ for (2); anything else parks the bundle again with
+"Not understood". When the remote trunk has not moved, the push to it happens
+inside that decision, and one approval covers the bundle. When the remote trunk
+moved by landing time, the gate re-cuts the bundle (merges, checks and parks it
+again) and asks again. The gate cuts and checks bundles only while a member of the crew runs.
 Your decision on a bundle is acted on when you take it, crew running or not; one
-that a restart cut short is acted on at the next tick. ~M-x ordo-crew-gate~ cuts
-a bundle at once. A branch that fails the
-check goes back to its builder. ~:check-ignore~ lists path prefixes that need no
+that a restart cut short is acted on at the next tick. ~M-x ordo-crew-gate~
+advances the open bundle, or cuts one at once when none is open; with nothing
+ready it says "Nothing is waiting for the gate". A bundle of one item that
+fails the check goes back to its builder. A failing bundle of several items
+first has the check run on bare trunk, then ~git bisect run~ over the merges,
+then the culprit alone. Only the culprit goes back to its builder, and the
+bundle is cut again without it. A failure that shows only in combination, or a
+trunk that fails by itself, parks on you with "(1) run it again; (2) reject
+the bundle". A branch that has gone back more than ~ordo-crew-max-returns~ (4)
+times, or one the gate made itself, goes to you instead. In a decision on an
+~:after-merge~ failure, (2) closes the bundle instead of rejecting it, and the
+commits that command made become the branch ~gate/after-<bundle>~ and a ready
+item. ~:check-ignore~ lists path prefixes that need no
 check, ~:after-merge~ is a command that runs after a landing, and ~:remote~
 (default ~origin~) names the remote. The gate never moves a branch in your
 checkout: it catches up on your next pull. When the remote refuses the push, or
@@ -500,6 +568,12 @@ arm fails rather than returning a worse answer. This is a property of
 the SQLite library the running Emacs was built against, not of Emacs
 itself -- ~sqlite-open~ followed by =SELECT sqlite_version();= reports
 it -- so check it if an old distribution's Emacs is in play.
+
+The package also requires ~llm~ 0.18.1, ~async~ 1.9.8 and ~transient~ 0.13.5.
+Some features need more programs: ~consult~ (optional) for ~M-x ordo-search~;
+~bwrap~ for the self-improvement gate, without which every proposal is
+~gated-out~; ~jq~ for ~ordo crew-mcp~, which exits with an error without it;
+and ~systemd-run~ (optional) for the gate's checks.
 
 *** Vector search extension
 
@@ -661,11 +735,18 @@ describe *this* machine, not yours:
  ("emacs"       . "~/.config/emacs")
  ("claude"      . "~/.claude")
  ("agent-shell" . "~/.agent-shell")
+ ("pi"          . "~/.pi/agent")
+ ("pi-lens"     . "~/.pi/agent/npm/node_modules/pi-lens/skills")
+ ("pi-intercom" . "~/.pi/agent/npm/node_modules/pi-intercom/skills")
+ ("pi-subagents" . "~/.pi/agent/npm/node_modules/pi-subagents/skills")
+ ("sessions"    . ordo-session-directory)
  ("mail"        . "~/.mail"))
 
 ;; ordo-index-plan defaults to (note: no "mail"):
 (("vault" . org) ("home" . file) ("emacs" . file)
- ("claude" . file) ("agent-shell" . file)
+ ("claude" . file) ("agent-shell" . file) ("pi" . file)
+ ("pi-lens" . file) ("pi-intercom" . file) ("pi-subagents" . file)
+ ("sessions" . file)
  ("nix options" . nixopt) ("hm options" . hmopt)
  ("builtin manuals" . info))
 #+end_src
@@ -908,7 +989,8 @@ enumerates the names instead of making a caller guess. ~stats~ reports corpus
 counts, provenance, per-collection indexing times, and freshness states.
 ~lifecycle~ is read-only: it reports drift and structural leftovers but never
 deletes or reindexes anything. Exit status 2 means the Emacs daemon is not
-running; status 1 is an ordinary command error.
+running; status 3 means it did not answer within ~ORDO_TIMEOUT~; status 1 is an
+ordinary command error.
 
 The JSON surface is deliberately retrieval-only. An external agent is already
 the component that can synthesize prose, while ordo supplies local evidence and
@@ -1214,5 +1296,8 @@ the same reason an empty walk is never pruned.
 ORDO_VEC0_PATH=/path/to/vec0.so ./test/run.sh
 #+end_src
 
-This runs every ERT suite under ~test/~ and exits non-zero if any
-suite fails.
+This byte-compiles every ~ordo*.el~ file, with any ~Warning:~ failing the run,
+then runs every ERT suite under ~test/~ and exits non-zero if any suite fails.
+It also fails a suite that touches the default database or crew directory. A
+suite without vec0 skips and still exits 0, unless ~ORDO_REQUIRE_VEC0=1~ is set;
+then any skip fails the run.

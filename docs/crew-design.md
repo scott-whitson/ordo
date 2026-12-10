@@ -86,10 +86,10 @@ once is not supported.)
 #+TODO: PENDING ACTIVE PARKED | DONE HANDED CANCELED
 * ACTIVE Validate the mapping against the live schema   :crew:
 :PROPERTIES:
-:CREW_ID:   c-0930-0912-3f2a
+:CREW_ID:   c-0930-091233-3f2a
 :OWNER:     owner@my-app
 :FROM:      human
-:PARENT:    c-0929-1843-9b1c
+:PARENT:    c-0929-184301-9b1c
 :EVIDENCE:  notes/mapping-options.md
 :REF:       ISSUE-13
 :BASE:       10ab4f3
@@ -144,7 +144,8 @@ Rules:
   is held to the same commit the owner was. `crew_claim` is refused when the
   tree of the claiming member's own directory (its profile `:directory`,
   else the root) is dirty, its HEAD does not descend from `:BASE:`, or
-  `:BASE_BRANCH:` is gone: each of those would start the work somewhere other
+  `:BASE_BRANCH:` is gone, the directory is not a git repository, or it lacks the
+  recorded base commit: each of those would start the work somewhere other
   than where its brief says. Descending is allowed, because another item's
   work landing moves HEAD forward and that is ordinary flow. The refusal names what disagreed and leaves the item
   `PENDING`, so it can be claimed once the workspace is back on that base. A
@@ -196,21 +197,24 @@ says it once. A host that has the daemon keeps the server.
 
 - `CREW_AGENT` — this member's identity (`owner@my-app`)
 - `CREW_PROJECT` — the project root
-- the Emacs server socket to reach
+- `CREW_EMACS_SOCKET` — the Emacs server socket to reach; unset or empty means
+  emacsclient's default
+- `CREW_EMACSCLIENT` — the client command, default `emacsclient`
 
 Tools:
 
 | Tool | Effect |
 |---|---|
-| `crew_mine`, `crew_list` | Items I own / all items in this project |
-| `crew_show(id)` | One item: brief, properties, log |
-| `crew_create(title, brief, owner, evidence?, ref?, parent?, request_id?, allow_duplicate_ref?)` | New item for any member, or `human` |
+| `crew_mine`, `crew_list` | My open items / all open items in this project (`PENDING`, `ACTIVE`, `PARKED`), as summaries without `brief`, `log` or `evidence` |
+| `crew_show(id)` | One item, open or closed: id, title, state, owner, from, parent, evidence, ref, status, branch, checkpoint, question, decision, brief, log |
+| `crew_create(title, brief, owner, evidence?, ref?, status?, branch?, parent?, request_id?, allow_duplicate_ref?, urgent?)` | New item for any member, or `human` |
 | `crew_claim(id)` | `PENDING → ACTIVE` |
 | `crew_note(id, text)` | Append a log line |
-| `crew_handoff(id, to, summary, brief, request_id?)` | Close mine as `HANDED`; open a new item for `to` |
+| `crew_handoff(id, to, summary, brief, status?, branch?, request_id?)` | Close mine as `HANDED`; open a new item for `to` |
 | `crew_checkpoint(id, text)` | Replace the item's one-line `:CHECKPOINT:`; logged |
-| `crew_park(id, question, evidence)` | `→ PARKED` on `human` |
-| `crew_done(id, reason, canceled?)` | `→ DONE` (owner), or `CANCELED` (owner, creator or human), cascading to open children |
+| `crew_stage(id, stage, evidence, status?)` | Record that the item's work reached a stage; the owner or the human, in any state |
+| `crew_park(id, question, evidence?, status?)` | `→ PARKED` on `human` |
+| `crew_done(id, reason, canceled?, status?, branch?)` | `→ DONE` (owner), or `CANCELED` (owner, creator or human), cascading to open children |
 
 **Request ids.** `crew_create` and `crew_handoff` carry a `request_id`; the
 MCP program supplies a UUID when the agent gives none. The same id from the
@@ -227,13 +231,15 @@ same work, and package 29 was claimed twice on 2026-09-28. A child of that
 item (`parent`, a lead splitting it) and `allow_duplicate_ref` are allowed;
 a hand-off closes its source before it opens the new item.
 
-**The hand-off line.** The crew's protocol (`briefs/protocol.md`, sent after
+**The hand-off line.** The crew's protocol (`crew/briefs/protocol.md`, sent after
 every member's brief; `ordo-crew-protocol`) makes agent-to-agent text
 one line of fields: `ITEM <id> | <STATE> | branch … | sha … | tests … |
 next: …`. The protocol brief states the same rule for a refused claim, and
 `crew_handoff` to another member refuses a summary that is not in
 that shape (`ordo-crew-handoff-format`; nil turns it off) and the
-refusal shows the shape, so the agent sends it again in it. A rule the tool
+refusal shows the shape, so the agent sends it again in it. A checker in a
+crew with a gate also gets `crew/briefs/check-gated.md`, appended to its
+brief. A rule the tool
 holds costs no prompt and survives a model that drifts; seven briefs once
 carried their own copies of the protocol, and the copies drifted apart. A
 summary for the human is prose and is never checked.
@@ -266,7 +272,11 @@ fixed table, and dispatches.
 
 - The actor is always `CREW_AGENT` from the MCP process environment, never a
   field in the request.
-- Only an item's owner may claim, hand off, park or close it.
+- Only an item's owner may claim, hand off, park or close it. `crew_handoff`
+  works only from `ACTIVE`, and an owner closes an item as `DONE` only from
+  `PENDING` or `ACTIVE`, so an owner cannot hand off or close a `PARKED` item:
+  the human's answer returns it first. The creator or the human may cancel an
+  item in any open state, `PARKED` included.
 - `to` must be a member of this project's crew, or `human`.
 - Every call is logged in the item.
 
@@ -274,14 +284,19 @@ fixed table, and dispatches.
 agent with shell access can call `emacsclient` itself — as it already can with
 agent-shell today.
 
-**Errors** — Emacs unreachable, unknown item, not the owner, bad arguments —
-return as MCP tool errors with a plain message, so the agent can see why and
-correct itself.
+**Errors.** An error raised inside Emacs (unknown item, not the owner, bad
+arguments) returns as an MCP tool error with a plain message, so the agent can
+see why and correct itself. An unreachable Emacs, or one that does not answer
+within `CREW_RPC_TIMEOUT`, returns a JSON-RPC protocol error, code -32603
+"Could not reach Emacs: ...", and the session continues. A `CREW_RPC_TIMEOUT`
+that is not a positive number is an error at startup.
 
 ## Sessions
 
-`ordo-crew-roles` maps each role to a brief (file or string) and an
-agent-shell config maker (default: Claude Code). Any ACP agent that accepts MCP
+`ordo-crew-roles` maps each role to a plist: `:brief` (a file or a string),
+`:backend` (a name in `ordo-session-backends`, default
+`ordo-session-default-backend`; the shipped roles set `"claude"`), and
+optionally `:model` and `:claude-settings`. Any ACP agent that accepts MCP
 servers works.
 
 **`ordo-crew-start`** — pick a directory (a project root, or a worktree
@@ -313,10 +328,11 @@ started, whether or not another member of the crew is live.
 nothing has to reach for `ordo-session-end` and wonder afterwards whether
 the crew still thinks the member runs. `ordo-crew-stop` ends them all.
 
-**Restart and fork.** agent-shell's restart and fork reuse a member's config.
-A restarted session — nobody else holds the identity — is adopted again. A fork
-made while the member is still running is left untracked, so there is never a
-second owner.
+**Restart.** `ordo-crew-restart-profile` stops the crew of a profile and starts
+it again, for a change members see only at startup: a brief, the MCP tool's
+schema or a member's directory. It refuses as `ordo-crew-stop` does, unless
+forced with the prefix argument. The crew has no code to restart or fork a
+single session and adopt it again.
 
 Project rules (build, test, conventions) come from the repository's own
 `AGENTS.md`/`CLAUDE.md`, not from crew. The shipped briefs are generic.
@@ -339,11 +355,9 @@ with id c-… for the rest." A decision nudge carries the question it answers.
   and the held nudges move across, so new work starts in a fresh context.
   The watch tick delivers nudges an idle member still holds, in case a turn
   end never reached the buffer.
-- **Idle session with an empty input:** `agent-shell-insert` with `:submit t
-  :no-focus t`.
-- **Idle session whose input is not empty** (a human is mid-draft): queue it
-  instead. `agent-shell-insert` appends at the end of the input and would submit
-  the draft with it.
+- **Idle session:** the text goes at once through `ordo-session-send`,
+  whatever the input holds. Nothing queues for a non-empty input. A draft
+  blocks only a fresh-context refresh.
 - **No such session:** the item waits `PENDING`; `ordo-crew-start` tells
   each member what it already owns when it starts.
 
@@ -377,11 +391,20 @@ see each other.
   carry project-specific instructions without the package knowing the project.
   A role not in `ordo-crew-roles` is allowed when the member has its own
   `:brief` (the example's `gate`).
+- `:members` entries take `:role`, `:name`, `:directory`, `:brief`,
+  `:claude-settings`, `:backend` and `:model`. The last three override the
+  role's own, so a member can run another agent or model and keep the role the
+  gate and the weekly review look for.
+  `:fresh-per-item` (see "A fresh context per item") and `:stages` (see "The
+  board") may sit on the profile. The gate keys `:check` (an argv list),
+  `:check-ignore` (path prefixes whose changes need no check), `:after-merge`
+  (an argv run after a landing) and `:remote` (default `"origin"`) are
+  described under "The gate".
 - **Membership** of a profiled crew is `human` plus the members of every
   profile with that root (a one-lane dry-run profile is usually a subset of
   the full one); hand-offs and new items may target any of them.
 
-**`ordo-crew-start-profile`** starts every member of a profile that is
+**`ordo-crew-start-profile`** (`M-x`) starts every member of a profile that is
 not already running. `ordo-crew-start` is unchanged: a crew without a
 profile behaves exactly as before, every member in the root.
 
@@ -414,18 +437,24 @@ the item's `STATUS` property. The package never writes one itself -- it runs no
 model -- so a row with no status shows the reason or summary of its latest
 event instead. The human can rewrite any row's sentence from the board.
 
-**Each item may record its branch.** The same tools take an optional `branch`,
-stored as `BRANCH` and carried across hand-offs. With a branch, the board asks
+**Each item may record its branch.** `crew_create`, `crew_handoff` and
+`crew_done` take an optional `branch` (`crew_park` does not), stored as `BRANCH` and carried across hand-offs. With a branch, the board asks
 git whether it has reached the crew's trunk (`:trunk` in a profile, otherwise
 `ordo-crew-trunk`, default `main`).
 
-**Stages, later.** A crew will be able to declare further stages -- some
-recorded by a member or the human with evidence (`crew_stage`), some answered
-by a project-supplied check that runs in the background, never in a status bar
-render -- each owned by a role or the human. The health dot then reads grey
-only when nothing waits at a stage the human owns. Stages show; they never
-act: a board with a deploy button is where a project's risk would creep into a
-shared package.
+**Stages.** A crew may declare further stages after the merge, through
+`ordo-crew-stages` or a profile's `:stages`. Each stage is a plist with a
+`:name`, an `:owner` (a member name or `human`, default `human`) and an
+optional `:check`. Without `:check`, a stage is reached when a member or the
+human records it with evidence (`crew_stage`, or `s` on the board). A `:check`
+is a shell command run in the crew root that prints a commit, or a function of
+the root that returns one; the work has reached the stage when its commit is an
+ancestor of that one. Checks run in the background, never in a status bar
+render, and `ordo-crew-check-minutes` (5) sets how long an answer is trusted.
+The board shows each stage as a column. The health dot reads `attention` when
+merged work waits at a stage the human owns, and grey only when nothing does.
+Stages show; they never act: a board with a deploy button is where a project's
+risk would creep into a shared package.
 
 ## A fresh context per item
 
@@ -501,17 +530,17 @@ and stage checks never run in the redraw.
 **Stuck is its own state** because the failure is invisible from inside
 agent-shell. Measured 2026-09-30: a gate's turn ended at 22:10, the end never
 reached its buffer, and the buffer read "busy" until 07:49 -- with two of the
-human's decisions queued behind it and the dot green. A member busy and
-silent past `ordo-crew-stall-minutes`, or idle with a queue an
-interrupt paused, is stuck. The watcher warns once per episode, in the echo
+human's decisions queued behind it and the dot green. A member is stuck when
+it is busy and silent past `ordo-crew-stall-minutes`, or idle after a usage
+limit that has since reset, or its crew tools never answered, or it left an
+item it was told about untouched (see below). A queue that an interrupt
+paused is not a stuck branch: `ordo-crew--deliver-stranded` sends it. The watcher warns once per episode, in the echo
 area as well as `*Warnings*`. Recovery (opt-in) is the two steps that fixed
 it by hand -- interrupt, then resume the queue -- and only when messages are
 waiting, never at a permission prompt, since an interrupt rejects the prompt.
 Messages the crew holds count as waiting. An interrupted member is also
 told its last action may not have finished, so it checks git status and its
 checkpoint rather than taking a cut-off commit or test run as done.
-It reads two of agent-shell's internal state keys; `make api-check` fails if
-they are renamed.
 
 **Two more kinds of stuck need the human, not recovery** (from a review of
 HKUDS/AutoSwarm, 2026-10-30, whose rule is "native submission does not
@@ -529,6 +558,11 @@ prove that a model has answered"):
   `ordo-crew-ack-turns`, while the member is idle and has no other
   item `ACTIVE` -- an owner working A over several turns may leave B -- it
   is stuck. Cancel notices are not expected; closed items are forgotten.
+
+**Stalled has more causes than a stuck member.** The dot also reads red when
+an open item's owner is not running, when an item's checkpoint matches
+`ordo-crew-run-claim-regexp` and no run is alive, and when open work exists
+with no member working and nothing waiting on the human.
 
 **Waiting inside a usage limit is its own member state** (`limited`).
 A member whose last answer or notice is the agent's usage-limit error,
@@ -564,6 +598,16 @@ updates `refs/remotes/<remote>/*` when it fetches and the worktree records
 under `.git/worktrees/`. It never moves a branch or a file in the human's
 checkout.
 
+An item is ready for the gate when it is `DONE`, its owner's profile role is
+`check`, its done reason has a `sha` that names a commit on the item's `BRANCH`
+property, and that commit is not yet on the trunk or on `<remote>/<trunk>`.
+Only the `branch` argument sets `BRANCH`, so an item whose `branch` was never
+given is never ready, without a message. A conflict, a failed check or a
+rejection hands the item back to its builder. It goes to the human instead
+when the branch has gone back more than `ordo-crew-max-returns` times or the
+builder is `gate`. A failed bundle with one item is handed back without
+bisecting.
+
 A bundle is a queue item from `gate`, owned by the human, with its state kept
 in `GATE_*` properties. `GATE_STATE` is one of `merge`, `check`, `trunk`,
 `bisect`, `alone`, `await`, `land`, `stranded` or `after`. The other
@@ -576,9 +620,10 @@ stopped on an error, which "(1)" repeats). A closed item carries `GATE_READY`
 orders a bundle and times the quiet period) and `GATE_LANDED`.
 
 Files live in `gate/<queue file name>/` under `ordo-crew-directory`: `tree/`
-is the worktree, `runs/<bundle>-<run>/` holds the `output`, `exit` and
-`boot_id` files of one run, and `cache.eld` maps a check command, a trunk sha
-and a set of branch shas to an exit code. The cache can be deleted at any time.
+is the worktree, `runs/<bundle>-<run>/` holds the `output`, `exit`,
+`boot_id` and `summary.txt` files of one run, and each entry of `cache.eld`
+is (key exit-code run-dir), where the key is a check command, a trunk sha and
+a set of branch shas. The cache can be deleted at any time.
 
 `ordo-crew-watch-mode` calls `ordo-crew-gate-tick` for each running crew with a
 gate. A tick reads the queue and changes it only through the queue writers, so
@@ -597,10 +642,28 @@ question. A bundle in `merge` repeats
 the merge. A bundle in `land` resumes landing, which fetches first and does
 not push a head the remote already has.
 
+## The weekly rule review
+
+`ordo-crew--ensure-rule-review` gives a running lead the item "Weekly rule
+review YYYY-Www", created by the actor `ordo` with the request id
+`rule-review-<ISO week>`. Its brief names `crew/briefs/HISTORY.md`. The crew
+creates it when a lead starts and on every watch tick, and it creates nothing
+when no lead is running, so the lead brief's WEEKLY rule holds only while a
+lead runs. The watch tick runs only under `ordo-crew-watch-mode`.
+
+## Archiving
+
+`ordo-crew-archive-days` (7) moves a closed item to `<queue>-archive.org` once
+its last log line is older than that. An item stays while an open item shares
+its ref (or its id, when it has no ref), and a `GATE_READY` item stays until it
+has `GATE_LANDED`. `ordo-crew-watch-mode` archives once a day. The board reads
+the archive too.
+
 ## Human commands
 
 | Command | Does |
 |---|---|
+| `ordo-crew-gate` | Advance the open gate bundle, or cut one at once, ignoring the quiet period; says "Nothing is waiting for the gate" when nothing is ready |
 | `ordo-crew-new` | Create an item for a member: title, brief, optional evidence |
 | `ordo-crew-decide` | Answer a `PARKED` item: evidence opened alongside, the item's numbered options offered as completions, free text allowed |
 | `ordo-crew-open` | Open the project's queue file |
@@ -624,17 +687,24 @@ own status display use the function and hook instead. `PARKED` items appear in
 | `ordo-crew-directory` | `(locate-user-emacs-file "ordo-crew/")` |
 | `ordo-crew-roles` | `lead`, `owner`, `check` with shipped briefs, Claude Code |
 | `ordo-crew-run-regexp`, `ordo-crew-run-claim-regexp` | `nil`; a project's long run and the checkpoint that claims one |
-| `ordo-crew-protocol` | the package's `briefs/protocol.md`, sent after every brief |
+| `ordo-crew-protocol` | the package's `crew/briefs/protocol.md`, sent after every brief |
 | `ordo-crew-handoff-format` | the protocol's line of fields; nil turns the check off |
 | `ordo-crew-max-returns` | `4`; times a branch may return to one member before the human decides; nil never checks |
 | `ordo-crew-ack-turns` | `2`; turns a member may leave told-about work untouched; nil never checks |
 | `ordo-crew-log-permissions` | `t`; log each answered permission on the member's working item |
+| `ordo-crew-archive-days` | `7`; days a closed item stays in the queue; nil never archives |
+| `ordo-crew-stall-minutes` | `10`; minutes a busy member may be silent before it is stuck |
+| `ordo-crew-auto-recover` | `nil`; the watcher recovers a stuck member with messages waiting |
+| `ordo-crew-trunk` | `"main"`; the branch the work merges into, unless the profile sets `:trunk` |
+| `ordo-crew-stages`, `ordo-crew-check-minutes` | `nil`; stages after the merge, unless the profile sets `:stages` / `5`; minutes a stage check's answer is trusted |
+| `ordo-crew-clean-claim-roles` | `("check")`; roles whose claim is not refused for a dirty tree |
+| `ordo-crew-gate-quiet-minutes` | `10`; minutes the crew must be quiet before the gate cuts a bundle |
 
 ## Packaging
 
 GPLv3, like agent-shell. Standard package header with `Package-Requires`;
-byte-compile-clean and `checkdoc`-clean, as MELPA review expects. `make check`
-runs byte-compilation, checkdoc and every test. README with install, a
+byte-compile-clean, as MELPA review expects. The gate is `bash test/run.sh`,
+which byte-compiles the package and runs every test. README with install, a
 five-minute walkthrough, and the settings.
 
 ## Tests
@@ -643,9 +713,9 @@ five-minute walkthrough, and the settings.
 |---|---|
 | Queue | ERT on temporary files: create, claim, hand off, park, decide, done. The log only grows; only the owner may act; a hand-off creates a linked item; parking requires a question; unknown ids error clearly |
 | RPC | Only known tools; actor from the environment never the request; malformed JSON returns a clean error, not a backtrace |
-| MCP program | `unittest` with piped JSON and `emacsclient` stubbed: handshake, tool list, each tool's call-through, unreachable Emacs → tool error |
-| Sessions and nudges | ERT with agent-shell stubbed: buffer naming, MCP attachment with the right identity, brief sent; busy session queued; non-empty input queued, not submitted |
-| agent-shell API | A test that the agent-shell functions crew relies on still exist |
+| MCP program | ERT in `test/test-ordo-crew-mcp.el`: handshake, tool list, each tool's call-through, unreachable Emacs → protocol error |
+| Sessions and nudges | ERT with the session layer stubbed: buffer naming, MCP attachment with the right identity, brief sent; busy session held until its turn ends |
+| No agent-shell | `test/test-ordo-no-agent-shell.el` checks that no root `ordo*.el` requires agent-shell, acp or shell-maker |
 | Acceptance | One real task end to end: create → claim → hand off → park → decide → done |
 
 ## Alternatives considered

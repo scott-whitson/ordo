@@ -45,8 +45,8 @@ The adapter exposes five read-only tools:
 - `ordo_scopes` — enumerate named scopes and their current sizes.
 - `ordo_stats` — report corpus counts, collection provenance, indexing times,
   and freshness states.
-- `ordo_lifecycle` — report missing files, stale/absent freshness, phantom
-  sources, and orphan rows. This is an inspection report only; it does not
+- `ordo_lifecycle` — report missing files (checked for sources of kind `file`
+  only), stale/absent freshness, phantom sources, and orphan rows. This is an inspection report only; it does not
   delete, reindex, or mutate anything.
 
 The normal workflow is:
@@ -61,17 +61,37 @@ ordo ships two stdio MCP servers through the same `bin/ordo` shim.
 
 | | `ordo mcp` | `ordo crew-mcp` |
 |---|---|---|
-| Tools | five, read-only | the eleven `crew_*` tools, which write |
+| Tools | five, read-only | the eleven `crew_*` tools: `crew_mine`, `crew_list` and `crew_show` read; `crew_create`, `crew_claim`, `crew_note`, `crew_handoff`, `crew_checkpoint`, `crew_stage`, `crew_park` and `crew_done` write |
 | Emacs it reaches | the `ordo` daemon socket (`ORDO_SOCKET` overrides) | the interactive Emacs, through `CREW_EMACS_SOCKET` when set, otherwise emacsclient's default |
 | Registered | in every harness | injected per crew member session, never globally |
 
 They stay apart because indexed text is input. A document that reaches a
 model through `ordo_search` can carry instructions, so the surface that serves
-it must not hold a tool that mutates anything. The crew tools (`crew_claim`,
-`crew_handoff`, `crew_done`) write the work queue, so they live behind a second
+it must not hold a tool that mutates anything. The eight crew tools that write
+(`crew_create`, `crew_claim`, `crew_note`, `crew_handoff`, `crew_checkpoint`,
+`crew_stage`, `crew_park`, `crew_done`) change the work queue, so they live behind a second
 server that only crew members receive. The crew's queue lives in the
 interactive Emacs, which is why `ordo crew-mcp` cannot use the `ordo` daemon.
 `ordo crew-mcp` needs `jq` on `PATH` and exits with an error without it.
+
+`ordo crew-mcp` reads these environment variables:
+
+- `CREW_AGENT` and `CREW_PROJECT`: the member and the project. They never come
+  from a message.
+- `CREW_EMACS_SOCKET`: the socket of the Emacs that runs the crew.
+- `CREW_EMACSCLIENT`: the client command, default `emacsclient`.
+- `CREW_RPC_TIMEOUT`: seconds to wait for Emacs on each call, default `30`. A
+  value that is not a positive number is an error at startup, with exit
+  status 1.
+
+When Emacs is unreachable or does not answer within `CREW_RPC_TIMEOUT`, the
+server answers that request with `-32603` and the message `Could not reach
+Emacs: ...`, using the request's id (a notification gets no answer), and the
+session continues. A timeout is the only case it retries, once: it sends
+`crew_mine`, `crew_list`, `crew_show`, `crew_create` and `crew_handoff` again
+and no other tool. For the two creating tools the server first sets a
+generated `request_id`, so the second send finds the item the first one made.
+Errors raised inside Emacs come back as tool errors, as in `ordo mcp`.
 
 ## Trust boundary
 
@@ -107,7 +127,9 @@ Every payload has an integer `schema_version` field, currently `1`
 (`ordo-tool-schema-version`). It changes when a field is removed, renamed, or
 changes type. Adding a field does not change it, so a caller must ignore fields
 it does not know. `initialize` reports the package version (the `Version:`
-header of `ordo.el`) as `serverInfo.version`.
+header of `ordo.el`) as `serverInfo.version`, fixes `protocolVersion` at
+`"2024-11-05"`, and declares only the `tools` capability. The server also
+answers `ping` and `tools/list`.
 
 Fields shown as `T|null` are JSON `null` when ordo has no value; they are never
 omitted. Arrays are always arrays, empty rather than `null`.
@@ -115,7 +137,8 @@ omitted. Arrays are always arrays, empty rather than `null`.
 ### `ordo_search`
 
 Input: `query` (string, required); `scope` (string, a name from
-`ordo_scopes`; default: the enabled collections); `limit` (integer ≥ 1;
+`ordo_scopes`; default: the enabled collections, reported in the output `scope`
+field as the string `"default"`); `limit` (integer ≥ 1;
 default `ordo-search-limit`); `arm` (`"keyword"`, `"fused"` or `"exact"`;
 default `"fused"`); `filters` (object with any of `collections`, `kinds`,
 `tags`, each a non-empty array of strings, and `path_prefix`, an absolute
@@ -255,6 +278,8 @@ dispatcher, such as no daemon; it answers that call's id with `-32603` first.
 A busy daemon fails only the one request, as above.
 
 - `ORDO_TIMEOUT`: seconds to wait for the daemon on each call, default `30`.
+  A value that is not a positive integer is rejected with exit status 1
+  before any call.
   It needs coreutils `timeout`; without it calls wait indefinitely.
 - `ORDO_SOCKET`: the daemon's server socket name or path, passed to
   `emacsclient -s`. Unset, it is `ordo`, the serving daemon that

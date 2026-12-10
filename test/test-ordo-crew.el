@@ -1412,6 +1412,34 @@ ANSWER `cancelled' ends the turn with the request unanswered."
       (ordo-crew--start-member root "owner" :directory wt)
       (should-not (file-exists-p (crew-test--settings-file wt))))))
 
+(ert-deftest crew-a-member-model-overrides-its-role ()
+  (crew-main-test--with root
+    (let* ((ordo-crew-roles '(("check" :brief "b" :backend "claude")))
+           (ordo-crew-profiles
+            `(("p" :root ,root
+               :members ((:role "check" :name "check-1" :model "sonnet")
+                         (:role "check" :name "check-2"))))))
+      (let ((sessions (ordo-crew-start-profile "p")))
+        (should (equal (ordo-session-model (nth 0 sessions)) "sonnet"))
+        (should-not (ordo-session-model (nth 1 sessions)))
+        ;; The spec keeps the model, which is what a fresh-per-item restart reads.
+        (should (equal (plist-get (ordo-crew--get (nth 0 sessions) :spec) :model)
+                       "sonnet"))))))
+
+(ert-deftest crew-a-member-backend-overrides-its-role ()
+  (crew-main-test--with root
+    (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
+           (made nil)
+           (ordo-crew-roles `(("owner" :brief "b" :backend "pi"
+                               :claude-settings (:autoMemoryEnabled :false)))))
+      (cl-letf (((symbol-function 'ordo-session-make-backend)
+                 (lambda (name) (push name made) (make-ordo-test-backend))))
+        (ordo-crew--start-member root "owner" :directory wt :backend "claude")
+        (should (equal made '("claude")))
+        (should (eq (plist-get (crew-test--read-json (crew-test--settings-file wt))
+                               :autoMemoryEnabled)
+                    :false))))))
+
 ;;;; The weekly rule review
 
 (defconst crew-test--week-50 (encode-time '(0 0 12 9 12 2026 nil nil t))

@@ -80,8 +80,8 @@ Each element is (NAME . PLIST).  PLIST has :root, the crew's project
 root (it names the queue and the @PROJECT of every member), and
 :members, a list of member plists: :role, and optionally :name
 \(default: the role), :directory (default: the root) and :brief (a file
-name or the brief text, overriding the role's) and :claude-settings
-\(overriding the role's).  :fresh-per-item t, on
+name or the brief text, overriding the role's), :claude-settings, :backend
+and :model (each overriding the role's).  :fresh-per-item t, on
 the profile or a member (the member's wins), gives that member a new
 session after each item it closes; see `ordo-crew--maybe-refresh'.
 
@@ -929,12 +929,13 @@ See `ordo-crew--write-claude-settings' for the result."
       'written)))
 
 (cl-defun ordo-crew--start-member (root role &key name directory brief socket fresh
-                                        claude-settings)
+                                        claude-settings backend model)
   "Start crew member NAME (default ROLE) of ROOT's crew and return its session.
 The session runs in DIRECTORY (default ROOT) but acts on ROOT's queue.
 BRIEF overrides ROLE's brief.  SOCKET is the Emacs server to reach.
 FRESH non-nil gives the member a new session after each item it closes;
-see `ordo-crew--maybe-refresh'.  CLAUDE-SETTINGS, else ROLE's
+see `ordo-crew--maybe-refresh'.  BACKEND and MODEL, else ROLE's :backend
+and :model, choose the agent and its model.  CLAUDE-SETTINGS, else ROLE's
 :claude-settings, is merged into DIRECTORY's Claude settings when the
 member runs the \"claude\" backend; see
 `ordo-crew--write-claude-settings'.  Nudges a failed session of the member
@@ -952,7 +953,8 @@ be read; see `ordo-crew--start-refusal'."
                             member role (or brief (plist-get (ordo-crew--role role) :brief)))))
         (user-error "%s" refusal))
       (let* ((plist (ordo-crew--role role))
-             (backend (or (plist-get plist :backend) ordo-session-default-backend))
+             (backend-arg backend)
+             (backend (or backend (plist-get plist :backend) ordo-session-default-backend))
              (settings (or claude-settings (plist-get plist :claude-settings)))
              (written (and (equal backend "claude")
                            (ordo-crew--write-claude-settings (or directory root) root settings)))
@@ -965,13 +967,14 @@ be read; see `ordo-crew--start-refusal'."
                  (list :member member :root root
                        :spec (list :role role :name name :directory directory
                                    :brief brief :socket socket :fresh fresh
-                                   :claude-settings claude-settings)
+                                   :claude-settings claude-settings
+                                   :backend backend-arg :model model)
                        :pending held :urgent nil :refresh nil :heard nil :turns 0
                        :expected nil :cost-baseline 0 :last-activity (current-time))
                  ordo-crew--members)
         (setf (ordo-session-mcp-servers session)
               (append ordo-session-mcp-servers (list (ordo-crew--mcp-server member root socket))))
-        (setf (ordo-session-model session) (plist-get plist :model))
+        (setf (ordo-session-model session) (or model (plist-get plist :model)))
         (when-let* ((why (alist-get written
                                     '((skipped-root . "it runs in the crew root")
                                       (skipped-malformed . ".claude/settings.local.json is not a JSON object")
@@ -1062,7 +1065,8 @@ Returns the new session, or nil."
                         root (plist-get spec :role)
                         :name (plist-get spec :name) :directory (plist-get spec :directory)
                         :brief (plist-get spec :brief) :socket (plist-get spec :socket)
-                        :fresh t :claude-settings (plist-get spec :claude-settings))))
+                        :fresh t :claude-settings (plist-get spec :claude-settings)
+                        :backend (plist-get spec :backend) :model (plist-get spec :model))))
         (ordo-crew--put new :pending held)
         new))))
 
@@ -1243,7 +1247,9 @@ member name used twice starts nothing.  Returns the sessions started."
                            :fresh (if (plist-member spec :fresh-per-item)
                                       (plist-get spec :fresh-per-item)
                                     (plist-get (cdr profile) :fresh-per-item))
-                           :claude-settings (plist-get spec :claude-settings)))
+                           :claude-settings (plist-get spec :claude-settings)
+                           :backend (plist-get spec :backend)
+                           :model (plist-get spec :model)))
                         specs)))))
 
 (defun ordo-crew--owner-candidates (root)

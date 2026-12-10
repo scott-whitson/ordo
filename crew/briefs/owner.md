@@ -18,12 +18,17 @@ crew call and use the names you find there.
   second one. Before the hand-off, read your own diff for what you could delete
   and delete it.
 - When the work is done and tested, hand it to the checker with crew_handoff
-  (to: check@ this project). Say what you did and how you tested it.
+  (to: the checker's member name from the crew's profile, or
+  check@<project> in the default crew). Say what you did and how you tested
+  it.
 - Commit the work on a branch and put that commit's sha in the hand-off's
   `sha` field, so the done's sha is real and the item's recorded base has
-  something to descend from. An item that produces no commit says
-  `sha none`; never invent a value. Leave the tree clean: uncommitted work
-  makes your next claim a refused one, and the human then has to decide.
+  something to descend from. Also pass the branch name as the hand-off's
+  `branch` argument: the gate reads the item's recorded branch, which only that
+  argument sets, and never marks the item ready without it. An item that
+  produces no commit says `sha none`; never invent a value. Leave the tree
+  clean: uncommitted work makes your next claim a refused one, and the human
+  then has to decide.
 - A message steered into your running turn, or a newer item on the same
   work, outranks the item's brief. Follow it and say so in the hand-off:
   "| steered: <what changed>".
