@@ -745,16 +745,30 @@ nothing is running."
              (eq (ordo-session-status session) 'idle))
     (ordo-crew--flush session)))
 
+(defun ordo-crew--ledger (spec)
+  "The HISTORY.md the lead started from SPEC should review.
+It is the one beside the lead's brief when that brief is an absolute
+file name with a readable HISTORY.md in its directory, else the generic
+`crew/briefs/HISTORY.md' of this package."
+  (let* ((brief (or (plist-get spec :brief)
+                    (plist-get (ordo-crew--role (plist-get spec :role)) :brief)))
+         (own (and (stringp brief) (file-name-absolute-p brief)
+                   (expand-file-name "HISTORY.md"
+                                     (file-name-directory (expand-file-name brief))))))
+    (if (and own (file-readable-p own))
+        own
+      (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))))
+
 (defun ordo-crew--ensure-rule-review (root &optional time)
   "Give ROOT's lead its rule-review item for the ISO week of TIME (default now).
 Returns the item's id, or nil when no lead member of ROOT's crew is
 running.  The request id is the week, so a second call in the same week
 finds the item it made instead of creating another; see
 `ordo-crew-queue-find-request'."
-  (let ((lead (seq-some (lambda (session)
-                          (and (equal (plist-get (ordo-crew--get session :spec) :role) "lead")
-                               (ordo-crew--get session :member)))
-                        (ordo-crew--member-sessions root)))
+  (let* ((session (seq-find (lambda (session)
+                              (equal (plist-get (ordo-crew--get session :spec) :role) "lead"))
+                            (ordo-crew--member-sessions root)))
+         (lead (and session (ordo-crew--get session :member)))
         (request (format-time-string "rule-review-%G-W%V" time)))
     (when lead
       (or (ordo-crew-queue-find-request root "ordo" request)
@@ -764,8 +778,7 @@ finds the item it made instead of creating another; see
            :owner lead
            :request request
            :brief (format "Review the rules in %s, as your WEEKLY rule says."
-                          (expand-file-name "crew/briefs/HISTORY.md"
-                                            ordo-crew--package-dir)))))))
+                          (ordo-crew--ledger (ordo-crew--get session :spec))))))))
 
 (defun ordo-crew--watch ()
   "Warn once about each member that has become stuck, recovering it if allowed.

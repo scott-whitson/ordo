@@ -533,9 +533,10 @@ properties need a restart of Emacs the first time.
 
 The briefs carry review rules proven on an earlier crew, and
 ~crew/briefs/HISTORY.md~ records why each rule exists. Once a week the lead gets
-one item to review that file, created when the lead starts and by
-~ordo-crew-watch-mode~ while it runs, records a verdict per rule, and parks proposed
-changes on you; it never edits a brief itself.
+one item to review that file, or the ~HISTORY.md~ beside the lead's own brief
+file when it has one. The item is created when the lead starts and by
+~ordo-crew-watch-mode~ while it runs. The lead records a verdict per rule and
+parks proposed changes on you; it never edits a brief itself.
 
 ** Models
 

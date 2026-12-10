@@ -1524,4 +1524,29 @@ ANSWER `cancelled' ends the turn with the request unanswered."
       (should id)
       (should (equal (plist-get (ordo-crew-queue-get root id) :owner) "boss@my-app")))))
 
+(defun crew-test--review-brief (brief &optional history)
+  "Start a lead with BRIEF; return the rule-review item's brief.
+HISTORY non-nil also creates HISTORY.md beside a lead.md in a temp dir,
+and BRIEF is then that file."
+  (crew-main-test--with root
+    (let* ((dir (file-name-as-directory (make-temp-file "crew-ledger" t)))
+           (file (expand-file-name "lead.md" dir)))
+      (write-region "lead brief" nil file)
+      (when history (write-region "ledger" nil (expand-file-name "HISTORY.md" dir)))
+      (ordo-crew--start-member root "lead" :brief (if (eq brief 'file) file brief))
+      (plist-get (ordo-crew-queue-get
+                  root (ordo-crew--ensure-rule-review root crew-test--week-50))
+                 :brief))))
+
+(ert-deftest crew-rule-review-names-the-ledger-beside-the-leads-brief ()
+  (let ((brief (crew-test--review-brief 'file t)))
+    (should (string-match-p "crew-ledger[^/]*/HISTORY\\.md" brief))
+    (should-not (string-match-p (regexp-quote ordo-crew--package-dir) brief))))
+
+(ert-deftest crew-rule-review-falls-back-to-the-generic-ledger ()
+  (let ((generic (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir)))
+    (dolist (brief (list (crew-test--review-brief "plain text brief")
+                         (crew-test--review-brief 'file nil)))
+      (should (string-match-p (regexp-quote generic) brief)))))
+
 ;;; test-ordo-crew.el ends here
