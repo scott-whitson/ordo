@@ -893,13 +893,17 @@ It carries TITLE, PROJECT and BACKEND, in the header the writer makes."
       (unwind-protect
           (progn
             (asp--write-transcript "s1.md" "kept" "/w/" "claude")
-            ;; The trash the pane's delete makes, an images directory,
+            ;; The trash the pane's delete makes, an images directory, the archive,
             ;; and any other directory: none of them holds a session.
             (make-directory (expand-file-name ".trash/2026-12-06"
                                               ordo-session-directory) t)
             (asp--write-transcript ".trash/2026-12-06/s2.md" "trashed" "/w/" "claude")
             (make-directory (expand-file-name "images" ordo-session-directory) t)
             (asp--write-transcript "images/s3.md" "an image" "/w/" "claude")
+            ;; A distilled conversation is archived, and stays out of the list.
+            (make-directory (expand-file-name ordo-session-archive-directory
+                                              ordo-session-directory) t)
+            (asp--write-transcript ".archive/s5.md" "archived" "/w/" "claude")
             (make-directory (expand-file-name ".hidden" ordo-session-directory) t)
             (asp--write-transcript ".hidden/s4.md" "hidden" "/w/" "claude")
             (should (equal (asp-ids) '(new new-home "/w/" "kept" "/p/" "known"))))
@@ -991,3 +995,326 @@ pickup printed about a transcript it would not take."
 
 (provide 'test-ordo-sessions)
 ;;; test-ordo-sessions.el ends here
+
+;;; Distilling a conversation into unidex
+
+(defmacro asd-with-store (&rest body)
+  "Run BODY with a throwaway database and session store, no distill running.
+Put it inside `asp-with-sessions' or `asess-with-agents', which bind the
+store themselves."
+  (declare (indent 0))
+  `(ordo-test-with-temp-db
+    (let ((ordo-session-directory (make-temp-file "asd-store" t))
+          (ordo-session--distilling (make-hash-table :test #'eq)))
+      (unwind-protect (progn ,@body)
+        (delete-directory ordo-session-directory t)))))
+
+(defun asd-settle ()
+  "Run the timers the distill path defers its steps to."
+  (dotimes (_ 5) (accept-process-output nil 0.02)))
+
+(defun asd-saved (session)
+  "Save SESSION with one message and a corpus row for its transcript."
+  (ordo-session-add-entry session (list :type 'agent :text "hello"))
+  (ordo-session-save session)
+  (let ((sid (ordo-source-upsert (list :kind "file" :path (ordo-session-file session)))))
+    (sqlite-execute (ordo-db) (format "INSERT INTO data (source_id, chunk) VALUES (%d, 'x');"
+                                      sid))))
+
+(defun asd-count (table)
+  "Return how many rows TABLE holds."
+  (caar (sqlite-select (ordo-db) (format "SELECT count(*) FROM %s;" table))))
+
+(defun asd-archived (session)
+  "Return where SESSION's transcript goes when it is archived."
+  (expand-file-name (concat (ordo-session-id session) ".md")
+                    (expand-file-name ordo-session-archive-directory
+                                      ordo-session-directory)))
+
+(ert-deftest asd-m-distills-the-session-at-point ()
+  (should (eq 'ordo-session-distill (lookup-key ordo-sessions-mode-map "m"))))
+
+(ert-deftest asd-a-busy-session-is-refused ()
+  (asp-with-sessions ((a "/p/" working 1.0) (b "/p/" needs-you 2.0))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (ert-fail "asked to confirm"))))
+      (should-error (ordo-session-distill a) :type 'user-error)
+      (should-error (ordo-session-distill b) :type 'user-error))
+    (should-not (ordo-test-backend-methods backend 'prompt))))
+
+(ert-deftest asd-the-prompt-names-the-archive-path ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (let ((ordo-session--distilling (make-hash-table :test #'eq))
+          asked)
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (setq asked prompt) t)))
+        (ordo-session-distill a))
+      (should (string-search " a " asked))
+      (let ((sent (cadr (car (ordo-test-backend-methods backend 'prompt)))))
+        (should (string-search (asd-archived a) sent))
+        (should (string-search "unidex_remember" sent))))))
+
+(ert-deftest asd-yes-archives-the-conversation ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (let ((file (ordo-session-file a)) asked)
+        (asd-saved a)
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (push prompt asked) t)))
+          (ordo-session-distill a)
+          (ordo-session-turn-ended a "end_turn")
+          (ordo-test-wait-until (lambda () (file-exists-p (asd-archived a)))))
+        (should (equal (car asked) "No memories recorded. Archive anyway? "))
+        (should-not (file-exists-p file))
+        (should-not (ordo-session-get (ordo-session-id a)))
+        (should-not (memq a (mapcar #'car (ordo-sessions--rows))))
+        (should (= 0 (asd-count "sessions")))
+        (should (= 0 (asd-count "sources")))
+        (should (= 0 (asd-count "data")))
+        (should (ordo-test-backend-methods backend 'stop))))))
+
+(ert-deftest asd-no-keeps-everything ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (let (asked)
+        (asd-saved a)
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (push prompt asked) (null (cdr asked)))))
+          (ordo-session-distill a)
+          (ordo-session-turn-ended a "end_turn")
+          (ordo-test-wait-until (lambda () (= 2 (length asked)))))
+        (asd-settle)
+        (should (file-exists-p (ordo-session-file a)))
+        (should-not (file-exists-p (asd-archived a)))
+        (should (eq (ordo-session-get (ordo-session-id a)) a))
+        (should (eq (ordo-session-status a) 'idle))
+        (should (memq a (mapcar #'car (ordo-sessions--rows))))
+        (should (= 1 (asd-count "sessions")))
+        (should (= 1 (asd-count "sources")))
+        (should-not (gethash a ordo-session--distilling))))))
+
+(ert-deftest asd-a-cancelled-or-failed-turn-archives-nothing ()
+  (dolist (reason '("cancelled" "error"))
+    (asp-with-sessions ((a "/p/" idle 1.0))
+      (asd-with-store
+        (asd-saved a)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (ordo-session-distill a))
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (ert-fail "asked to archive"))))
+          (ordo-session-turn-ended a reason)
+          (asd-settle))
+        (should (file-exists-p (ordo-session-file a)))
+        (should-not (file-exists-p (asd-archived a)))
+        (should (eq (ordo-session-get (ordo-session-id a)) a))
+        (should-not (gethash a ordo-session--distilling))))))
+
+(defun asd-tool (id title status)
+  "Return a fake-agent step announcing tool call ID, TITLE, in STATUS."
+  `(:update (:sessionUpdate "tool_call" :toolCallId ,id :title ,title :status ,status)))
+
+(ert-deftest asd-the-turn-counts-its-completed-remember-calls ()
+  (asess-with-agents '(("claude" . t))
+    (asd-with-store
+      (with-temp-file scenario
+        (prin1 (list :turns
+                     (list (list (asd-tool "t1" "mcp__unidex__unidex_remember" "pending")
+                                 '(:update (:sessionUpdate "tool_call_update"
+                                            :toolCallId "t1" :status "completed"))
+                                 (asd-tool "t2" "unidex_remember" "completed")
+                                 (asd-tool "t3" "mcp__unidex__unidex_remember" "failed")
+                                 (asd-tool "t4" "Read" "completed")
+                                 '(:stop "end_turn"))))
+               (current-buffer)))
+      (let ((session (asess-start)) asked)
+        ;; A call from before the distill turn is not one of its memories.
+        (ordo-session-add-entry session '(:type tool :title "unidex_remember"
+                                          :status "completed"))
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (push prompt asked) (null (cdr asked)))))
+          (ordo-session-distill session)
+          (ordo-test-wait-until (lambda () (= 2 (length asked)))))
+        (should (equal (car asked) "2 memories recorded. Archive this conversation? "))
+        (should (eq (ordo-session-status session) 'idle))))))
+
+(ert-deftest asd-an-agent-that-cannot-load-reads-the-transcript ()
+  (asess-with-agents '(("claude" . t))
+    (asd-with-store
+      (add-hook 'ordo-session-events-functions #'ordo-session--persist)
+      (let* ((log (car (last fake)))
+             (origin (asess-start))
+             asked helper refused)
+        (ordo-session-add-entry origin '(:type agent :text "the word is plover"))
+        (ordo-session-end origin)
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt)
+                     (push prompt asked)
+                     (when (cdr asked)
+                       ;; While the helper distills, the origin is still
+                       ;; marked, so a second `m' on it is refused.
+                       (setq helper (cl-find origin (ordo-session-all) :test-not #'eq)
+                             refused (condition-case nil
+                                         (progn (ordo-session-distill origin) nil)
+                                       (user-error t))))
+                     t)))
+          (ordo-session-distill origin)
+          (ordo-test-wait-until (lambda () (= 2 (length asked))) 10)
+          (ordo-test-wait-until (lambda () (file-exists-p (asd-archived origin)))))
+        (should refused)
+        (let ((prompt (cl-find-if (lambda (m) (equal (plist-get m :method) "session/prompt"))
+                                  (ordo-test-fake-log log))))
+          (should prompt)
+          (let ((text (plist-get (aref (plist-get (plist-get prompt :params) :prompt) 0)
+                                 :text)))
+            (should (string-search "plover" text))
+            (should (string-search (asd-archived origin) text))))
+        ;; The helper's transcript is a copy: it goes to the trash, and only
+        ;; the origin's is archived.
+        (should-not (ordo-session-all))
+        (should (= 0 (hash-table-count ordo-session--distilling)))
+        (should-not (file-exists-p (asd-archived helper)))
+        (should (file-exists-p
+                 (expand-file-name (format "%s/%s/%s.md" ordo-session-trash-directory
+                                           (format-time-string "%F")
+                                           (ordo-session-id helper))
+                                   ordo-session-directory)))
+        ;; The view of the transcript the resume showed went with the file.
+        (should-not (find-buffer-visiting (ordo-session-file origin)))
+        (should-not (find-buffer-visiting (asd-archived origin)))))))
+
+(defmacro asd-with-fresh-refused (&rest body)
+  "Run BODY with the distill hook on, then fail if a fresh session started.
+The deferred steps run from timers, which swallow a failure, so the
+start is recorded and checked afterwards."
+  (declare (indent 0))
+  `(let (started)
+     (cl-letf (((symbol-function 'ordo-session-new)
+                (lambda (&rest _) (setq started t) (error "No fresh session here"))))
+       (add-hook 'ordo-session-events-functions #'ordo-session--distill-event)
+       ,@body
+       (asd-settle))
+     (should-not started)))
+
+(ert-deftest asd-a-helper-ended-while-starting-starts-no-other ()
+  (asp-with-sessions ((origin "/p/" done 1.0) (helper "/p/" starting 2.0))
+    (let ((ordo-session--distilling (make-hash-table :test #'eq)))
+      (puthash origin (list :origin origin :phase 'delegated) ordo-session--distilling)
+      (puthash helper (list :origin origin :phase 'waiting) ordo-session--distilling)
+      (asd-with-fresh-refused
+        (ordo-session-set-status helper 'done))
+      (should (= 0 (hash-table-count ordo-session--distilling))))))
+
+(ert-deftest asd-a-loadable-origin-ended-while-starting-is-not-replaced ()
+  (asp-with-sessions ((origin "/p/" starting 1.0))
+    (asd-with-store
+      ;; A transcript to read, so only the guard can stop the fallback.
+      (asd-saved origin)
+      (puthash origin (list :origin origin :phase 'waiting) ordo-session--distilling)
+      (asd-with-fresh-refused
+        (ordo-session-set-status origin 'done))
+      (should-not (gethash origin ordo-session--distilling)))))
+
+(ert-deftest asd-prompts-queued-during-the-turn-wait-for-the-answer ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (let (asked sent-at-question)
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt)
+                     (push prompt asked)
+                     (when (cdr asked)
+                       (setq sent-at-question
+                             (length (ordo-test-backend-methods backend 'prompt))))
+                     (null (cdr asked)))))
+          (ordo-session-distill a)
+          (ordo-session-send a "later")
+          (ordo-session-turn-ended a "end_turn")
+          (ordo-test-wait-until (lambda () (= 2 (length asked)))))
+        (asd-settle)
+        (should (= 1 sent-at-question))
+        ;; A no releases the queue.
+        (should (equal (cadr (cadr (ordo-test-backend-methods backend 'prompt))) "later"))))))
+
+(ert-deftest asd-the-archive-is-never-overwritten ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (make-directory (file-name-directory (asd-archived a)) t)
+      (with-temp-file (asd-archived a) (insert "earlier"))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (ordo-session-distill a)
+        (ordo-session-turn-ended a "end_turn")
+        (asd-settle))
+      (should (equal "earlier" (with-temp-buffer
+                                 (insert-file-contents (asd-archived a))
+                                 (buffer-string))))
+      (should (file-exists-p (ordo-session-file a)))
+      (should (eq (ordo-session-status a) 'idle))
+      (should (= 1 (asd-count "sessions")))
+      ;; The delete itself refuses too, before any row goes.
+      (should-error (ordo-session-delete a (file-name-directory (asd-archived a)))
+                    :type 'file-already-exists)
+      (should (file-exists-p (ordo-session-file a)))
+      (should (= 1 (asd-count "sessions")))
+      (should (= 1 (asd-count "sources"))))))
+
+(ert-deftest asd-a-buffer-with-unsaved-edits-stops-the-move ()
+  (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" done 2.0))
+    (asd-with-store
+      (asd-saved a)
+      (asd-saved b)
+      (let ((edit-a (find-file-noselect (ordo-session-file a)))
+            (edit-b (find-file-noselect (ordo-session-file b))))
+        (unwind-protect
+            (progn
+              (with-current-buffer edit-a (insert "mine"))
+              (with-current-buffer edit-b (insert "mine"))
+              ;; Archive.
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+                (ordo-session-distill a)
+                (ordo-session-turn-ended a "end_turn")
+                (asd-settle))
+              (should (buffer-live-p edit-a))
+              (should (file-exists-p (ordo-session-file a)))
+              (should-not (file-exists-p (asd-archived a)))
+              (should (eq (ordo-session-status a) 'idle))
+              ;; Delete.
+              (asp-with-pane b
+                (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                  (should (string-search
+                           (buffer-name edit-b)
+                           (cadr (should-error (call-interactively #'ordo-sessions-delete)
+                                               :type 'user-error))))))
+              (should (buffer-live-p edit-b))
+              (should (file-exists-p (ordo-session-file b)))
+              (should (eq (ordo-session-get (ordo-session-id b)) b))
+              (should (= 2 (asd-count "sessions"))))
+          (dolist (buffer (list edit-a edit-b))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer (set-buffer-modified-p nil))
+              (kill-buffer buffer))))))))
+
+(ert-deftest asd-archiving-kills-a-buffer-visiting-the-transcript ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (let ((visit (find-file-noselect (ordo-session-file a))))
+        (unwind-protect
+            (progn
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+                (ordo-session-distill a)
+                (ordo-session-turn-ended a "end_turn")
+                (ordo-test-wait-until (lambda () (file-exists-p (asd-archived a)))))
+              (should-not (buffer-live-p visit)))
+          (when (buffer-live-p visit) (kill-buffer visit)))))))
+
+(ert-deftest asd-the-archive-is-not-walked-for-the-index ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (let ((kept (ordo-session-file a)))
+        (make-directory (file-name-directory (asd-archived a)) t)
+        (copy-file kept (expand-file-name "s9.md" (file-name-directory (asd-archived a))))
+        (let ((walked (ordo--file-list ordo-session-directory)))
+          (should (member kept walked))
+          (should-not (cl-find-if (lambda (f) (string-search "archive" f)) walked)))))))

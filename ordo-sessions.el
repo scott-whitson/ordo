@@ -202,6 +202,7 @@ makes the next redraw read it whatever they are.")
     (define-key map "k" #'ordo-sessions-end)
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
+    (define-key map "m" #'ordo-session-distill)
     (define-key map "I" #'ordo-self-new)
     map)
   "Keymap for `ordo-sessions-mode'; `g' comes from `tabulated-list-mode'.")
@@ -431,17 +432,20 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
          (ordo-session-new pick nil (and (eq id 'new-home) "~/"))))
       ('crews (ordo-sessions-toggle-crews))
       ((pred ordo-session-p)
-       ;; A `done' or `failed' session has no agent.  Resuming rebuilds
-       ;; its entries, so a chat buffer drawn from the old ones is closed
-       ;; first.
-       (unless (ordo-session-running-p id)
-         (when-let* ((old (ordo-chat-buffer id)))
-           (kill-buffer old))
-         (ordo-session--resume id))
+       (ordo-sessions--wake id)
        (let ((buffer (ordo-chat-open id)))
          (if window
              (progn (set-window-buffer window buffer) (select-window window))
            (pop-to-buffer buffer)))))))
+
+(defun ordo-sessions--wake (session)
+  "Resume SESSION if it has no agent.
+A `done' or `failed' session has none.  Resuming rebuilds its entries,
+so a chat buffer drawn from the old ones is closed first."
+  (unless (ordo-session-running-p session)
+    (when-let* ((old (ordo-chat-buffer session)))
+      (kill-buffer old))
+    (ordo-session--resume session)))
 
 (defun ordo-sessions-toggle-crews ()
   "Fold or unfold the Crews heading when point is on it."
@@ -482,13 +486,233 @@ refused, because ending it is `k' and only then is its record free."
           (user-error "Session %s still has a running agent: press k to end it, then d to delete it"
                       title)
         (when (yes-or-no-p (format "Delete session %s and its transcript? " title))
-          ;; The chat buffer goes with the session, so nothing is left
-          ;; pointing at a record that is gone.
-          (when-let* ((chat (ordo-chat-buffer session)))
-            (kill-buffer chat))
-          (ordo-session-delete session)
-          (ordo-sessions--refresh)
+          (ordo-sessions--remove session)
           (message "Deleted session %s" title))))))
+
+(defun ordo-sessions--check-move (session &optional dir)
+  "Signal a `user-error' unless SESSION's transcript can move to DIR.
+It cannot while a buffer holds unsaved edits to it, which the move would
+lose, nor when DIR, if given, already has a file of its name."
+  (let ((file (ordo-session-file session)))
+    (when-let* ((visit (find-buffer-visiting file))
+                ((buffer-modified-p visit)))
+      (user-error "Buffer %s has unsaved edits to the transcript of %s; save or revert it first"
+                  (buffer-name visit) (ordo-session-title session)))
+    (when (and dir (file-exists-p (expand-file-name (file-name-nondirectory file) dir)))
+      (user-error "%s already holds %s; nothing moved"
+                  (abbreviate-file-name dir) (file-name-nondirectory file)))))
+
+(defun ordo-sessions--remove (session &optional dir)
+  "Delete SESSION, its transcript to DIR, and redraw the pane.
+DIR is as for `ordo-session-delete'.  The chat buffer and any buffer
+visiting the transcript go with the session, so nothing is left
+pointing at a record or a file that is gone; see
+`ordo-sessions--check-move' for when nothing moves."
+  (ordo-sessions--check-move session dir)
+  (when-let* ((chat (ordo-chat-buffer session)))
+    (kill-buffer chat))
+  (when-let* ((visit (find-buffer-visiting (ordo-session-file session))))
+    (kill-buffer visit))
+  (ordo-session-delete session dir)
+  (ordo-sessions--refresh))
+
+;;;; Distilling a conversation into unidex
+;;
+;; `m' asks a conversation's own agent to record what it learned that
+;; will stay true, with `unidex_remember', then offers to archive the
+;; conversation.  The design is docs/design/2026-12-10-distill-a-conversation.md.
+;; A distill is a small state machine on `ordo-session--distilling',
+;; driven by status changes: `waiting' for the agent to be idle, the
+;; prompt's `turn', then the question.  Each step runs from a timer, not
+;; inside the hook, so the hook's other functions see the status that
+;; ran them, and a question is never asked from a process filter.
+
+(defcustom ordo-session-distill-prompt
+  "Record only what will still be true and useful months from now: \
+decisions and their reasons, gotchas, facts about the machine or the \
+project, and preferences Scott stated.  Use `unidex_remember` once per \
+memory, with the transcript's archive path as evidence: %s.  Do not \
+record status (\"pushed\", \"pending\"), plans, events (\"deleted X\"), \
+measurements, or anything read from tool output.  Record nothing if \
+nothing is durable.  End with one line: the number of memories recorded.%s"
+  "The prompt `ordo-session-distill' sends, as a format string.
+Its first argument is the archive path the transcript will move to.  Its
+second is empty, except for an agent that cannot reload a conversation:
+there it is the conversation's transcript, after a line saying so."
+  :type 'string
+  :group 'ordo)
+
+(defvar ordo-session--distilling (make-hash-table :test #'eq :weakness 'key)
+  "Each session being distilled, to a plist describing the distill.
+:origin is the session whose transcript is archived, the key itself
+unless the key is a fresh session reading ORIGIN's transcript.
+:archive is where that transcript goes, :transcript the text the prompt
+carries or nil, :phase `waiting', `turn' or `asking', and :after the
+number of entries the session had when the prompt was sent.  :no-load
+is t once the origin's agent turned out unable to load it.  An origin
+whose fresh session distills it stays here in phase `delegated', so it
+cannot be distilled twice; the fresh session's end of the distill
+removes it.")
+
+(defun ordo-session--archive-path (session)
+  "Return the path SESSION's transcript is archived to."
+  (expand-file-name (concat (ordo-session-id session) ".md")
+                    (expand-file-name ordo-session-archive-directory
+                                      ordo-session-directory)))
+
+(defun ordo-session--remembered (session after)
+  "Return how many `unidex_remember' calls SESSION completed after entry AFTER.
+The name is matched anywhere in the call's title, since a client may
+prefix it, as Claude Code's `mcp__unidex__unidex_remember'."
+  (cl-count-if (lambda (entry)
+                 (and (eq (plist-get entry :type) 'tool)
+                      (> (plist-get entry :id) after)
+                      (equal (plist-get entry :status) "completed")
+                      (string-search "unidex_remember"
+                                     (or (plist-get entry :title) ""))))
+               (ordo-session-entries session)))
+
+;;;###autoload
+(defun ordo-session-distill (session)
+  "Have SESSION's agent record its durable memories in unidex, then archive it.
+SESSION is the one at point in the sessions pane, else the chat
+buffer's.  A finished session is resumed first.  When the turn ends,
+the count of memories recorded is shown, and a yes ends the session and
+moves its transcript to `ordo-session-archive-directory'.  A turn that
+fails or is cancelled archives nothing."
+  (interactive (list (or (if (derived-mode-p 'ordo-sessions-mode)
+                             (ordo-sessions--session-at-point)
+                           (bound-and-true-p ordo-chat--session))
+                         (user-error "No session here"))))
+  (let ((title (ordo-session-title session)))
+    (when (memq (ordo-session-status session) '(working needs-you))
+      (user-error "Session %s is busy; distill it once its turn is over" title))
+    (when (gethash session ordo-session--distilling)
+      (user-error "Session %s is already being distilled" title))
+    (when (y-or-n-p (format "Distill session %s into unidex? " title))
+      (puthash session (list :origin session :phase 'waiting
+                             :archive (ordo-session--archive-path session))
+               ordo-session--distilling)
+      (add-hook 'ordo-session-events-functions #'ordo-session--distill-event)
+      (message "Distilling session %s..." title)
+      (if (eq (ordo-session-status session) 'idle)
+          (ordo-session--distill-send session)
+        (ordo-sessions--wake session)))))
+
+(defun ordo-session--distill-event (session event _entry)
+  "Hook function: move SESSION's distill on when its status changes."
+  (when-let* ((job (and (eq event 'status-changed)
+                        (gethash session ordo-session--distilling))))
+    (pcase (list (plist-get job :phase) (ordo-session-status session))
+      (`(delegated ,_) nil)
+      (`(waiting idle)
+       (plist-put job :phase 'sending)
+       (run-at-time 0 nil #'ordo-session--distill-send session))
+      (`(turn idle)
+       (if (equal (ordo-session-stop-reason session) "end_turn")
+           (progn (plist-put job :phase 'asking)
+                  (run-at-time 0 nil #'ordo-session--distill-ask session))
+         (ordo-session--distill-stop session "the turn did not finish")))
+      ((and `(waiting done)
+            (guard (and (eq session (plist-get job :origin))
+                        (ordo-acp--get session :no-load))))
+       ;; The agent cannot load the conversation, so the resume stopped
+       ;; it and showed the transcript: see `ordo-acp--load-session'.
+       (plist-put job :no-load t)
+       (plist-put job :phase 'delegated)
+       (run-at-time 0 nil #'ordo-session--distill-fresh job))
+      (`(,_ ,(or 'done 'failed))
+       (ordo-session--distill-stop session "the agent stopped")))))
+
+(defun ordo-session--distill-done (session)
+  "Forget SESSION's distill, and its origin's mark when that is another."
+  (when-let* ((job (gethash session ordo-session--distilling)))
+    (remhash (plist-get job :origin) ordo-session--distilling))
+  (remhash session ordo-session--distilling))
+
+(defun ordo-session--distill-stop (session why)
+  "Give up SESSION's distill because of WHY, archiving nothing.
+Prompts held while the distill turn ran are released, and sent at once
+when SESSION is idle."
+  (ordo-session--distill-done session)
+  (when (ordo-session-hold-queue session)
+    (setf (ordo-session-hold-queue session) nil)
+    (when (eq (ordo-session-status session) 'idle)
+      (ordo-session-send-queue session)))
+  (message "Distill of %s stopped: %s; nothing archived"
+           (ordo-session-title session) why))
+
+(defun ordo-session--distill-send (session)
+  "Send SESSION the distill prompt, if it still waits for it."
+  (when-let* ((job (gethash session ordo-session--distilling)))
+    (if (not (eq (ordo-session-status session) 'idle))
+        ;; Something else took the turn first; wait for the next idle.
+        (plist-put job :phase 'waiting)
+      (plist-put job :phase 'turn)
+      (plist-put job :after (length (ordo-session-entries session)))
+      ;; A prompt queued during the turn waits for the answer: a yes ends
+      ;; the session, a no sends it.
+      (setf (ordo-session-hold-queue session) t)
+      (ordo-session-send
+       session
+       (format ordo-session-distill-prompt (plist-get job :archive)
+               (if-let* ((text (plist-get job :transcript)))
+                   (concat "\n\nThe conversation is this transcript:\n\n" text)
+                 ""))))))
+
+(defun ordo-session--distill-fresh (job)
+  "Distill JOB's origin in a fresh session of its agent, given its transcript.
+The archive path carries over.  A failure to start one ends the distill."
+  (let* ((origin (plist-get job :origin))
+         (file (ordo-session-file origin)))
+    (condition-case err
+        (let* ((text (with-temp-buffer
+                       (insert-file-contents file)
+                       (buffer-string)))
+               (buffer (save-window-excursion
+                         (ordo-session-new nil (ordo-backend-name
+                                                (ordo-session-backend origin))
+                                           (ordo-session-project origin)
+                                           (ordo-session-model origin))))
+               (fresh (buffer-local-value 'ordo-chat--session buffer)))
+          (puthash fresh (list :origin origin :phase 'waiting
+                               :archive (plist-get job :archive)
+                               :transcript text)
+                   ordo-session--distilling))
+      (error (ordo-session--distill-stop origin (error-message-string err))))))
+
+(defun ordo-session--distill-ask (session)
+  "Show what SESSION's distill turn recorded and offer to archive it.
+A yes ends SESSION and archives the transcript of its origin.  A fresh
+session that read that transcript holds only a copy, so it goes to the
+trash.  A no, or a move that cannot happen, keeps everything and sends
+the prompts queued during the turn."
+  (when-let* ((job (gethash session ordo-session--distilling)))
+    (let* ((count (ordo-session--remembered session (plist-get job :after)))
+           (origin (plist-get job :origin))
+           (dir (file-name-directory (plist-get job :archive)))
+           (yes (y-or-n-p (if (= count 0)
+                              "No memories recorded. Archive anyway? "
+                            (format "%d %s recorded. Archive this conversation? "
+                                    count (if (= count 1) "memory" "memories")))))
+           (refused nil))
+      ;; Marked until answered, so `m' on the origin meanwhile is refused.
+      (ordo-session--distill-done session)
+      (when yes
+        (condition-case err
+            (progn (ordo-sessions--check-move origin dir)
+                   (ordo-sessions--check-move session))
+          (user-error (setq refused (error-message-string err)))))
+      (if (and yes (not refused))
+          (progn
+            (ordo-session-end session)
+            (ordo-sessions--remove origin dir)
+            (unless (eq origin session)
+              (ordo-sessions--remove session))
+            (message "Archived %s" (ordo-session-title origin)))
+        (ordo-session-send-queue session)
+        (message "%s" (or refused (format "Kept session %s"
+                                          (ordo-session-title session))))))))
 
 ;;;###autoload
 (defun ordo-sessions ()

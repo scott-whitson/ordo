@@ -409,6 +409,7 @@ differ only in what they ask the agent next."
         ;; A resumed session may have had an agent before, whose exit set
         ;; `:ended'; the new agent's exit must not be taken as intended.
         (ordo-acp--put session :ended nil)
+        (ordo-acp--put session :no-load nil)
         (ordo-acp--put session :held nil)
         (ordo-acp--put session :held-elicitations nil)
         (ordo-acp--put session :conn conn)
@@ -465,6 +466,8 @@ notifications, so it rebuilds the entries by the code that builds them
 live."
   (if (not (and (ordo-acp--can-load-p session) (ordo-session-backend-id session)))
       (progn
+        ;; Read by `ordo-session-distill', which then starts a fresh session.
+        (ordo-acp--put session :no-load t)
         (ordo-session-notice session "This agent cannot resume a session; showing the transcript.")
         (ordo-acp--kill session)
         (ordo-session-set-status session 'done)

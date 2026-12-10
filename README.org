@@ -198,6 +198,24 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   a dated ~.trash~ directory under ~ordo-session-directory~, and its row and
   its ~sessions~ index entries go with it. A session whose agent is still
   running is refused: press ~k~ first.
+- ~m~ distills the session at point into unidex, after you confirm; ~M-x
+  ordo-session-distill~ does the same from a chat buffer. The conversation's
+  own agent gets one prompt that asks it to record each durable memory with
+  ~unidex_remember~, citing the transcript's archive path as evidence. A
+  finished session is resumed first. An agent that cannot reload a past
+  conversation gets a fresh session in the same directory, and the transcript
+  goes into its prompt; on a yes, that session's transcript is a copy and
+  goes to the trash. When the turn ends, ordo counts the completed
+  ~unidex_remember~ calls and asks whether to archive the conversation. A yes
+  ends the session, moves its transcript to ~.archive/<id>.md~ under
+  ~ordo-session-directory~, and removes its row and its ~sessions~ index
+  entries, as ~d~ does. The archive is never deleted. It is dotted, so
+  neither the pane nor a reindex lists it. Prompts queued during the turn
+  are sent only after a no. Neither ~m~ nor ~d~ moves a transcript that a
+  buffer holds unsaved edits to, or overwrites a file in the archive. Each memory enters unidex at ~candidate~ trust, for review in the
+  unidex panel. A turn that fails or is cancelled archives nothing, and a
+  session that is working or needs you is refused. ~ordo-session-distill-prompt~
+  holds the prompt text.
 - ~k~ ends the session at point, after you confirm.
 - ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
   transcripts the pane does not list yet.

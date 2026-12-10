@@ -834,20 +834,27 @@ Dotted, so the walker that indexes the `sessions' collection never sees
 what was deleted, and dated beneath, so a wrong delete is recoverable
 by hand.")
 
-(defun ordo-session--trash-file (file)
-  "Move FILE into today's trash under `ordo-session-directory'.
-Returns where it landed."
-  (let ((dir (expand-file-name
-              (format "%s/%s/" ordo-session-trash-directory
-                      (format-time-string "%F"))
-              ordo-session-directory)))
-    (make-directory dir t)
-    (let ((target (expand-file-name (file-name-nondirectory file) dir)))
-      (rename-file file target t)
-      target)))
+(defconst ordo-session-archive-directory ".archive"
+  "Directory under `ordo-session-directory' holding distilled transcripts.
+`ordo-session-distill' moves a transcript here and never deletes it, so
+the evidence path of each memory it recorded keeps resolving.  Dotted,
+as the trash is, so neither the pane nor the walker that indexes the
+`sessions' collection lists it.")
 
-(defun ordo-session-delete (session)
-  "Delete SESSION: its transcript to the trash, then its rows and record.
+(defun ordo-session--move-file (file dir &optional overwrite)
+  "Move FILE into DIR, made if it is missing, and return where it landed.
+A file already there is replaced only when OVERWRITE is non-nil;
+otherwise `file-already-exists' is signalled and FILE stays."
+  (make-directory dir t)
+  (let ((target (expand-file-name (file-name-nondirectory file) dir)))
+    (rename-file file target overwrite)
+    target))
+
+(defun ordo-session-delete (session &optional dir)
+  "Delete SESSION: its transcript to DIR, then its rows and record.
+DIR defaults to today's trash under `ordo-session-trash-directory',
+where a transcript of the same name is replaced.  In any other DIR it
+never is: the move signals `file-already-exists' before a row goes.
 The corpus rows for the transcript's old path go too, so the `sessions'
 collection does not keep reporting a file that is no longer there.  The
 caller asks the person first, and never calls this while the agent still
@@ -855,7 +862,12 @@ runs: see `ordo-session-running-p'."
   (let ((file (ordo-session-file session))
         (id (ordo-session-id session)))
     (when (file-exists-p file)
-      (ordo-session--trash-file file))
+      (ordo-session--move-file
+       file (or dir (expand-file-name
+                     (format "%s/%s/" ordo-session-trash-directory
+                             (format-time-string "%F"))
+                     ordo-session-directory))
+       (null dir)))
     (when-let* ((source (ordo-source-by-path file)))
       (ordo-source-delete (plist-get source :id))
       ;; This Emacs changed the corpus, so a cached count is stale.
