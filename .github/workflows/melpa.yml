@@ -77,7 +77,7 @@ jobs:
                                      (\"melpa\" . \"https://melpa.org/packages/\")))
             (package-initialize)
             (package-refresh-contents)
-            (dolist (p '(llm async transient))
+            (dolist (p '(llm plz async transient))
               (unless (package-installed-p p) (package-install p))))"
       - name: Install sqlite-vec
         # 0.1.6 is the version `ordo-vec0-k-ceiling' was measured against.
