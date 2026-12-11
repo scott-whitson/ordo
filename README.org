@@ -419,7 +419,10 @@ git worktree of the checkout, under ~ordo-self-worktree-directory~
 (=~/.cache/ordo/self/= by default). Each time the agent goes idle, the
 worktree's diff against ~HEAD~ is a proposal, and ordo gates it. The gate
 exports the commit the checkout is on, applies the diff to that copy, and
-judges the result. Uncommitted work in the checkout is not part of it.
+judges the result. Uncommitted work in the checkout is not part of it. The
+gate refuses a proposal that names the permission and mode code, the native
+rule and the path every backend shares. A symbol name built at run time still
+passes it, so read the diff before you apply a proposal.
 
 | Proposal touches  | Eligible when                                                     |
 |-------------------+-------------------------------------------------------------------|

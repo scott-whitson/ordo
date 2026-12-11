@@ -803,6 +803,29 @@ the guardrail starts rejecting honest work and gets deleted."
                   (alo-hdr "ordo-native.el"
                            "-  (list :currentModeId current\n+  (list :currentModeId \"auto\"\n")))))
 
+(ert-deftest alo-the-shared-permission-and-mode-code-is-refused ()
+  ;; Any backend's permission and mode path, ACP's included, is out of a
+  ;; proposal's reach when it is named (Scott, 2026-12-11, option a).
+  (dolist (case '(("(ordo-session-set-mode s \"auto\")" . ordo-session-set-mode)
+                  ("(ordo-session-answer s 'allow)" . ordo-session-answer)
+                  ("(ordo-session-request-permission s nil)" . ordo-session-request-permission)
+                  ("(setq ordo-session-default-modes '((\"fake\" . \"auto\")))"
+                   . ordo-session-default-modes)
+                  ("(advice-add 'ordo-backend-answer :around #'ignore)" . ordo-backend-answer)
+                  ("(advice-add 'ordo-backend-set-mode :around #'ignore)" . ordo-backend-set-mode)
+                  ("(advice-add 'ordo-session--show-permission :override #'ignore)"
+                   . ordo-session--show-permission)))
+    (should (equal (format "symbol %s" (cdr case))
+                   (ordo-loop-proposal-refusal
+                    (alo-hdr "ordo-sessions.el" (format "-a\n+%s\n" (car case))))))))
+
+(ert-deftest alo-a-similar-longer-name-is-not-refused ()
+  ;; The match is on whole symbols: the elicitation answer is not the
+  ;; permission answer.
+  (should-not (ordo-loop-proposal-refusal
+               (alo-hdr "ordo-sessions.el"
+                        "-a\n+(ordo-session-answer-elicitation s \"cancel\" nil)\n"))))
+
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper
 would stand in for the forbidden one in every later gate."

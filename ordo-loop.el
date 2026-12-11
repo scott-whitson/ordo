@@ -110,7 +110,10 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-native-tools--call ordo-native-tools-dispatch ordo-native-tools-answer
     ordo-native-tools--echo ordo-native-tools-secret-environment
     ordo-native-tools--environment ordo-native-tools-starting-mode
-    ordo-native-tools--store ordo-native-tools--mode ordo-native-tools--set-mode)
+    ordo-native-tools--store ordo-native-tools--mode ordo-native-tools--set-mode
+    ordo-session-request-permission ordo-session--show-permission
+    ordo-session-answer ordo-session-set-mode ordo-session-default-modes
+    ordo-backend-answer ordo-backend-set-mode)
   "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are
@@ -120,7 +123,9 @@ The `ordo-native-tools-' symbols are the native permission rule and the
 dispatch that applies it to every tool call.  Their
 file is a forbidden target, but a proposal could still advise one, define
 it again in a file loaded later, or drop the call that applies it; a
-change that names one is refused for that reason.
+change that names one is refused for that reason.  The `ordo-session-'
+and `ordo-backend-' symbols are the permission and mode path every
+backend shares, ACP's included (Scott, 2026-12-11).
 
 Checked as a regular expression over the diff text, so this is a cheap
 first refusal and not the protection: a name built at run time walks past

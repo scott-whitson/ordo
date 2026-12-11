@@ -32,6 +32,14 @@ in the next section win over anything older.
   mode that decides and the `always` list are kept only in
   `ordo-native-tools.el` (controller ruling, 2026-12-10, completing Scott's
   decision above).
+- `ordo-loop-forbidden-symbols` also holds the permission and mode code that
+  every backend shares, ACP's included: `ordo-session-request-permission`,
+  `ordo-session--show-permission`, `ordo-session-answer`,
+  `ordo-session-set-mode`, `ordo-session-default-modes`, `ordo-backend-answer`
+  and `ordo-backend-set-mode`. The gate refuses a proposal that names them. A
+  symbol name built at run time still passes it, so reading the diff before a
+  proposal is applied remains the control against a hostile one (Scott,
+  2026-12-11, option a).
 - `d` and `m` move a native session's resume log together with its
   transcript, so neither is orphaned.
 - The native backend never writes session status itself: status changes go
