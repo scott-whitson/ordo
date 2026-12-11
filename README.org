@@ -323,12 +323,11 @@ offers the saved model. It starts in the ~:session-default-modes~ mode, and an
 "always" answer from the earlier run does not carry over. A tool call that a
 crash left without a result gets the result "interrupted". A session with no
 log resumes with a notice and no history, and a transcript picked up with
-neither a row nor a log opens read-only. ~d~ and ~m~ move the log with the
-transcript, into ~.native/~ beside it. A resumed ACP session asks its agent for the saved model.
+neither a row nor a log opens read-only. ~d~ moves the log with the
+transcript, into ~.native/~ beside it. ~m~ (distill) refuses a native session
+until part 2 adds the MCP client. A resumed ACP session asks its agent for the saved model.
 A model the server no longer lists is replaced by its first, with a notice.
-The ~model~ column that holds it is new in the
-database schema (version 7), so an Emacs that opened the database before
-needs a restart. Each entry is a name, a ~:url~, and optionally a ~:key~,
+Each entry is a name, a ~:url~, and optionally a ~:key~,
 ~:models~ and ~:context~:
 
 #+begin_src elisp
@@ -345,8 +344,10 @@ window in tokens, for a remote provider: without it every session start asks
 the server's ~/props~, which only llama.cpp answers. A name used twice, or the
 name of an agent in ~:session-backends~ (such as ~pi~), is refused, because a
 provider of that name would hide the agent. ~ordo-session-providers~
-is a new ~defcustom~, so an Emacs that loaded ordo before it existed needs a
-restart before the key is read.
+and ~ordo-native-global-instructions~ are new ~defcustom~s, so an Emacs that
+loaded ordo before them has to restart before it reads a ~config.eld~ with
+~:providers~ or ~:global-instructions~; until then, reading the file signals
+an error for the unknown key.
 
 A local llama.cpp server needs only a name and its URL. This is the entry the
 live test uses, for a server on port 8080:
@@ -396,8 +397,6 @@ about 1,000 tokens, or only an earlier summary, is not summarized again. A
 summary that fails, is empty or is cut at the length limit ends the turn with
 a notice and changes nothing. A summary's cost counts in the usage; its tokens
 do not. The system message is built again once the server reports its window.
-~ordo-native-global-instructions~ is a new ~defcustom~, so the
-~:global-instructions~ key needs a restart the first time.
 
 *** When an agent writes a file you have open
 
@@ -656,8 +655,7 @@ it. It gets its brief and the protocol as its first prompt, as any member
 does, and sleep, wake, ~:fresh-per-item~, ~:fresh-at-context~ and
 ~:max-awake~ work as for any member. Its context size is the last reply's
 prompt and completion tokens, and compaction keeps that under the model's
-window, so a ~:fresh-at-context~ above the window never fires. The change
-adds only functions; it reloads in place.
+window, so a ~:fresh-at-context~ above the window never fires.
 
 A role or a profile member can carry ~:claude-settings~, a plist of Claude Code
 settings such as ~(:autoMemoryEnabled :false :disableBundledSkills t)~. When a

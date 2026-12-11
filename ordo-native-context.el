@@ -48,7 +48,10 @@ A message over LIMIT on its own has its content cut with
               ;; ponytail: only a string content is cut, to 2 characters a
               ;; token of LIMIT, which leaves room for escapes and the
               ;; message's keys.  A huge tool call's arguments are not
-              ;; cut; cut the serialized message if one ever shows up.
+              ;; cut, so a piece they dominate fails its summary at the
+              ;; length or window limit on every later prompt: the
+              ;; session can never compact again and has to be started
+              ;; anew.  Cut the serialized message if one ever shows up.
               (push (list (if (stringp (plist-get m :content))
                               (plist-put (copy-sequence m) :content
                                          (ordo-native-tools-cut (plist-get m :content)

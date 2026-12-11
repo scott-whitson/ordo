@@ -40,8 +40,9 @@ in the next section win over anything older.
   symbol name built at run time still passes it, so reading the diff before a
   proposal is applied remains the control against a hostile one (Scott,
   2026-12-11, option a).
-- `d` and `m` move a native session's resume log together with its
-  transcript, so neither is orphaned.
+- `d` moves a native session's resume log together with its transcript, so
+  neither is orphaned. `m` (distill) refuses a native session until part 2,
+  so it moves nothing.
 - A native resume starts in the session's starting mode with an empty
   `always` list: an `always` answer does not outlive the run it was given in
   (controller ruling, 2026-12-11; see Task 7).
@@ -78,15 +79,15 @@ and its last line is the result to report.
 | 1 | Providers in `config.eld`, and the key source | Done in `a090497` |
 | 2 | A fake OpenAI server, and the streaming client on plz | Done in `35e929d` |
 | 3 | The backend, and a turn without tools | Done in `3c3011d` |
-| 4 | Choosing a native agent, model lists at session start, the model column | Done in the commit `feat(native): pick a provider and model, with model lists fetched at session start` |
-| 5 | The six tools, and the forbidden target | Done in the commit `feat(native): read, write, edit, shell, grep and find` |
-| 6 | Tool calls in the turn: permissions, cancel and steering | Done in the commit `feat(native): tool calls with permissions by mode, cancel and steering` |
-| 7 | The message log, resume, and the log's move with the transcript | Done in the commit `feat(native): a message log per session, and resume from it` |
-| 8 | Instructions, and the window | Done in the commit `feat(native): ordo's system prompt with the global and project instructions` |
-| 9 | Compaction | Done in the commit `feat(native): compact the history when it nears the window` |
-| 10 | Native crew members | Done in the commit `feat(native): crew members on a provider, with the crew tools in process` |
-| 11 | Native scenarios in the chat goldens | Done in the commit `test(native): native scenarios in the chat goldens` |
-| 12 | The live test, the README, and Scott's configuration | Done in the commit `test(native): live sessions on Gonk, and the provider example in the README`, except step 4 (Scott's `config.eld`), left to Scott |
+| 4 | Choosing a native agent, model lists at session start, the model column | Done in `a3b22dd`, review fixes `cb57cd6` |
+| 5 | The six tools, and the forbidden target | Done in `b62d566`, review fixes `b340b67`, `b9cdf08` |
+| 6 | Tool calls in the turn: permissions, cancel and steering | Done in `fcf11de`, review fixes `fbdf134`, `35c7874`, `ac5f66f`, `6cc12cf` |
+| 7 | The message log, resume, and the log's move with the transcript | Done in `42f5008`, review fixes `ee4ce09` |
+| 8 | Instructions, and the window | Done in `a0565ed`, review fixes `ff92464` |
+| 9 | Compaction | Done in `ff40f6d`, review fixes `1ea680f` |
+| 10 | Native crew members | Done in `61e53f3`, review fixes `0756d16` |
+| 11 | Native scenarios in the chat goldens | Done in `e778df9` |
+| 12 | The live test, the README, and Scott's configuration | Done in `16e2c5e`, except step 4 (Scott's `config.eld`), left to Scott |
 
 What the port changed in tasks 1 to 3:
 
@@ -348,10 +349,9 @@ setting, nothing breaks.
 
 The system prompt is ordo's own: who the agent is, the tools, and the rules
 for editing. After it come, in order: Scott's global instructions, then the
-project's `AGENTS.md` or `CLAUDE.md` if one exists. `~/.claude/CLAUDE.md` and
-`~/.pi/agent/AGENTS.md` both resolve to
-`~/dotfiles/home/scott/agent-rules.md`. Part 1 reads that file through a
-setting in `config.eld`, so the pi copy can go with pi.
+project's `AGENTS.md` or `CLAUDE.md` if one exists. Claude's and pi's global
+instruction files both resolve to one file, the human's global rules file, set in config.eld. Part 1 reads
+that file through a setting in `config.eld`, so the pi copy can go with pi.
 
 #### Context
 
@@ -463,12 +463,12 @@ Each settles a point the spec left to the builder, or a conflict between the spe
 - **No secret in `config.eld`, in a log, in a notice or in an error message.**
 - **Paths outside the session's project always ask, in every mode, Auto included.**
 - **Mode ids are `ask`, `edit` and `auto`.** Thought levels are `off`, `low`, `medium` and `high`.
-- **No hardcoded home paths or private content in code, tests or docs.** The repo is public. `~/dotfiles/home/scott/agent-rules.md` appears only in Scott's `config.eld` (Task 12, not committed).
+- **No hardcoded home paths or private content in code, tests or docs.** The repo is public. The path of the human's global rules file, set in config.eld, appears only in that file (Task 12, not committed).
 - **`ordo-session-default-backend` stays `"pi"`.**
 - **Commit messages follow the repo: `type(scope): summary`, with no `Co-Authored-By` or AI-attribution trailer.** Commit after every task.
 - **Branch `native-loop`, in a checkout whose directory is named `ordo`** (`package-get-version` reads the directory name). Port (2026-12-10): the port works in `~/projects/ordo` itself, on branch `native-loop` cut from main at `14fb5d0`.
 - **The single status writer.** The native backend never sets `status` itself. Every change goes through `ordo-session-set-status`, which refuses a move outside `ordo-session--transitions`, or through `ordo-session-turn-ended`. Permissions go through `ordo-session-request-permission` and `ordo-session-answer`, so the session reaches `needs-you` and leaves it through `ordo-session--settle` and `asked-from`. Resume enters through `starting`, because `done` to `starting` is the only way back from `done`.
-- **Restart classes.** A new `defcustom` (`ordo-session-providers`, `ordo-native-global-instructions`, `ordo-native-tools-shell-timeout`), the `crew` struct slot (Task 10) and the schema column `model` (Task 4) each need an Emacs restart the first time. The README says so in the task that adds them, and the handoff names the restart class. New files and changed functions reload in place.
+- **Restart classes.** A new `defcustom` (`ordo-session-providers`, `ordo-native-global-instructions`, `ordo-native-tools-shell-timeout`), and the schema column `model` (Task 4) each need an Emacs restart the first time. The README says so in the task that adds them, and the handoff names the restart class. New files and changed functions reload in place.
 - Run one suite: `ORDO_CONFIG=/nonexistent emacs -Q -batch -L . --eval "(progn (require 'package) (package-initialize))" -l test/<file>.el -f ert-run-tests-batch-and-exit`. Run all: `bash test/run.sh`. Each new test file starts with `(add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))` so it can require `fake-openai-server`.
 - Before Task 1, run `bash test/run.sh` on `main` and record its failures in the Task 1 report. "Expected: exit 0" below means no failure beyond those.
 
@@ -846,7 +846,7 @@ Built on 2026-12-10. What the build settled:
 
 #### Task 7: The message log, and resume
 
-Port (2026-12-10): the log is a second file per session, so `d` and `m` move it together with the transcript. Both reach `ordo-session-delete` (`ordo-session.el:869`): `d` with the dated trash directory and `m` with `ordo-session-archive-directory` (`ordo-sessions.el:516`). The move goes in that one shared path. Resume enters through `starting`. A transcript adopted without a database row has no log and cannot resume natively; it stays a read-only record, as an ACP session without `session/load` does.
+Port (2026-12-10): the log is a second file per session, so `d` and `m` move it together with the transcript. Both reach `ordo-session-delete` (`ordo-session.el:869`): `d` with the dated trash directory and `m` with `ordo-session-archive-directory` (`ordo-sessions.el:516`). The move goes in that one shared path. (2026-12-11: `m` refuses a native session until part 2, so in practice only `d` moves a log.) Resume enters through `starting`. A transcript adopted without a database row has no log and cannot resume natively; it stays a read-only record, as an ACP session without `session/load` does.
 
 **Files:**
 - Modify: `ordo-native.el`
@@ -1007,7 +1007,7 @@ What the build settled (2026-12-11):
 
 #### Task 10: Native crew members
 
-Port (2026-12-10): the `crew` slot is a new struct slot, so it needs an Emacs restart the first time, and the README and the handoff say so. Crew sleep and the context restart (2026-12-09) read `(ordo-session-usage-summary s) :used`, which the native backend fills with the last reply's prompt plus completion tokens. Compaction keeps `:used` under the window, so a member's context-restart threshold above its window never fires on a native member; that is expected, and the README says so. A wake restarts a member with the spec's `:backend` and `:model`, and `ordo-crew--start-member` sets `ordo-session-model` before start (`ordo-crew.el:1096`), which native start honours. Line numbers cite main at `14fb5d0`.
+Port (2026-12-10): the plan's `crew` slot was not built (see the settled list below: the identity comes from the crew's own table), so Task 10 needs no restart. Crew sleep and the context restart (2026-12-09) read `(ordo-session-usage-summary s) :used`, which the native backend fills with the last reply's prompt plus completion tokens. Compaction keeps `:used` under the window, so a member's context-restart threshold above its window never fires on a native member; that is expected, and the README says so. A wake restarts a member with the spec's `:backend` and `:model`, and `ordo-crew--start-member` sets `ordo-session-model` before start (`ordo-crew.el:1096`), which native start honours. Line numbers cite main at `14fb5d0`.
 
 **Files:**
 - Modify: `ordo-session.el:85-107` (add the slot `crew` to `ordo-session`, documented in the struct comment)
@@ -1192,7 +1192,7 @@ Port (2026-12-10): Scott's configuration is `~/.config/ordo/config.eld` on rafik
   ```
   Also document the modes Ask, Edit and Auto with the permission table, the rule for paths outside the project, the thinking levels, and where the message log lives. Update the next-steps status table.
 
-- [ ] **Step 4: Scott's configuration.** Add the `:providers` above to `~/.config/ordo/config.eld`, with `:global-instructions "~/dotfiles/home/scott/agent-rules.md"`. Check that the file still reads: `emacs -Q -batch -L . --eval "(progn (require 'package) (package-initialize) (require 'ordo-config) (print (ordo-config-read ordo-config-file)))"` prints the providers. Do not commit this file. Say in the report that it was changed.
+- [ ] **Step 4: Scott's configuration.** Add the `:providers` above to `~/.config/ordo/config.eld`, with `:global-instructions` naming the human's global rules file. Check that the file still reads: `emacs -Q -batch -L . --eval "(progn (require 'package) (package-initialize) (require 'ordo-config) (print (ordo-config-read ordo-config-file)))"` prints the providers. Do not commit this file. Say in the report that it was changed.
 
 - [ ] **Step 5: Run** `bash test/run.sh`. Expected: exit 0.
 

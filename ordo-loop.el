@@ -99,7 +99,8 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-eval--id-sources
     ordo-native-tools-asks-p ordo-native-tools-call-asks-p
     ordo-native-tools-outside-p ordo-native-tools-guarded-p
-    ordo-native-tools-resolve ordo-native-tools-run ordo-native-tools-paths
+    ordo-native-tools-resolve ordo-native-tools-run ordo-native-tools--run
+    ordo-native-tools-paths
     ordo-native-tools-guarded ordo-native-tools-crew-tools
     ordo-native-tools-modes ordo-native-tools-check-mode
     ordo-native-tools--true ordo-native-tools-error ordo-native-tools--timeout
