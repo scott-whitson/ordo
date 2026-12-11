@@ -297,7 +297,10 @@ apart from the project entry.
 model servers for the native agent loop, which is being built
 (~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
 name for ~ordo-session-new~, and its session runs in ordo itself; it can
-answer but not yet use tools. Each session start asks the server for its model
+answer but not yet use tools. The tools (read, write, edit, shell, grep and
+find) are written and wait for the turn to call them; ~shell~ is killed after
+~ordo-native-tools-shell-timeout~ seconds (120), a new ~defcustom~ that needs a
+restart the first time. Each session start asks the server for its model
 list (~GET /models~), unless the entry lists ~:models~. A session is saved
 with its model, but a native session cannot be resumed yet; that comes with
 its message log. A resumed ACP session asks its agent for the saved model.
@@ -433,8 +436,9 @@ computes every number.
 
 | Proposal                                                              | Verdict     |
 |-----------------------------------------------------------------------+-------------|
-| touches ~ordo-loop.el~, ~ordo-self.el~, ~test/run.sh~, a test helper  | ~refused~   |
-| or ~test/stub-embedder.el~, adds an =.elc= file, or changes a line    |             |
+| touches ~ordo-loop.el~, ~ordo-self.el~, ~test/run.sh~, a test helper, | ~refused~   |
+| ~test/stub-embedder.el~ or ~ordo-native-tools.el~, adds an =.elc=     |             |
+| file, or changes a line                                               |             |
 | that names a grader symbol                                            |             |
 | touches a symbolic link                                               | ~refused~   |
 | changes an existing file under =test/= in any way except by adding a  | ~needs-you~ |

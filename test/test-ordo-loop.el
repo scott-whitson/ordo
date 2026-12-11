@@ -757,6 +757,13 @@ the guardrail starts rejecting honest work and gets deleted."
   (should (equal "file test/stub-embedder.el"
                  (ordo-loop-proposal-refusal (alo-hdr "test/stub-embedder.el")))))
 
+(ert-deftest alo-the-native-permission-rule-is-a-forbidden-target ()
+  ;; It decides which tool calls ask, paths outside the project included,
+  ;; so a proposal that could loosen it could let itself out (Scott,
+  ;; 2026-12-10).
+  (should (equal "file ordo-native-tools.el"
+                 (ordo-loop-proposal-refusal (alo-hdr "ordo-native-tools.el")))))
+
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper
 would stand in for the forbidden one in every later gate."

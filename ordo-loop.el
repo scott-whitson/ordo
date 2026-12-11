@@ -77,13 +77,16 @@ values in `temporary-file-directory' are cleared on reboot."
 
 (defconst ordo-loop-forbidden-targets
   '("ordo-loop.el" "ordo-self.el" "test/run.sh" "test/ordo-test-helpers.el"
-    "test/ordo-test-vec0.el" "test/stub-embedder.el")
+    "test/ordo-test-vec0.el" "test/stub-embedder.el" "ordo-native-tools.el")
   "Files a proposal may never change.
 `ordo-loop.el' is here because a loop that can rewrite its own gate is a
 loop whose verdicts cannot be trusted, and `ordo-self.el' because it is the
 code that acts on a verdict.  The test runner, the test helpers and the
 embedder every suite loads are here for the same reason: changing them
-changes what \"the suite passes\" means.")
+changes what \"the suite passes\" means.  `ordo-native-tools.el' holds
+the rule for which of a native session's tool calls ask the person, paths
+outside the project among them: a session that could loosen it could let
+its own tools out (Scott, 2026-12-10).")
 
 (defconst ordo-loop-forbidden-symbols
   '(ordo-eval-set-file ordo-eval-question-split ordo-eval-split

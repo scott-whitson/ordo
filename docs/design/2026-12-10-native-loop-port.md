@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and task 4 built on branch `native-loop` (commits in the table below); tasks 5 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 and 5 built on branch `native-loop` (commits in the table below); tasks 6 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -63,7 +63,7 @@ and its last line is the result to report.
 | 2 | A fake OpenAI server, and the streaming client on plz | Done in `35e929d` |
 | 3 | The backend, and a turn without tools | Done in `3c3011d` |
 | 4 | Choosing a native agent, model lists at session start, the model column | Done in the commit `feat(native): pick a provider and model, with model lists fetched at session start` |
-| 5 | The six tools, and the forbidden target | To do |
+| 5 | The six tools, and the forbidden target | Done in the commit `feat(native): read, write, edit, shell, grep and find` |
 | 6 | Tool calls in the turn: permissions, cancel and steering | To do |
 | 7 | The message log, resume, and the log's move with the transcript | To do |
 | 8 | Instructions, and the window | To do |
@@ -735,6 +735,15 @@ The permission table is exactly the spec's. `ordo-native-tools-asks-p` returns:
 - [ ] **Step 4: Run** the suite, then `bash test/run.sh`. Expected: PASS, then exit 0.
 
 - [ ] **Step 5: Commit** `feat(native): read, write, edit, shell, grep and find`.
+
+Built on 2026-12-10. What the build settled:
+
+- `ordo-native-tools-definitions` returns a list; the request body turns it into a vector.
+- An unknown mode asks as `ask` does.
+- Every tool process gets end-of-file on its input at once, so `cat`, or ripgrep given no path, never waits for the timeout. ripgrep is always given a path.
+- `grep` exit code 1 is "No matches.", not a failure. `find` without ripgrep runs in Emacs and returns no process.
+- A `shell` result shows `[exit code N]` only for a non-zero exit.
+- Tests added beyond the list: `ant-an-unknown-mode-asks`, `ant-paths-name-what-a-call-touches`, `ant-the-definitions-name-six-tools`, `ant-the-entry-uses-acp-kinds-and-raw-input`, `ant-write-creates-a-file-with-a-diff`, `ant-shell-input-is-closed`, `ant-grep-with-no-match-is-not-a-failure`.
 
 ---
 
