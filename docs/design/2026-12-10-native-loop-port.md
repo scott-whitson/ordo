@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 10 built on branch `native-loop` (commits in the table below); tasks 11 and 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 11 built on branch `native-loop` (commits in the table below); task 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -85,7 +85,7 @@ and its last line is the result to report.
 | 8 | Instructions, and the window | Done in the commit `feat(native): ordo's system prompt with the global and project instructions` |
 | 9 | Compaction | Done in the commit `feat(native): compact the history when it nears the window` |
 | 10 | Native crew members | Done in the commit `feat(native): crew members on a provider, with the crew tools in process` |
-| 11 | Native scenarios in the chat goldens | To do |
+| 11 | Native scenarios in the chat goldens | Done in the commit `test(native): native scenarios in the chat goldens` |
 | 12 | The live test, the README, and Scott's configuration | To do |
 
 What the port changed in tasks 1 to 3:
@@ -1134,6 +1134,36 @@ Port (2026-12-10): the scenario runner today is `ordo-chat-parity-ordo` (`test/o
 - [ ] **Step 4: Run** the suite, then `bash test/run.sh`. Expected: PASS, then exit 0. If a cross-check fails, `ordo-native.el`'s entry shapes are what to fix, never `ordo-chat.el`.
 
 - [ ] **Step 5: Commit** `test(chat): native scenarios in the chat goldens`.
+
+Port (2026-12-11), settled when Task 11 was built. These win over the Task 11
+text above.
+
+- **Scenario keys.** A `:native t` scenario is a `fake-openai-server`
+  scenario plus `:prompt`, `:default-mode` and `:files`, an alist of
+  `(PATH . TEXT)` written into the capture's project before the session
+  starts. The session is on provider `fake` with model `m1`, so the header
+  reads `Fake ➤ m1`.
+- **Six scenarios, not four.** The four in the plan, plus `native-thought`
+  (the reasoning chunks of `thought`) and `native-error` (a stream that
+  drops after "Starting..."; the partial reply stays and an error card
+  follows). `native-permission` also gets the golden
+  `native-permission-pending`, the buffer before the answer, as
+  `permission` has `permission-pending`. Its card offers Allow, Deny and
+  Always allow, with no View: there is no diff for `shell`.
+- **The reply cross-check plays `message` as one message.** `message.eld`
+  sends its chunks as two ACP messages (`msg-1`, `msg-2`), and a new
+  message starts a new block, one line lower. A native reply is one
+  message, so `atcp-native-draws-a-reply-as-acp-does` compares against
+  `message.eld` played with every `messageId` set to `msg-1`.
+- **The diff cross-check starts at the hunk header.** The file box above
+  the hunks names `/project/src/main.el` in `edit-diff.eld`, a path outside
+  the capture's project, so ACP draws it absolute, while the native edit's
+  path is inside the project and drawn relative. The comparison runs from
+  the first `diff-hunk-header` run to the last diff face.
+- **`atcp-native-draws-a-thought-as-acp-does`** compares `native-thought`
+  with the `thought` golden.
+- No `ordo-native.el` entry shape needed a change, and no existing golden
+  changed.
 
 ---
 

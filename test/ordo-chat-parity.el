@@ -15,6 +15,12 @@
 ;; answers each permission request with its `allow_once' option; its
 ;; golden `permission-pending' is the buffer just before that answer.
 ;;
+;; A scenario with :native t is a `fake-openai-server' scenario instead,
+;; played by a native session on provider "fake" with model m1.  Its
+;; :files, an alist of (PATH . TEXT), are written into the project first.
+;; `native-permission' answers its permission as `permission' does, and
+;; its golden `native-permission-pending' is the buffer before the answer.
+;;
 ;; `ordo-chat-parity-ordo' plays a scenario through ordo's chat buffer and
 ;; returns the buffer as `ordo-chat-parity-normalize' describes;
 ;; test/golden/chat/NAME.eld holds that value for each scenario.  The
@@ -41,13 +47,15 @@
   '("message" "thought" "tools" "edit-diff" "plan" "permission" "error"
     "usage" "image" "options" "models" "stop-reason" "default-mode"
     "default-mode-refused" "load" "load-full" "load-default-mode" "start-failed"
-    "queue" "queue-drain")
+    "queue" "queue-drain"
+    "native-message" "native-thought" "native-tools" "native-edit-diff"
+    "native-permission" "native-error")
   "Every scenario in test/fixtures/chat/, by name.")
 
 (defconst ordo-chat-parity-goldens
-  (append ordo-chat-parity-scenarios '("permission-pending"))
+  (append ordo-chat-parity-scenarios '("permission-pending" "native-permission-pending"))
   "Every golden in test/golden/chat/, by name.
-Each is named after its scenario, except `permission-pending'.")
+Each is named after its scenario, except the two `-pending' ones.")
 
 (defun ordo-chat-parity-scenario-file (name)
   "Return the file of scenario NAME."
@@ -215,6 +223,11 @@ the non-nil VALUE."
 (declare-function ordo-backend-start "ordo-session")
 (declare-function ordo-backend-resume "ordo-session")
 (declare-function make-ordo-acp-backend "ordo-acp")
+(declare-function make-ordo-native-backend "ordo-native")
+(declare-function fake-openai-start "fake-openai-server")
+(declare-function fake-openai-stop "fake-openai-server")
+(declare-function fake-openai-url "fake-openai-server")
+(defvar ordo-session-providers)
 
 (defun ordo-chat-parity--stop-agent (session)
   "Stop SESSION's agent process, if it runs."
@@ -224,8 +237,8 @@ the non-nil VALUE."
 
 (cl-defun ordo-chat-parity-ordo (scenario &key file resume reopen)
   "Play SCENARIO through ordo's chat buffer; return it normalized.
-Scenario `permission-pending' returns the buffer just before the
-permission answer.  FILE, when given, is the scenario file to play instead of SCENARIO's own.
+Scenarios `permission-pending' and `native-permission-pending' return
+the buffer just before the permission answer.  FILE, when given, is the scenario file to play instead of SCENARIO's own.
 RESUME resumes the session through `session/load' and sends no prompt.
 REOPEN kills the chat buffer once the turn is over and returns a new
 one, drawn from the session's entries.
@@ -235,8 +248,8 @@ ordo caches images under `ordo-session-directory', so that directory's
 image cache is renamed to agent-shell's in the text."
   (require 'ordo-chat)
   (require 'ordo-acp)
-  (let* ((pending-p (equal scenario "permission-pending"))
-         (scenario (if pending-p "permission" scenario))
+  (let* ((pending-p (member scenario '("permission-pending" "native-permission-pending")))
+         (scenario (if pending-p (string-remove-suffix "-pending" scenario) scenario))
          (file (or file (ordo-chat-parity-scenario-file scenario)))
          (plist (with-temp-buffer (insert-file-contents file)
                                   (read (current-buffer))))
@@ -245,6 +258,14 @@ image cache is renamed to agent-shell's in the text."
          (turns (length (plist-get plist :turns)))
          (resume (or resume (plist-get plist :resume)))
          (fails (plist-get plist :new-error))
+         (native (plist-get plist :native))
+         (server (when native
+                   (require 'ordo-native)
+                   (require 'fake-openai-server)
+                   (fake-openai-start plist)))
+         (ordo-session-providers (if server
+                                     (list (list "fake" :url (fake-openai-url server)))
+                                   ordo-session-providers))
          (ordo-chat-session-restore-verbosity
           (or (plist-get plist :restore-verbosity) 'minimal))
          (ordo-session-default-modes (and (plist-get plist :default-mode)
@@ -254,16 +275,23 @@ image cache is renamed to agent-shell's in the text."
          (ordo-session-directory (expand-file-name "sessions" tmp))
          (ordo-shell-root-path (file-name-as-directory tmp))
          (ordo-session-events-functions nil)
-         (backend (make-ordo-acp-backend
-                   :name "fake"
-                   :command (ordo-test-fake-agent
-                             file (expand-file-name "fake.log" tmp))))
+         (backend (if native
+                      (make-ordo-native-backend :name "fake")
+                    (make-ordo-acp-backend
+                     :name "fake"
+                     :command (ordo-test-fake-agent
+                               file (expand-file-name "fake.log" tmp)))))
          (buffers (buffer-list))
          session chat pending)
     (unwind-protect
         (progn
           (make-directory cwd)
+          (pcase-dolist (`(,path . ,text) (plist-get plist :files))
+            (let ((f (expand-file-name path cwd)))
+              (make-directory (file-name-directory f) t)
+              (with-temp-file f (insert text))))
           (setq session (ordo-session-create backend cwd "t"))
+          (when native (setf (ordo-session-model session) "m1"))
           (when resume
             (setf (ordo-session-backend-id session) "fake-1"))
           (setq chat (ordo-chat-open session))
@@ -290,7 +318,7 @@ image cache is renamed to agent-shell's in the text."
                                    turns))
                            (ordo-session-status session))
                  ('needs-you
-                  (when (equal scenario "permission")
+                  (when (member scenario '("permission" "native-permission"))
                     (setq pending (ordo-chat-parity--ordo-normalize chat tmp))
                     (with-current-buffer chat (ordo-chat-allow)))
                   nil)
@@ -305,10 +333,29 @@ image cache is renamed to agent-shell's in the text."
               (or pending (error "No permission request arrived"))
             (ordo-chat-parity--ordo-normalize chat tmp)))
       (when session (ordo-chat-parity--stop-agent session))
+      (when server (fake-openai-stop server))
       (let ((kill-buffer-query-functions nil))
         (dolist (b (buffer-list))
           (unless (memq b buffers) (kill-buffer b))))
       (delete-directory tmp t))))
+
+(defun ordo-chat-parity-turn (value)
+  "Return the turn in VALUE, a normalized buffer, as (:text TEXT :faces RUNS).
+TEXT runs from the end of the first prompt's marker to the last prompt,
+so the startup lines, which differ by backend, are left out.  RUNS are
+VALUE's face runs within it, counted from 0."
+  (let* ((text (plist-get value :text))
+         (start (+ (string-search "<shell-maker-end-of-prompt>" text)
+                   (length "<shell-maker-end-of-prompt>")))
+         (end (cl-loop with at = nil
+                       for i = (string-search "Fake> " text)
+                       then (string-search "Fake> " text (1+ i))
+                       while i do (setq at i)
+                       finally return at)))
+    (list :text (substring text start end)
+          :faces (cl-loop for (s e face) in (plist-get value :faces)
+                          when (and (< s end) (> e start))
+                          collect (list (- (max s start) start) (- (min e end) start) face)))))
 
 (defun ordo-chat-parity--upstream-face (face)
   "Return FACE with ordo's face names spelled as agent-shell's.
