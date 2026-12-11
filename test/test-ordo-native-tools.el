@@ -427,5 +427,71 @@ files of the project are killed afterwards."
       (should (string-match-p "150" text))
       (should (string-match-p "characters cut" text)))))
 
+;;;; Review fixes of Task 6
+
+(ert-deftest ant-dispatch-takes-the-mode-from-the-session ()
+  ;; ordo-native.el passes no mode: whatever it passes, the session's
+  ;; mode decides, and the dispatch asks through the session itself.
+  (ant-with (s _project)
+    (ordo-session-set-status s 'idle)
+    (ordo-session-set-status s 'working)
+    (setf (ordo-session-modes s) '(:currentModeId "ask"))
+    (let (result)
+      (ordo-native-tools-dispatch
+       s '(:id "c1" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
+       :done (lambda (r) (setq result r)))
+      (should (eq (ordo-session-status s) 'needs-you))
+      (should-not result)
+      (should (equal (plist-get (car (ordo-session-permissions s)) :options)
+                     (ordo-native-tools-options nil)))
+      (ordo-native-tools-answer (plist-get (car (ordo-session-permissions s)) :request) 'deny)
+      (should (equal (plist-get result :text) "denied by the user")))
+    (setf (ordo-session-modes s) '(:currentModeId "auto"))
+    (let (result)
+      (ordo-native-tools-dispatch
+       s '(:id "c2" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
+       :done (lambda (r) (setq result r)))
+      (should-not (plist-get result :failed)))))
+
+(ert-deftest ant-a-dead-turn-cannot-answer ()
+  (ant-with (s _project)
+    (ordo-session-set-status s 'idle)
+    (ordo-session-set-status s 'working)
+    (setf (ordo-session-modes s) '(:currentModeId "ask"))
+    (let (result (live t))
+      (ordo-native-tools-dispatch
+       s '(:id "c1" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
+       :live (lambda () live) :done (lambda (r) (setq result r)))
+      (setq live nil)
+      (ordo-native-tools-answer (plist-get (car (ordo-session-permissions s)) :request) 'allow)
+      (should-not result))))
+
+(ert-deftest ant-a-symlink-cycle-asks-and-is-never-always ()
+  (ant-with (s project)
+    (make-symbolic-link "loop2" (expand-file-name "loop" project))
+    (make-symbolic-link "loop" (expand-file-name "loop2" project))
+    (should (ordo-native-tools-call-asks-p s "read" '(:path "loop") "auto"))
+    (should (ordo-native-tools-call-asks-p s "grep" '(:pattern "x" :path "loop/x") "auto"))
+    (should-not (ordo-native-tools-always-covers-p s "write" '(:path "loop" :content "x")))))
+
+(ert-deftest ant-echoed-arguments-and-names-are-cut ()
+  (let ((long (make-string 1000 ?x)))
+    (dolist (call (list (list :id "c" :name long :arguments "{}")
+                        (list :id "c" :name "read" :arguments (concat "{\"path\":\"" long))))
+      (let ((message (condition-case err (progn (ordo-native-tools-parse call) nil)
+                       (ordo-native-tools-error (cadr err)))))
+        (should message)
+        (should (< (length message) 400))))))
+
+(ert-deftest ant-shell-drops-secret-variables ()
+  (ant-with (s _project)
+    (let ((process-environment
+           (append '("MY_API_KEY=s3cr1" "GH_TOKEN=s3cr2" "db_password=s3cr3"
+                     "X_SECRET=s3cr4" "my_token=s3cr5" "ANT_KEEP=kept")
+                   process-environment)))
+      (let ((text (plist-get (ant-run s "shell" '(:command "env")) :text)))
+        (should (string-match-p "ANT_KEEP=kept" text))
+        (should-not (string-match-p "s3cr" text))))))
+
 (provide 'test-ordo-native-tools)
 ;;; test-ordo-native-tools.el ends here

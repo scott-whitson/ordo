@@ -306,7 +306,10 @@ messages."
                                      (ordo-native-tools-definitions))
           :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
           :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
-          :on-done (ordo-native--live s turn (lambda (reply) (ordo-native--replied s turn reply)))
+          :on-done (ordo-native--live
+                    s turn (lambda (reply)
+                             (condition-case err (ordo-native--replied s turn reply)
+                               (error (ordo-native--internal-error s turn err)))))
           :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
       ;; A request that cannot start, such as one whose key file is
       ;; missing, fails the turn as a failed request does.
@@ -332,6 +335,7 @@ ends the turn, unless steering text waits for another request."
         (ordo-native--put s :turn nil)
         (ordo-session-turn-ended s "end_turn")))
      (t
+      (setq calls (ordo-native--unique-ids calls))
       (ordo-native--append
        s (list :role "assistant"
                :content (if (string-empty-p (or text "")) :null text)
@@ -354,6 +358,35 @@ ends the turn, unless steering text waits for another request."
         (cl-incf (ordo-native--turn-rounds turn))
         (ordo-native--run-calls s turn calls))))))
 
+(defun ordo-native--unique-ids (calls)
+  "Return CALLS with each id made unique within the reply.
+A repeated id gets a suffix, so each call gets its own result: a strict
+provider refuses a history in which a call has none."
+  (let ((seen nil))
+    (mapcar (lambda (call)
+              (let* ((id (plist-get call :id)) (new id) (n 1))
+                (while (member new seen)
+                  (setq new (format "%s_%d" id (cl-incf n))))
+                (push new seen)
+                (if (equal new id) call
+                  (plist-put (copy-sequence call) :id new))))
+            calls)))
+
+(defun ordo-native--internal-error (s turn err)
+  "End session S's TURN on ERR, an error inside the loop itself.
+Each call without a result gets one that names ERR, a running tool is
+killed, and the turn fails as a failed request does.  Nothing happens
+once TURN is no longer the session's."
+  (when (and turn (eq turn (ordo-native--state s :turn)))
+    (let ((message (error-message-string err))
+          (proc (ordo-native--state s :tool-process)))
+      (ordo-native--answer-calls s turn (format "failed: %s" message))
+      (ordo-native--put s :turn nil)
+      (ordo-native--put s :tool-process nil)
+      (when (process-live-p proc)
+        (delete-process proc))
+      (ordo-native--failed s (list :code 'error :message message)))))
+
 (defun ordo-native--output-limit (s)
   "Return the most characters one tool result of session S may hold.
 That is a quarter of the window, at three characters a token."
@@ -373,7 +406,9 @@ Once the person has steered, the calls not started yet are not run."
 (defun ordo-native--run-call (s turn call next)
   "Run CALL in session S's TURN through the tools' dispatch, then call NEXT.
 The call's tool entry goes from pending to in_progress to completed or
-failed, and its result becomes a tool message."
+failed, and its result becomes a tool message.  An error before the
+result is the call's result; an error after it, in the work that
+follows, ends the turn (`ordo-native--internal-error')."
   (let* ((id (plist-get call :id))
          (name (plist-get call :name))
          (args (cdr (ignore-errors (ordo-native-tools-parse call))))
@@ -381,47 +416,47 @@ failed, and its result becomes a tool message."
                  s (append (list :type 'tool :toolCallId id :status "pending")
                            (ordo-native-tools-entry (format "%s" name) args s))))
          (entry-id (plist-get entry :id))
-         (done-p nil))
+         (done-p nil)
+         (done (ordo-native--live
+                s turn
+                (lambda (result)
+                  (unless done-p
+                    (setq done-p t)
+                    (ordo-native--put s :tool-process nil)
+                    (ordo-native--append s (list :role "tool" :tool_call_id id
+                                                 :content (plist-get result :text)))
+                    (ordo-session-update-entry
+                     s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
+                                      :content (vconcat (plist-get result :content))))
+                    ;; From a tool's sentinel nothing else would catch it.
+                    (condition-case err (funcall next)
+                      (error (ordo-native--internal-error s turn err))))))))
     (push (cons id entry-id) (ordo-native--turn-entries turn))
-    (cl-flet ((track (proc)
-                ;; A tool that finished at once has no process to keep, and
-                ;; the next call may have stored its own by then.
-                (when (and (processp proc) (not done-p))
-                  (ordo-native--put s :tool-process proc))
-                proc))
-      (track
-       (ordo-native-tools-dispatch
-        s call (plist-get (ordo-session-modes s) :currentModeId)
-        :limit (ordo-native--output-limit s)
-        :ask (ordo-native--live
-              s turn
-              (lambda (options answer)
-                (ordo-session-request-permission
-                 s (list :request (list :call call
-                                        :answer (ordo-native--live
-                                                 s turn (lambda (choice)
-                                                          (track (funcall answer choice)))))
-                         :title (plist-get entry :title)
-                         :options options
-                         :toolCall (list :toolCallId id
-                                         :title (plist-get entry :title)
-                                         :kind (plist-get entry :kind)
-                                         :rawInput (plist-get entry :rawInput)
-                                         :locations (plist-get entry :locations))))))
-        :run (ordo-native--live
-              s turn (lambda () (ordo-session-update-entry s entry-id '(:status "in_progress"))))
-        :done (ordo-native--live
-               s turn
-               (lambda (result)
-                 (unless done-p
-                   (setq done-p t)
-                   (ordo-native--put s :tool-process nil)
-                   (ordo-native--append s (list :role "tool" :tool_call_id id
-                                                :content (plist-get result :text)))
-                   (ordo-session-update-entry
-                    s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
-                                     :content (vconcat (plist-get result :content))))
-                   (funcall next)))))))))
+    (condition-case err
+        (ordo-native-tools-dispatch
+         s call
+         :limit (ordo-native--output-limit s)
+         :live (lambda () (eq turn (ordo-native--state s :turn)))
+         :display (list :toolCallId id
+                        :title (plist-get entry :title)
+                        :kind (plist-get entry :kind)
+                        :rawInput (plist-get entry :rawInput)
+                        :locations (plist-get entry :locations))
+         :run (ordo-native--live
+               s turn (lambda () (ordo-session-update-entry s entry-id '(:status "in_progress"))))
+         ;; A tool that finished at once has no process to keep, and the
+         ;; next call may have stored its own by then.
+         :process (ordo-native--live
+                   s turn (lambda (proc)
+                            (unless done-p (ordo-native--put s :tool-process proc))))
+         :done done)
+      (error
+       (if done-p
+           (ordo-native--internal-error s turn err)
+         (funcall done (list :text (format "failed: %s" (error-message-string err))
+                             :failed t
+                             :content (list (ordo-native-tools--text-item
+                                             (error-message-string err))))))))))
 
 (defun ordo-native--answer-calls (s turn text)
   "Give each call of session S's last assistant message that has no result TEXT.
@@ -473,10 +508,12 @@ and every tool call without a result gets \"cancelled by the user\"."
   (ordo-native--abort s)
   (ordo-session-drop-requests s 'cancelled 'cancelled))
 
-(cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) _s request choice)
-  ;; REQUEST is (:call CALL :answer FN); FN is the dispatch's answer.
-  (when-let* ((answer (plist-get request :answer)))
-    (funcall answer choice)))
+(cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) s request choice)
+  ;; REQUEST is the dispatch's own; only it acts on the answer.
+  (let ((turn (ordo-native--state s :turn)))
+    (condition-case err
+        (ordo-native-tools-answer request choice)
+      (error (ordo-native--internal-error s turn err)))))
 
 (cl-defmethod ordo-backend-steer ((_backend ordo-native-backend) s text)
   ;; `ordo-session-steer' adds the user entry; this only queues the text

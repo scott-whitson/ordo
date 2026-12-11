@@ -816,6 +816,12 @@ Built on 2026-12-10. What the build settled:
 - `ordo-session-answer` shows the next request only when it is not shown yet. The native answer can run a call and reach the next one, which asks through `ordo-session-request-permission` before `ordo-session-answer` returns; without the check its card was shown twice. Test: `anl-a-second-call-asks-once-after-an-answer`.
 - `ordo-native-tools-run` calls DONE once: an error raised after DONE ran comes from DONE's own work and is passed on.
 - An assistant message with tool calls has `content` null when the reply had no text. Tool entries carry `:content` as a vector, as ACP's do.
+- The review of Task 6 (2026-12-10) changed five things:
+  - A path whose symlinks cannot be followed counts as outside and guarded. A cycle makes `file-truename` signal a plain `error`, so such a call asks in every mode and is never covered by `always`. Any other error in the rule makes `ordo-native-tools-call-asks-p` ask. An error in the loop no longer leaves a session `working`. An error before a call's result becomes that call's result. An error after it, including one from a tool's sentinel, answers every open call with the error and fails the turn (`ordo-native--internal-error`).
+  - The dispatch reads the mode from the session and queues the permission request itself. It is `ordo-native-tools-dispatch` (SESSION CALL &key LIMIT LIVE DISPLAY RUN PROCESS DONE). ordo-native.el gives it only the `toolCall` display fields and a LIVE predicate, and `ordo-backend-answer` forwards to `ordo-native-tools-answer`, so a proposal that changes that line names a forbidden symbol.
+  - Error results cut the model's echoed name and arguments to 200 characters.
+  - Ids repeated within one reply get a suffix (`dup_2`), so each call gets its own result.
+  - Ruling (controller, 2026-12-10): a tool process does not inherit an environment variable whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, or contains `PASSWORD`, in any case. The pattern is `ordo-native-tools-secret-environment`, in the forbidden file and in `ordo-loop-forbidden-symbols`.
 - Tests added beyond the list: `anl-always-never-covers-a-guarded-write`, `anl-a-second-call-asks-once-after-an-answer`, `anl-ending-at-a-permission-prompt-answers-it-cancelled` and `anl-tool-rounds-are-capped`. `anl-the-request-holds-system-user-and-thinking` now expects the six tools in the request.
 
 ---

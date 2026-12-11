@@ -779,6 +779,14 @@ the guardrail starts rejecting honest work and gets deleted."
                  (ordo-loop-proposal-refusal
                   (alo-hdr "ordo-native.el" "-  (ordo-native-tools-check-mode mode-id)\n+\n")))))
 
+(ert-deftest alo-changing-how-a-native-answer-is-forwarded-is-refused ()
+  ;; The backend's answer is one line that names the forbidden answer, so a
+  ;; proposal cannot turn a person's deny into an allow there.
+  (should (equal "symbol ordo-native-tools-answer"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-native.el"
+                           "-  (ordo-native-tools-answer request choice))\n+  (ordo-native-tools-answer request 'allow))\n")))))
+
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper
 would stand in for the forbidden one in every later gate."

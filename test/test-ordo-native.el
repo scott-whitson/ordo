@@ -323,7 +323,7 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (if (equal (plist-get m :role) "tool")
           (setq open (delete (plist-get m :tool_call_id) open))
         (when open (cl-return nil))
-        (dolist (c (plist-get m :tool_calls))
+        (dolist (c (append (plist-get m :tool_calls) nil))
           (push (plist-get c :id) open))))))
 
 (defun anl-wait-status (s status)
@@ -674,6 +674,77 @@ S is a session on provider \"fake\" with model \"m1\", already started."
                                                     (ordo-native--state s :messages))))))
       (anl-turn s "again")
       (should (anl-all-calls-answered-p (anl-messages server 3))))))
+
+;;;; Review fixes of Task 6
+
+(ert-deftest anl-a-symlink-cycle-is-an-error-result ()
+  ;; `file-truename' signals a plain error on a cycle; the call must still
+  ;; get a result and the turn must end.
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"loop\"}")
+                                                    '("call-2" "write" "{\"path\":\"loop\",\"content\":\"x\"}")))))
+    (make-symbolic-link "loop2" (expand-file-name "loop" fake-openai-project))
+    (make-symbolic-link "loop" (expand-file-name "loop2" fake-openai-project))
+    (anl-mode s "auto")
+    (ordo-session-send s "go")
+    ;; Where a cycle leads is unknown, so both calls ask, even in Auto,
+    ;; and neither offers `always'.
+    (anl-wait-status s 'needs-you)
+    (should (equal (mapcar (lambda (o) (plist-get o :kind))
+                           (plist-get (ordo-session-last-entry s 'permission) :options))
+                   '("allow_once" "reject_once")))
+    (ordo-session-answer s 'allow)
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "failed"))
+    (should (anl-all-calls-answered-p (anl-messages server 1)))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anl-an-error-after-a-tool-in-its-sentinel-ends-the-turn ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "shell" "{\"command\":\"echo hi\"}")
+                                                    '("call-2" "shell" "{\"command\":\"echo two\"}")))))
+    (anl-mode s "auto")
+    (let ((orig (symbol-function 'ordo-native--run-calls))
+          (n 0))
+      (cl-letf (((symbol-function 'ordo-native--run-calls)
+                 (lambda (&rest args)
+                   ;; The second run follows the first call's result, from
+                   ;; its shell's sentinel, and raises there.
+                   (if (= 2 (cl-incf n)) (error "boom in the chain")
+                     (apply orig args)))))
+        (ordo-session-send s "go")
+        (anl-idle s)))
+    (should (equal (ordo-session-stop-reason s) "error"))
+    (should (string-match-p "boom" (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (let ((messages (ordo-native--state s :messages)))
+      (should (anl-all-calls-answered-p messages))
+      (should (= 2 (length (anl-tool-results messages)))))
+    (should-not (ordo-native--state s :turn))
+    (should (= 1 (length (fake-openai-requests server))))))
+
+(ert-deftest anl-a-call-raising-before-its-result-gets-an-error-result ()
+  ;; An error before DONE ran is that call's result, and the turn goes on.
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}")))))
+    (anl-file "a.el")
+    (cl-letf (((symbol-function 'ordo-native-tools-dispatch)
+               (lambda (&rest _) (error "dispatch broke"))))
+      (anl-turn s "go"))
+    (should (string-match-p "dispatch broke"
+                            (cdr (assoc "call-1" (anl-tool-results (anl-messages server 1))))))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anl-duplicate-call-ids-get-one-result-each ()
+  (let ((ordo-native-max-tool-rounds 0))
+    (anl-with (s server `(:replies (,(anl-tools-reply '("dup" "read" "{\"path\":\"a.el\"}")
+                                                      '("dup" "read" "{\"path\":\"b.el\"}")))))
+      (anl-turn s "go")
+      (anl-turn s "again")
+      (let* ((messages (anl-messages server 1))
+             (assistant (cl-find-if (lambda (m) (plist-get m :tool_calls)) messages))
+             (ids (mapcar (lambda (c) (plist-get c :id)) (plist-get assistant :tool_calls))))
+        (should (= 2 (length (delete-dups (copy-sequence ids)))))
+        (should (equal (sort (mapcar #'car (anl-tool-results messages)) #'string<)
+                       (sort ids #'string<)))))))
 
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

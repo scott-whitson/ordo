@@ -104,7 +104,9 @@ its own tools out (Scott, 2026-12-10).")
     ordo-native-tools--exposure ordo-native-tools-always-covers-p
     ordo-native-tools--names ordo-native-tools-parse ordo-native-tools-options
     ordo-native-tools--always ordo-native-tools--allow-always
-    ordo-native-tools--call ordo-native-tools-dispatch)
+    ordo-native-tools--call ordo-native-tools-dispatch ordo-native-tools-answer
+    ordo-native-tools--echo ordo-native-tools-secret-environment
+    ordo-native-tools--environment)
   "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are
