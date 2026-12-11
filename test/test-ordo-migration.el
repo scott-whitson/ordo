@@ -55,7 +55,8 @@ takes the configured model and the width the table was created at -- not
      (sqlite-execute db "PRAGMA user_version = 5;")
      (should-not (sqlite-select db "SELECT name FROM sqlite_master WHERE name = 'sessions';"))
      (ordo--migrate-db db)
-     (should (equal '("id" "backend" "backend_id" "project" "title" "status" "created" "updated")
+     (should (equal '("id" "backend" "backend_id" "project" "title" "status" "created" "updated"
+                      "model")
                     (mapcar (lambda (row) (nth 1 row))
                             (sqlite-select db "PRAGMA table_info(sessions);"))))
      (should (= ordo-db-schema-version
@@ -64,6 +65,24 @@ takes the configured model and the width the table was created at -- not
      (sqlite-execute db "INSERT INTO sessions (id) VALUES ('s1');")
      (ordo--migrate-db db)
      (should (= 1 (caar (sqlite-select db "SELECT count(*) FROM sessions;")))))))
+
+(ert-deftest am-a-v6-database-gains-the-model-column ()
+  (ordo-test-with-temp-db
+   (let ((db (ordo-db)))
+     ;; A version 6 sessions table, which has no model column.
+     (sqlite-execute db "DROP TABLE sessions;")
+     (sqlite-execute db "CREATE TABLE sessions (id TEXT PRIMARY KEY, backend TEXT,
+backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated REAL);")
+     (sqlite-execute db "INSERT INTO sessions (id, backend) VALUES ('s1', 'pi');")
+     (sqlite-execute db "PRAGMA user_version = 6;")
+     (should-not (ordo--column-exists-p db "sessions" "model"))
+     (ordo--migrate-db db)
+     (should (ordo--column-exists-p db "sessions" "model"))
+     (should (= 7 (caar (sqlite-select db "PRAGMA user_version;"))))
+     ;; The row survives, and a second run changes nothing.
+     (ordo--migrate-db db)
+     (should (equal '(("s1" "pi" nil))
+                    (sqlite-select db "SELECT id, backend, model FROM sessions;"))))))
 
 (ert-deftest am-migration-is-idempotent ()
   (ordo-test-with-temp-db

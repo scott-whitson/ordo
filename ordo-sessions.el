@@ -41,6 +41,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 
+(declare-function ordo-native-backend-p "ordo-native" (object))
+
 (defun ordo-session--root (dir)
   "Return DIR as an absolute directory name with a trailing slash."
   (file-name-as-directory (expand-file-name dir)))
@@ -59,8 +61,10 @@ else `ordo-session-default-backend'."
   "Return a backend name for PROJECT, asking when ASK is non-nil.
 `ordo-self-new' uses it; `ordo-session-new' picks an agent and model."
   (if ask
-      (completing-read "Backend: " ordo-session-backends nil t nil nil
-                       (ordo-session-backend-for project))
+      (completing-read "Backend: "
+                       (append (mapcar #'car ordo-session-providers)
+                               (mapcar #'car ordo-session-backends))
+                       nil t nil nil (ordo-session-backend-for project))
     (ordo-session-backend-for project)))
 
 ;; The pane buffer's `default-directory' is that of whichever buffer first
@@ -95,22 +99,35 @@ the directory's project root, else the directory itself."
 ;; the cached pairs; a plain `ordo-session-new' repeats the last one.
 
 (defun ordo-session--installed-p (name)
-  "Return non-nil when agent NAME is configured and its program is on PATH."
-  (let ((program (cadr (assoc name ordo-session-backends))))
-    (and program (executable-find program))))
+  "Return non-nil when agent NAME can start.
+That is a provider in `ordo-session-providers', which needs no program,
+or an agent in `ordo-session-backends' whose program is on PATH."
+  (or (and (assoc name ordo-session-providers) t)
+      (let ((program (cadr (assoc name ordo-session-backends))))
+        (and program (executable-find program)))))
 
 (defun ordo-session--pick-agent ()
   "Read an agent and model, and return (NAME . MODEL), MODEL nil for default.
-The choices are every installed agent's default and its cached models."
+The choices are every installed agent's default and its cached models,
+then each provider's models: the cached ones, else its `:models'.  A
+provider whose list is not known yet, because no session of it has
+started, offers its default, which takes the first model it serves."
   (let* ((cache (plist-get (ordo-session--agents) :models))
+         (pairs (lambda (name models)
+                  (mapcar (lambda (model)
+                            (cons (format "%s · %s" name model) (cons name model)))
+                          models)))
          (choices
-          (cl-loop for (name) in ordo-session-backends
-                   when (ordo-session--installed-p name)
-                   collect (cons (format "%s · default" name) (cons name nil))
-                   and append (mapcar (lambda (model)
-                                        (cons (format "%s · %s" name model)
-                                              (cons name model)))
-                                      (cdr (assoc name cache)))))
+          (append
+           (cl-loop for (name) in ordo-session-backends
+                    when (ordo-session--installed-p name)
+                    collect (cons (format "%s · default" name) (cons name nil))
+                    and append (funcall pairs name (cdr (assoc name cache))))
+           (cl-loop for (name . spec) in ordo-session-providers
+                    for models = (or (cdr (assoc name cache)) (plist-get spec :models))
+                    append (if models
+                               (funcall pairs name models)
+                             (list (cons (format "%s · default" name) (cons name nil)))))))
          (last (plist-get (ordo-session--agents) :last))
          (default (car (rassoc last choices))))
     (unless choices
@@ -585,6 +602,10 @@ fails or is cancelled archives nothing."
                            (bound-and-true-p ordo-chat--session))
                          (user-error "No session here"))))
   (let ((title (ordo-session-title session)))
+    (when (and (featurep 'ordo-native)
+               (ordo-native-backend-p (ordo-session-backend session)))
+      (user-error "Session %s is native, and distill needs MCP, which native sessions get in part 2"
+                  title))
     (when (memq (ordo-session-status session) '(working needs-you))
       (user-error "Session %s is busy; distill it once its turn is over" title))
     (when (gethash session ordo-session--distilling)

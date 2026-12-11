@@ -149,7 +149,11 @@ change inside a session with ~C-c C-v~ also counts as the last one used.
 or ~pi · default~, and then for a directory. An agent reports its models only
 after a session of it starts, so ordo remembers each agent's models from its
 sessions. Until an agent has run, the picker offers only ~<agent> · default~.
-The picker hides an agent whose program is not on ~PATH~. ordo keeps the model
+The picker hides an agent whose program is not on ~PATH~. A provider of
+~:providers~ (see "Configuration") is listed with its models, such as ~gonk ·
+qwen~: those of its ~:models~, else those its server listed when a session of
+it last started. Before either, it offers ~<provider> · default~, which takes
+the first model the server lists. ordo keeps the model
 lists and the last choice in ~.agents.eld~ under ~ordo-session-directory~, so
 they survive a restart.
 
@@ -214,8 +218,9 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   are sent only after a no. Neither ~m~ nor ~d~ moves a transcript that a
   buffer holds unsaved edits to, or overwrites a file in the archive. Each memory enters unidex at ~candidate~ trust, for review in the
   unidex panel. A turn that fails or is cancelled archives nothing, and a
-  session that is working or needs you is refused. ~ordo-session-distill-prompt~
-  holds the prompt text.
+  session that is working or needs you is refused. A session of a provider is
+  refused too, until native sessions can call MCP tools such as unidex.
+  ~ordo-session-distill-prompt~ holds the prompt text.
 - ~k~ ends the session at point, after you confirm.
 - ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
   transcripts the pane does not list yet.
@@ -290,9 +295,14 @@ apart from the project entry.
 
 ~:providers~ (variable ~ordo-session-providers~) lists the OpenAI-compatible
 model servers for the native agent loop, which is being built
-(~docs/design/2026-12-10-native-loop-port.md~). Nothing starts a native session
-yet. Each entry is a name, a ~:url~, and optionally a ~:key~, ~:models~ and
-~:context~:
+(~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
+name for ~ordo-session-new~, and its session runs in ordo itself; it can
+answer but not yet use tools. Each session start asks the server for its model
+list (~GET /models~), unless the entry lists ~:models~, and a session saved
+with a model resumes with it. The ~model~ column that holds it is new in the
+database schema (version 7), so an Emacs that opened the database before
+needs a restart. Each entry is a name, a ~:url~, and optionally a ~:key~,
+~:models~ and ~:context~:
 
 #+begin_src elisp
 (:providers (("gonk" :url "http://127.0.0.1:8080/v1")

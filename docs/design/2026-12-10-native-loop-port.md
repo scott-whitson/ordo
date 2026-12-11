@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported on branch `native-loop` (commits in the table below); tasks 4 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and task 4 built on branch `native-loop` (commits in the table below); tasks 5 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -62,7 +62,7 @@ and its last line is the result to report.
 | 1 | Providers in `config.eld`, and the key source | Done in `a090497` |
 | 2 | A fake OpenAI server, and the streaming client on plz | Done in `35e929d` |
 | 3 | The backend, and a turn without tools | Done in `3c3011d` |
-| 4 | Choosing a native agent, model lists at session start, the model column | To do |
+| 4 | Choosing a native agent, model lists at session start, the model column | Done in the commit `feat(native): pick a provider and model, with model lists fetched at session start` |
 | 5 | The six tools, and the forbidden target | To do |
 | 6 | Tool calls in the turn: permissions, cancel and steering | To do |
 | 7 | The message log, resume, and the log's move with the transcript | To do |
@@ -653,7 +653,14 @@ Port (2026-12-10): rewritten from the 2026-12-05 text. There is no idle timer, t
 
 - [ ] **Step 4: Run** the four suites, then `bash test/run.sh`. Expected: PASS, then exit 0. The schema column needs an Emacs restart the first time; the README and the handoff say so.
 
-- [ ] **Step 5: Commit** `feat(sessions): pick a provider and model, with model lists fetched at session start`.
+- [ ] **Step 5: Commit** `feat(native): pick a provider and model, with model lists fetched at session start`.
+
+Built on 2026-12-10. What the build settled:
+
+- The picker shows "<provider> · default" only while neither the cache nor `:models` names a model for the provider. Once a list is known, it shows the models.
+- A session that has a model is `idle` at once, and its list arrives later. A session without one stays `starting` until the list arrives, and a list that arrives after the session ended is ignored.
+- `ordo-session-load-stored` restores the model for every backend, ACP ones included. An ACP resume then asks the agent for the stored model, as a crew start does.
+- Two tests changed with the code: `asn-a-prefix-argument-asks` reads the backend collection as strings, because it now holds provider names too, and `anl-no-model-fails-with-a-notice` waits for `failed`, because the model list is fetched asynchronously.
 
 ---
 

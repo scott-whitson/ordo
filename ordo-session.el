@@ -172,13 +172,19 @@ tokens.  Example:
   :group 'ordo)
 
 (declare-function make-ordo-acp-backend "ordo-acp")
+(declare-function make-ordo-native-backend "ordo-native")
 
 (defun ordo-session-make-backend (name)
-  "Return the `ordo-acp-backend' that `ordo-session-backends' calls NAME."
-  (let ((cell (assoc name ordo-session-backends)))
-    (unless cell
-      (user-error "No session backend named %s (see `ordo-session-backends')" name))
-    (make-ordo-acp-backend :name name :command (cdr cell))))
+  "Return the backend called NAME.
+A name in `ordo-session-providers' makes an `ordo-native-backend'; a
+name in `ordo-session-backends' makes an `ordo-acp-backend'."
+  (if (assoc name ordo-session-providers)
+      (progn (require 'ordo-native)
+             (make-ordo-native-backend :name name))
+    (let ((cell (assoc name ordo-session-backends)))
+      (unless cell
+        (user-error "No session backend named %s (see `ordo-session-backends' and `ordo-session-providers')" name))
+      (make-ordo-acp-backend :name name :command (cdr cell)))))
 
 (defcustom ordo-session-project-backends nil
   "Alist of project root to the backend name that project's sessions use.
@@ -788,21 +794,24 @@ transcript is not rewritten while the session is `stale': the file then
 holds more than memory does, so only the session's new entries are added."
   (sqlite-execute
    (ordo-db)
-   (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+   (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated, model)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
                                backend_id = excluded.backend_id,
                                project = excluded.project,
                                title = excluded.title,
                                status = excluded.status,
-                               updated = excluded.updated;"
+                               updated = excluded.updated,
+                               model = excluded.model;"
            (ordo--sql-quote (ordo-session-id session))
            (ordo--sql-quote (ordo-backend-name (ordo-session-backend session)))
            (ordo--sql-quote (ordo-session-backend-id session))
            (ordo--sql-quote (ordo-session-project session))
            (ordo--sql-quote (ordo-session-title session))
            (ordo--sql-quote (ordo-session-status session))
-           (ordo-session-created session) (ordo-session-modified session)))
+           (ordo-session-created session) (ordo-session-modified session)
+           (let ((model (ordo-session-model session)))
+             (ordo--sql-quote (and (stringp model) model)))))
   (cond ((not (ordo-session-stale session))
          (ordo-session--write-transcript session))
         ((and (ordo-session-appended session)
@@ -1041,8 +1050,8 @@ and model become the last used."
 Each is `done' and has no process: it is a record until it is resumed
 with `ordo-backend-resume'.  A row whose backend is no longer configured
 is skipped."
-  (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated)
-                 (sqlite-select (ordo-db) "SELECT id, backend, backend_id, project, title, created, updated
+  (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated ,model)
+                 (sqlite-select (ordo-db) "SELECT id, backend, backend_id, project, title, created, updated, model
 FROM sessions;"))
     (unless (ordo-session-get id)
       (condition-case err
@@ -1050,7 +1059,7 @@ FROM sessions;"))
                           :id id :backend (ordo-session-make-backend backend)
                           :backend-id backend-id :project project :title title
                           :status 'done :created created :updated updated
-                          :stale t :appended 0)))
+                          :model model :stale t :appended 0)))
             (puthash id session ordo-session--registry)
             (ordo-session--run session 'created))
         (error (message "ordo-session: skipping stored session %s: %s"

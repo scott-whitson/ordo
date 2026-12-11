@@ -104,8 +104,12 @@ whatever the writer left; nothing is created or migrated.")
 (defconst ordo-kind-list '("file" "info" "org-node" "nix-option" "hm-option")
   "The source kinds ordo understands, in schema order.")
 
-(defconst ordo-db-schema-version 6
+(defconst ordo-db-schema-version 7
   "Current schema version.  Bump when adding a migration.
+7 added `sessions.model': the model a session runs.  An ACP agent keeps
+its own model, but a native session (ordo-native.el) has no agent to ask,
+so a resumed one reads its model from here.
+
 6 added `sessions': one row per agent session, so the list of sessions
 survives Emacs.  The transcript is not stored here but in a markdown file
 the indexer reads (see `ordo-session-save'); the row is what lets Emacs
@@ -265,6 +269,8 @@ one interrupted midway through an earlier migration."
   created REAL,
   updated REAL
 );")
+  ;; Version 7.
+  (ordo--ensure-column db "sessions" "model" "TEXT")
   ;; Created and filled by every open until 2026-12, and never queried.
   (sqlite-execute db "DROP TABLE IF EXISTS kinds;")
   (sqlite-execute db (format "PRAGMA user_version = %d;" ordo-db-schema-version)))

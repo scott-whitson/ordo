@@ -85,33 +85,70 @@
 (cl-defmethod ordo-backend-name ((backend ordo-native-backend))
   (ordo-native-backend-name backend))
 
+(defun ordo-native--offer-models (s models)
+  "Offer MODELS in session S's model option, and announce the change.
+A session without a model takes the first.  `ordo-session--note-agent'
+hears the `info-changed' and caches the list for the picker."
+  (let ((option (ordo-native--option s "model")))
+    (unless (ordo-session-model s)
+      (setf (ordo-session-model s) (car models)))
+    (plist-put option :currentValue (ordo-session-model s))
+    (plist-put option :options
+               (vconcat (mapcar (lambda (id) (list :value id :name id)) models)))
+    (ordo-session-info-changed s)))
+
 (cl-defmethod ordo-backend-start ((backend ordo-native-backend) s)
   (let* ((name (ordo-native-backend-name backend))
          (provider (ordo-native-api-provider name))
-         (models (or (plist-get provider :models)
-                     (cdr (assoc name (plist-get (ordo-session--agents) :models)))))
-         (model (or (ordo-session-model s) (car models))))
+         (known (or (plist-get provider :models)
+                    (cdr (assoc name (plist-get (ordo-session--agents) :models)))))
+         (model (or (ordo-session-model s) (car known))))
     (setf (ordo-session-backend-id s) (ordo-session-id s))
-    (if (not (and provider model))
+    (if (not provider)
         (progn
           (ordo-session-add-entry
            s (list :type 'notice
-                   :text (if provider
-                             (format "Provider %s has no model: its model list has not loaded." name)
-                           (format "No provider named %s (see `ordo-session-providers')." name))))
+                   :text (format "No provider named %s (see `ordo-session-providers')." name)))
           (ordo-session-set-status s 'failed))
       (setf (ordo-session-model s) model
             (ordo-session-modes s)
             (ordo-native--modes (or (cdr (assoc name ordo-session-default-modes)) "ask"))
-            (ordo-session-config-options s) (ordo-native--config-options model models))
+            (ordo-session-config-options s) (ordo-native--config-options model known))
       (ordo-native--put s :messages (list (list :role "system" :content ordo-native--system-prompt)))
       (ordo-native--put s :window ordo-native--default-window)
       ;; A bad key file signals here; the first prompt reports it.
       (ignore-errors
         (ordo-native-api-context
          provider (lambda (n) (when n (ordo-native--put s :window n)))))
-      (ordo-session-startup-step s '(:ready t))
-      (ordo-session-turn-ended s nil))))
+      (cl-flet ((ready ()
+                  (ordo-session-startup-step s '(:ready t))
+                  (ordo-session-turn-ended s nil)))
+        ;; The model list is fetched at every start, never on a timer.  A
+        ;; session that has its model is ready at once and gets the list
+        ;; when it comes; one without waits for the list and takes its
+        ;; first model.
+        (let ((waiting (not model)))
+          (unless waiting (ready))
+          (ordo-native--fetch-models
+           provider
+           (lambda (models)
+             (cond ((not (ordo-session-running-p s)))
+                   (models
+                    (ordo-native--offer-models s models)
+                    (when (and waiting (eq (ordo-session-status s) 'starting))
+                      (ready)))
+                   ((and waiting (eq (ordo-session-status s) 'starting))
+                    (ordo-session-add-entry
+                     s (list :type 'notice
+                             :text (format "Provider %s has no model: its model list could not be loaded." name)))
+                    (ordo-session-set-status s 'failed))))))))))
+
+(defun ordo-native--fetch-models (provider callback)
+  "Call CALLBACK with PROVIDER's model ids, or nil when they cannot be had.
+A key file that cannot be read counts as a failed fetch."
+  (condition-case nil
+      (ordo-native-api-models provider callback)
+    (error (funcall callback nil))))
 
 ;;;; Modes and options
 

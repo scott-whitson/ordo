@@ -75,6 +75,16 @@ FROM sessions;"))))
         (should (= (ordo-session-created s) (ordo-session-created loaded)))
         (should-not (ordo-session-state loaded))))))
 
+(ert-deftest ass-the-model-survives-the-store ()
+  (ass--with-store
+    (let ((s (ass--session)) (backend (make-ordo-test-backend)))
+      (setf (ordo-session-model s) "m1")
+      (ordo-session-save s)
+      (clrhash ordo-session--registry)
+      (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) backend)))
+        (ordo-session-load-stored))
+      (should (equal "m1" (ordo-session-model (ordo-session-get (ordo-session-id s))))))))
+
 (defun ass--resume (capabilities)
   "Save a session, reload it, and resume it on a fake agent with CAPABILITIES.
 Return (SESSION . LOG-FILE)."
