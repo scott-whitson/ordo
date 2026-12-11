@@ -135,7 +135,7 @@ This is the only way other code learns of session changes.")
 ;; is still unbound when its `defcustom' is evaluated.
 
 (defcustom ordo-session-backends
-  '(("pi" "pi-bolt" "--acp") ("claude" "claude-agent-acp"))
+  ordo-config-default-session-backends
   "Agents a session can run, as an alist of NAME to the command that starts it.
 The command is a list: the program, then its arguments.  Each agent must
 speak ACP on its standard input and output."

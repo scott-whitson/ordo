@@ -234,5 +234,29 @@ variable set after ordo loads replaces the file's."
   (acf-with-file "(:providers ((\"or\" :urll \"https://x/v1\")))"
     (should-error (ordo-config-read file))))
 
+(ert-deftest acf-a-duplicate-provider-name-is-refused ()
+  (acf-with-file "(:providers ((\"g\" :url \"http://a/v1\") (\"g\" :url \"http://b/v1\")))"
+    (let ((msg (error-message-string (should-error (ordo-config-read file)))))
+      (should (string-match-p ":providers" msg))
+      (should (string-match-p "\"g\"" msg)))))
+
+(ert-deftest acf-a-provider-named-like-a-backend-is-refused ()
+  ;; The provider would shadow the ACP agent of the same name, whichever
+  ;; of the two keys comes first in the file.
+  (acf-with-file "(:providers ((\"x\" :url \"http://a/v1\")) :session-backends ((\"x\" \"x-acp\")))"
+    (let ((msg (error-message-string (should-error (ordo-config-read file)))))
+      (should (string-match-p ":session-backends" msg))
+      (should (string-match-p "\"x\"" msg)))))
+
+(ert-deftest acf-a-provider-named-like-a-default-backend-is-refused ()
+  (let ((name (car (car ordo-config-default-session-backends))))
+    (acf-with-file (format "(:providers ((%S :url \"http://a/v1\")))" name)
+      (should-error (ordo-config-read file)))))
+
+(ert-deftest acf-the-session-backends-default-is-the-config-constant ()
+  (require 'ordo-session)
+  (should (equal (eval (car (get 'ordo-session-backends 'standard-value)))
+                 ordo-config-default-session-backends)))
+
 (provide 'test-ordo-config)
 ;;; test-ordo-config.el ends here

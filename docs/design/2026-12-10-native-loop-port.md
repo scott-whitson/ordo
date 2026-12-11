@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported onto main; tasks 4 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported on branch `native-loop` (commits in the table below); tasks 4 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -38,15 +38,30 @@ in the next section win over anything older.
 
 ## Where the work stands
 
+The review fixes after the port (2026-12-10) changed the code of tasks 1 to 3
+as follows. The task text below already says so.
+
+- Task 1: a provider name that appears twice, or that is also an agent name in
+  `:session-backends`, is refused when `config.eld` is read. Without
+  `:session-backends` in the file, the names are checked against
+  `ordo-config-default-session-backends`, the default of
+  `ordo-session-backends`.
+- Task 2: no callback runs after ON-ERROR or a cancel, even for later lines of
+  the same chunk. An error chunk whose `code` is not an integer gives `:code
+  stream`, because it is the server's error and not a transport failure.
+- Task 3: `ordo-backend-set-config-option` refuses a value outside the option's
+  `:options` with a `user-error`. An empty model list, one not loaded yet,
+  refuses nothing.
+
 The port works on branch `native-loop` in `~/projects/ordo`. The directory is
 named `ordo`, which `package-get-version` reads. The gate is `bash test/run.sh`,
 and its last line is the result to report.
 
 | Task | Subject | State |
 |---|---|---|
-| 1 | Providers in `config.eld`, and the key source | Done (port, 2026-12-10) |
-| 2 | A fake OpenAI server, and the streaming client on plz | Done (port, 2026-12-10) |
-| 3 | The backend, and a turn without tools | Done (port, 2026-12-10) |
+| 1 | Providers in `config.eld`, and the key source | Done in `a090497` |
+| 2 | A fake OpenAI server, and the streaming client on plz | Done in `35e929d` |
+| 3 | The backend, and a turn without tools | Done in `3c3011d` |
 | 4 | Choosing a native agent, model lists at session start, the model column | To do |
 | 5 | The six tools, and the forbidden target | To do |
 | 6 | Tool calls in the turn: permissions, cancel and steering | To do |
@@ -64,7 +79,8 @@ What the port changed in tasks 1 to 3:
   new `defcustom` and needs a restart the first time.
 - Task 2: `(plz "0.9")` is back in `ordo.el`'s Package-Requires. `test/run.sh`
   needs no change: `plz` is on the batch `load-path` wherever `llm` is,
-  because `llm` requires it.
+  because `llm` requires it. `.github/workflows/melpa.yml` installs `plz` by
+  name with the rest of the Package-Requires.
 - Task 3: the backend defines `ordo-backend-answer-elicitation`, which today's
   `ordo-session.el` declares with no default method. A native session never
   asks for an elicitation, so the method drops the call.
@@ -513,7 +529,8 @@ These conditions are likely in real use, and no feature test covers them. Each g
   - `(fake-openai-stop SERVER)`.
   - `(fake-openai-with (SERVER SCENARIO) &rest BODY)`: a macro that starts the server and binds `ordo-session-providers` to `(("fake" :url URL))`. It also binds a temp `ordo-session-directory`, a temp project directory `fake-openai-project` and `ordo-session-events-functions` to nil, inside `ordo-test-with-temp-db`. It stops the server and deletes the temp directories after BODY.
 - Produces, in `ordo-native-api.el`:
-  - `(cl-defun ordo-native-api-chat (provider body &key on-text on-reasoning on-done on-error))` returns the curl process. BODY is a plist for `json-serialize`, sent with `stream: true`. ON-TEXT and ON-REASONING get each delta string. Reasoning comes from `delta.reasoning` (OpenRouter) or `delta.reasoning_content` (llama.cpp). ON-DONE gets one reply plist: `(:content TEXT :reasoning TEXT :tool-calls ((:id ID :name NAME :arguments STRING) ...) :finish REASON :usage PLIST-OR-NIL)`. Tool calls are assembled by `index` across deltas. A missing id becomes `call_N`. ON-ERROR gets `(:code CODE :message MESSAGE :partial REPLY)`. CODE is the HTTP status or `curl`. MESSAGE is the body's `error.message` when present. PARTIAL is what arrived before the failure. Exactly one of ON-DONE and ON-ERROR is called, and neither is called after `delete-process`.
+  - `(cl-defun ordo-native-api-chat (provider body &key on-text on-reasoning on-done on-error))` returns the curl process. BODY is a plist for `json-serialize`, sent with `stream: true`. ON-TEXT and ON-REASONING get each delta string. Reasoning comes from `delta.reasoning` (OpenRouter) or `delta.reasoning_content` (llama.cpp). ON-DONE gets one reply plist: `(:content TEXT :reasoning TEXT :tool-calls ((:id ID :name NAME :arguments STRING) ...) :finish REASON :usage PLIST-OR-NIL)`. Tool calls are assembled by `index` across deltas. A missing id becomes `call_N`. ON-ERROR gets `(:code CODE :message MESSAGE :partial REPLY)`. CODE is the HTTP status, `curl` for a transport failure, or `stream` for an error chunk in the stream whose `code` is not an integer (an integer `code` is passed through). MESSAGE is the body's `error.message` when present. PARTIAL is what arrived before the failure. Exactly one of ON-DONE and ON-ERROR is called. No callback runs after it, even for later lines of the same chunk.
+  - `(ordo-native-api-cancel PROCESS)` ends a request on purpose: it marks the process and deletes it, and then no callback runs. Port (2026-12-10): this replaces the 2026-12-05 text's "neither is called after `delete-process`". A curl that dies any other way, such as a bare `delete-process` or a kill from outside, calls ON-ERROR once.
   - `(ordo-native-api-models PROVIDER CALLBACK)` calls CALLBACK with a list of id strings, or nil on failure. A provider with `:models` answers with them, without a request. Absolute-path ids become their `file-name-base`, as the Rulings say.
   - `(ordo-native-api-context PROVIDER CALLBACK)` calls CALLBACK with the window in tokens or nil. It uses `:context` if set, else `GET ROOT/props` (`default_generation_settings.n_ctx`, else the top-level `n_ctx`).
 
@@ -526,7 +543,15 @@ These conditions are likely in real use, and no feature test covers them. Each g
   - `ana-an-http-error-calls-on-error-with-the-message`: `(:http 500 …)` gives `:code 500 :message "boom"`, and ON-DONE is not called.
   - `ana-a-dropped-stream-is-an-error-with-the-partial`: `(:text "par") (:drop)` gives ON-ERROR with `:partial` whose `:content` is `"par"`.
   - `ana-a-refused-connection-is-an-error`: a provider URL on a closed port gives ON-ERROR with `:code` `curl`.
-  - `ana-deleting-the-process-calls-nothing`: `(:pause 1) (:text "x") (:finish "stop")`; `delete-process` on the returned process; after 1.5 s neither callback has run.
+  - `ana-llama-reasoning-content-is-reasoning`: llama.cpp's `reasoning_content`, split inside a multibyte character, gives `:reasoning`.
+  - `ana-a-delta-arrives-before-the-stream-ends`: ON-TEXT runs before ON-DONE while the stream pauses.
+  - `ana-cancelling-calls-nothing`: `(:pause 1) (:text "x") (:finish "stop")`; `ordo-native-api-cancel` on the returned process; after 1.5 s no callback has run.
+  - `ana-cancelling-after-curl-exits-calls-nothing`: a cancel from inside the sentinel, after curl exited and before plz's queued answer runs, calls neither ON-DONE nor ON-ERROR.
+  - `ana-a-curl-killed-from-outside-is-an-error-once`: SIGKILL to curl mid-stream gives one ON-ERROR with the partial text.
+  - `ana-an-error-chunk-in-the-stream-is-an-error`: a `data:` line holding `{"error":{"code":502,...}}` after a 200 header gives `:code 502` and the message, once.
+  - `ana-nothing-streams-after-an-error-chunk`: an error chunk and a text line in one write call ON-ERROR once and never ON-TEXT.
+  - `ana-an-error-chunk-without-a-numeric-code-is-a-stream-error`: `"code":"rate_limited"` gives `:code stream`.
+  - `ana-models-fail-to-nil`: a server with no `/models` gives nil.
   - `ana-models-come-from-the-server-and-paths-shorten`: `:models ("m1" "/x/Qwen.gguf")` gives `("m1" "Qwen")`. `ana-configured-models-need-no-request`: the fake records no `/models` request.
   - `ana-the-context-comes-from-props`: `:props (:n_ctx 4096)` gives 4096. `ana-a-configured-context-wins`: `:context 32000` gives 32000.
 

@@ -130,6 +130,11 @@
   (let ((option (ordo-native--option s id)))
     (unless option
       (user-error "No config option %s" id))
+    ;; An empty list is a model list not loaded yet, which refuses nothing.
+    (let ((values (mapcar (lambda (o) (plist-get o :value)) (plist-get option :options))))
+      (when (and values (not (member value values)))
+        (user-error "No value %s for %s: the values are %s"
+                    value id (string-join values ", "))))
     (plist-put option :currentValue value)
     (when (equal id "model")
       (setf (ordo-session-model s) value))

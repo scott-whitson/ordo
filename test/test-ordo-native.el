@@ -118,6 +118,22 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (anl-turn s "hello")
       (should (equal (plist-get (car (fake-openai-requests server)) :model) "m2")))))
 
+(ert-deftest anl-a-value-outside-the-options-is-refused ()
+  (anl-with (s server nil)
+    (should-error (ordo-session-set-config-option s "thinking" "extreme")
+                  :type 'user-error)
+    (should (equal (plist-get (anl-option s "thinking") :currentValue) "medium"))
+    ;; With a known model list, a model outside it is refused too.
+    (let* ((ordo-session-providers
+            (list (list "fake" :url (fake-openai-url server) :models '("m1" "m2"))))
+           (s2 (ordo-session-create (make-ordo-native-backend :name "fake")
+                                    fake-openai-project "t2")))
+      (ordo-backend-start (ordo-session-backend s2) s2)
+      (should-error (ordo-session-set-config-option s2 "model" "m9") :type 'user-error)
+      (should (equal (ordo-session-model s2) "m1"))
+      (ordo-session-set-config-option s2 "model" "m2")
+      (should (equal (ordo-session-model s2) "m2")))))
+
 (ert-deftest anl-usage-fills-used-size-and-cost ()
   (anl-with (s _server '(:replies (((:text "a")
                                      (:usage (:prompt_tokens 100 :completion_tokens 20

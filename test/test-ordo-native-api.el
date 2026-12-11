@@ -211,6 +211,28 @@ the curl process."
       (should (= 1 (cl-count-if (lambda (c) (memq (car c) '(done error)))
                                 (plist-get rec :calls)))))))
 
+(ert-deftest ana-nothing-streams-after-an-error-chunk ()
+  ;; The error chunk and a later text line arrive in one write, so one
+  ;; filter call handles both: the text must not reach ON-TEXT once
+  ;; ON-ERROR has run.
+  (fake-openai-with (srv '(:replies (((:raw "data: {\"error\":{\"code\":502,\"message\":\"overloaded\"}}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\n")
+                                      (:finish "stop")))))
+    (let* ((rec (ana-chat)) (end (ana-ended rec)))
+      (should (eq (car end) 'error))
+      (accept-process-output nil 0.3)
+      (should-not (assq 'text (plist-get rec :calls)))
+      (should (= 1 (cl-count-if (lambda (c) (memq (car c) '(done error)))
+                                (plist-get rec :calls)))))))
+
+(ert-deftest ana-an-error-chunk-without-a-numeric-code-is-a-stream-error ()
+  ;; A server's error is not a transport failure, so it is not `curl'.
+  (fake-openai-with (srv '(:replies (((:event "{\"error\":{\"code\":\"rate_limited\",\"message\":\"slow down\"}}")
+                                      (:finish "stop")))))
+    (let* ((rec (ana-chat)) (end (ana-ended rec)))
+      (should (eq (car end) 'error))
+      (should (eq (plist-get (cdr end) :code) 'stream))
+      (should (equal (plist-get (cdr end) :message) "slow down")))))
+
 (ert-deftest ana-models-come-from-the-server-and-paths-shorten ()
   (fake-openai-with (srv '(:models ("m1" "/x/Qwen.gguf")))
     (let (got)

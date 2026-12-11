@@ -102,8 +102,9 @@ usage asked for.  ON-TEXT and ON-REASONING get each delta string.
 ON-DONE gets the reply, (:content TEXT :reasoning TEXT :tool-calls
 \((:id ID :name NAME :arguments STRING) ...) :finish REASON :usage
 PLIST-OR-NIL).  ON-ERROR gets (:code CODE :message MESSAGE :partial
-REPLY), where CODE is the HTTP status or `curl' and PARTIAL is what
-arrived before the failure.  Exactly one of ON-DONE and ON-ERROR is
+REPLY), where CODE is the HTTP status, `curl' for a transport failure,
+or `stream' for an error chunk without a numeric code, and PARTIAL is
+what arrived before the failure.  Exactly one of ON-DONE and ON-ERROR is
 called, and neither once `ordo-native-api-cancel' has cancelled the
 process."
   (let ((content nil) (reasoning nil) (tools nil) (finish nil) (usage nil)
@@ -153,7 +154,11 @@ process."
                (when-let* ((args (plist-get fn :arguments)))
                  (push args (plist-get (cdr cell) :arguments))))))
          (line (text)
-           (when (string-prefix-p "data:" text)
+           ;; Nothing more is handled once the request has ended or was
+           ;; cancelled, even later lines of the same chunk.
+           (when (and (not ended)
+                      (not (process-get proc 'ordo-native-api-cancelled))
+                      (string-prefix-p "data:" text))
              (let ((data (string-trim (substring text 5))))
                (if (equal data "[DONE]")
                    (setq done t)
@@ -162,7 +167,9 @@ process."
                    ;; as an `error' chunk.
                    (when-let* ((err (plist-get chunk :error)))
                      (let ((code (plist-get err :code)))
-                       (fail (if (integerp code) code 'curl)
+                       ;; A code that is not an HTTP status is still the
+                       ;; server's error, never a transport one.
+                       (fail (if (integerp code) code 'stream)
                              (or (plist-get err :message) "error in the stream"))))
                    (when-let* ((u (plist-get chunk :usage))) (setq usage u))
                    (when-let* ((choice (car (plist-get chunk :choices))))

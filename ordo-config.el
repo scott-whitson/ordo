@@ -83,8 +83,9 @@ holds, and its `:size' sets `ordo-embedding-size' as well.")
 
 (defun ordo-config--provider-p (cell)
   "Return non-nil when CELL is a valid `:providers' entry.
-A string `:key' signals its own error, so a secret pasted into the
-file is never echoed back."
+A string `:key' is refused before this runs, by
+`ordo-config--check-providers', so a secret pasted into the file is
+never echoed back."
   (and (consp cell) (stringp (car cell)) (not (string-empty-p (car cell)))
        (proper-list-p (cdr cell))
        (cl-evenp (length (cdr cell)))
@@ -96,9 +97,6 @@ file is never echoed back."
        (let ((url (plist-get (cdr cell) :url)))
          (and (stringp url) (string-prefix-p "http" url)))
        (let ((key (plist-get (cdr cell) :key)))
-         (when (stringp key)
-           (error "ordo config: :providers %S: keep the secret out of config.eld; use :key (:file FILE :path (KEY ...))"
-                  (car cell)))
          (or (null key)
              (and (proper-list-p key)
                   (stringp (plist-get key :file))
@@ -122,7 +120,23 @@ hold a secret pasted as a literal `:key'."
                name))
       (unless (ordo-config--provider-p cell)
         (error "ordo config: :providers entry %S has the wrong shape; it needs a name, :url, and optionally :key (:file FILE :path (KEY ...)), :models, :context"
-               (or name "?"))))))
+               (or name "?")))
+      (when (> (cl-count name value :key #'car-safe :test #'equal) 1)
+        (error "ordo config: :providers names %S twice" name)))))
+
+(defconst ordo-config-default-session-backends
+  '(("pi" "pi-bolt" "--acp") ("claude" "claude-agent-acp"))
+  "The default of `ordo-session-backends'.
+It is here so that `ordo-config-read' can check provider names against
+it before ordo-session.el, which defines that variable, has loaded.")
+
+(defun ordo-config--check-provider-names (providers backends)
+  "Signal when a name in PROVIDERS is also an agent name in BACKENDS.
+A provider is looked up first, so it would hide the ACP agent."
+  (dolist (cell providers)
+    (when (assoc (car cell) backends)
+      (error "ordo config: :providers %S has the name of an agent in :session-backends; rename one of them"
+             (car cell)))))
 
 (defun ordo-config--check (key value)
   "Signal unless VALUE has the shape configuration KEY requires.
@@ -286,6 +300,17 @@ run on defaults the operator thought were replaced."
                 (push (cons 'ordo-embedding-size (cdr provider)) settings)))
           (ordo-config--check key value)
           (push (cons (alist-get key ordo-config--keys) value) settings))))
+    ;; After the loop, so the order of the two keys in the file does not
+    ;; matter.  Without `:session-backends' in the file, the agents are
+    ;; whatever the variable holds, or its default before it is defined.
+    (when-let* ((providers (alist-get 'ordo-session-providers settings)))
+      (ordo-config--check-provider-names
+       providers
+       (if-let* ((cell (assq 'ordo-session-backends settings)))
+           (cdr cell)
+         (if (boundp 'ordo-session-backends)
+             (symbol-value 'ordo-session-backends)
+           ordo-config-default-session-backends))))
     (nreverse settings)))
 
 (defun ordo-config-load (&optional file)

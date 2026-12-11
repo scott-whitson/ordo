@@ -303,7 +303,11 @@ yet. Each entry is a name, a ~:url~, and optionally a ~:key~, ~:models~ and
 
 ~:key~ names a JSON file and the keys down to the secret, so the secret never
 sits in ~config.eld~. A string ~:key~ is refused, and the error does not repeat
-it. The key is read at each request and never cached. ~ordo-session-providers~
+it. The key is read at each request and never cached. Give ~:context~, the
+window in tokens, for a remote provider: without it every session start asks
+the server's ~/props~, which only llama.cpp answers. A name used twice, or the
+name of an agent in ~:session-backends~ (such as ~pi~), is refused, because a
+provider of that name would hide the agent. ~ordo-session-providers~
 is a new ~defcustom~, so an Emacs that loaded ordo before it existed needs a
 restart before the key is read.
 
