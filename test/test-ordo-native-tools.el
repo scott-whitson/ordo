@@ -398,6 +398,16 @@ files of the project are killed afterwards."
           (should-not (plist-get r :failed))
           (should (string-match-p "No matches" (plist-get r :text))))))))
 
+(ert-deftest ant-a-command-that-exits-before-eof-is-not-a-failure ()
+  ;; A fast command can exit before its end-of-file is sent, and sending
+  ;; it then signals "not running"; that is no failure of the command.
+  (ant-with (s _project)
+    (cl-letf (((symbol-function 'process-send-eof)
+               (lambda (&rest _) (error "Process ordo-native-grep not running"))))
+      (let ((r (ant-run s "grep" '(:pattern "absent-zzz"))))
+        (should-not (plist-get r :failed))
+        (should (string-match-p "No matches" (plist-get r :text)))))))
+
 (ert-deftest ant-find-matches-a-glob ()
   (ant-with (s _project)
     (dolist (rg (list ordo-native-tools-rg-program nil))

@@ -490,6 +490,25 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
       (should-not (file-exists-p (ordo-session-native-log s dir)))
       (should (ordo-session-get (ordo-session-id s))))))
 
+(ert-deftest ass-a-failed-move-back-keeps-the-first-error ()
+  (ass--with-store
+    (let* ((s (ass--session))
+           (log (ass--with-log s))
+           (dir (make-temp-file "ass-archive" t))
+           (moved (ordo-session-native-log s dir))
+           (rename (symbol-function 'rename-file)))
+      (with-temp-file (expand-file-name (file-name-nondirectory (ordo-session-file s)) dir)
+        (insert "older"))
+      (cl-letf (((symbol-function 'rename-file)
+                 (lambda (from &rest args)
+                   (if (equal from moved)
+                       (error "Move back broke")
+                     (apply rename from args)))))
+        (should-error (ordo-session-delete s dir) :type 'file-already-exists))
+      (should-not (file-exists-p log))
+      (should (file-exists-p moved))
+      (should (ordo-session-get (ordo-session-id s))))))
+
 (ert-deftest aidx-the-sessions-directory-is-read-when-used ()
   (let ((other (make-temp-file "ass-other" t)))
     (unwind-protect

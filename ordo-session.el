@@ -937,7 +937,9 @@ never is: the move signals `file-already-exists' before a row goes.
 A native session's message log moves with the transcript, into
 `ordo-session-native-directory' under DIR, by the same rule.  It moves
 first, and goes back if the transcript then cannot follow, so a failed
-move leaves both files, the rows and the record where they were.
+move leaves both files, the rows and the record where they were; if
+moving the log back fails too, that is reported as a message and the
+first error is the one signalled.
 The corpus rows for the transcript's old path go too, so the `sessions'
 collection does not keep reporting a file that is no longer there.  The
 caller asks the person first, and never calls this while the agent still
@@ -956,8 +958,14 @@ runs: see `ordo-session-running-p'."
       (condition-case err
           (when (file-exists-p file)
             (ordo-session--move-file file dir overwrite))
-        (error (when moved (rename-file moved log))
-               (signal (car err) (cdr err)))))
+        ;; C-g between the two moves still brings the log back, and a
+        ;; failed move back is reported without hiding why the delete failed.
+        ((error quit)
+         (when moved
+           (condition-case back (rename-file moved log)
+             (error (message "ordo-session: could not move %s back to %s: %s"
+                             moved log (error-message-string back)))))
+         (signal (car err) (cdr err)))))
     (when-let* ((source (ordo-source-by-path file)))
       (ordo-source-delete (plist-get source :id))
       ;; This Emacs changed the corpus, so a cached count is stale.

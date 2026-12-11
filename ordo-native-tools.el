@@ -624,7 +624,9 @@ reports the output and fails on a non-zero exit.  Return the process."
                    (signal (car err) (cdr err)))))
     ;; Nothing is ever typed at a tool: a command that reads its input
     ;; (`cat', or ripgrep given no path) gets end-of-file, not a hang.
-    (process-send-eof proc)
+    ;; A command may already have exited, and then there is no one to
+    ;; tell: the sentinel reports it.
+    (ignore-errors (process-send-eof proc))
     (when timeout
       (setq timer (run-at-time timeout nil
                                (lambda ()

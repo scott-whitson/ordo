@@ -953,6 +953,20 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (= (file-modes log) #o600))
       (should (= (file-modes (file-name-directory log)) #o700)))))
 
+(ert-deftest anr-a-call-without-an-id-is-not-repaired ()
+  (anl-with (s _server nil)
+    (anr-write-log
+     s '(:message (:role "user" :content "go"))
+     '(:message (:role "assistant" :content :null
+                 :tool_calls [(:type "function" :function (:name "read" :arguments "{}"))
+                              (:id "c2" :type "function"
+                               :function (:name "read" :arguments "{}"))])))
+    (let ((history (cdr (ordo-native-log-read (ordo-session-native-log s)))))
+      (should (equal (mapcar (lambda (m) (plist-get m :tool_call_id))
+                             (cl-remove-if-not (lambda (m) (equal (plist-get m :role) "tool"))
+                                               history))
+                     '("c2"))))))
+
 (ert-deftest anr-a-malformed-line-is-skipped ()
   (anl-with (s _server nil)
     (anr-write-log s '(:message (:role "user" :content "one"))
@@ -1135,6 +1149,64 @@ S is a session on provider \"fake\" with model \"m1\", already started."
     (anl-with (s _server `(:replies (,reply)))
       (anl-turn s "hello")
       (should (= 8192 (plist-get (ordo-session-usage-summary s) :size))))))
+
+;;;; Task 8 review fixes
+
+(defun ani-resume (s)
+  "End S and resume it, so its system message is built again."
+  (ordo-session-end s)
+  (ordo-backend-resume (ordo-session-backend s) s)
+  (anl-idle s))
+
+(ert-deftest anl-an-agents-md-that-is-not-utf-8-still-works ()
+  (anl-with (s server nil)
+    (let ((coding-system-for-write 'no-conversion))
+      (write-region (unibyte-string ?a #x80 #x81 #xc3) nil
+                    (expand-file-name "AGENTS.md" fake-openai-project) nil 'silent))
+    (ani-resume s)
+    (anl-turn s "hello")
+    (should (equal (ordo-session-stop-reason s) "end_turn"))
+    (should (string-search "a\uFFFD" (ani-system server)))))
+
+(ert-deftest anl-an-error-sizing-the-request-fails-the-turn ()
+  (anl-with (s server nil)
+    (cl-letf (((symbol-function 'ordo-native--fixed-size)
+               (lambda (_s) (error "Sizing broke"))))
+      (ordo-session-send s "hello")
+      (anl-idle s))
+    (should-not (fake-openai-requests server))
+    (should (equal (ordo-session-stop-reason s) "error"))
+    (should-not (ordo-native--state s :turn))
+    (should (string-match-p "The model request failed: Sizing broke"
+                            (plist-get (ordo-session-last-entry s 'notice) :text)))))
+
+(ert-deftest anl-a-project-instruction-file-linked-out-is-skipped ()
+  (let ((secret (make-temp-file "ordo-secret" nil nil "SECRET KEY")))
+    (unwind-protect
+        (anl-with (s _server nil)
+          (make-symbolic-link secret (expand-file-name "AGENTS.md" fake-openai-project))
+          (ani-write (expand-file-name "CLAUDE.md" fake-openai-project) "FROM CLAUDE")
+          (let ((text (ordo-native-system-prompt s)))
+            (should-not (string-search "SECRET" text))
+            (should (string-search "FROM CLAUDE" text)))
+          (should (string-match-p "AGENTS.md"
+                                  (plist-get (ordo-session-last-entry s 'notice) :text))))
+      (delete-file secret))))
+
+(ert-deftest anl-a-project-instruction-file-linked-inside-is-read ()
+  (anl-with (s _server nil)
+    (anl-file "docs/rules.md" "LINKED RULES")
+    (make-symbolic-link "docs/rules.md" (expand-file-name "AGENTS.md" fake-openai-project))
+    (should (string-search "LINKED RULES" (ordo-native-system-prompt s)))))
+
+(ert-deftest anl-a-long-instruction-file-is-cut ()
+  (anl-with (s _server nil)
+    (ani-write (expand-file-name "AGENTS.md" fake-openai-project)
+               (concat (make-string 40000 ?x) "TAIL"))
+    (let ((text (ordo-native-system-prompt s)))
+      (should-not (string-search "TAIL" text))
+      (should (string-match-p "AGENTS.md (cut to its first [0-9]+ of 40004 bytes)" text))
+      (should (< (length text) 40000)))))
 
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

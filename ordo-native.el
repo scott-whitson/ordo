@@ -176,15 +176,16 @@ and before the session is ready, to load an earlier conversation."
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
-      ;; Built at each start and resume, never logged, so an edited
-      ;; AGENTS.md applies at the next resume.
-      (ordo-native--put s :messages (list (list :role "system"
-                                                :content (ordo-native-system-prompt s))))
       (ordo-native--put s :window ordo-native--default-window)
       ;; A bad key file signals here; the first prompt reports it.
       (ignore-errors
         (ordo-native-api-context
          provider (lambda (n) (when n (ordo-native--put s :window n)))))
+      ;; Built at each start and resume, never logged, so an edited
+      ;; AGENTS.md applies at the next resume.  After the window, which
+      ;; bounds how much of an instruction file is read.
+      (ordo-native--put s :messages (list (list :role "system"
+                                                :content (ordo-native-system-prompt s))))
       (when restore (funcall restore))
       (cl-flet ((ready ()
                   (ordo-session-startup-step s '(:ready t))
@@ -216,28 +217,57 @@ A key file that cannot be read counts as a failed fetch."
       (ordo-native-api-models provider callback)
     (error (funcall callback nil))))
 
-(defun ordo-native--instructions (file)
+(defun ordo-native--instructions (file limit)
   "Return FILE's text under a heading that names it, or nil.
-A FILE that is nil, missing, a directory or unreadable gives nil."
+A FILE that is nil, missing, a directory or unreadable gives nil.  At
+most LIMIT bytes are read, and the heading says when the file was cut.
+The text is read as UTF-8, and a byte that is not UTF-8 becomes U+FFFD,
+since the request is JSON and JSON carries no raw bytes."
   (when (and file (file-regular-p file) (file-readable-p file))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (format "# Instructions from %s\n\n%s"
-              (abbreviate-file-name (expand-file-name file))
-              (string-trim (buffer-string))))))
+    (let ((size (file-attribute-size (file-attributes file))))
+      (with-temp-buffer
+        (let ((coding-system-for-read 'utf-8))
+          (insert-file-contents file nil 0 limit))
+        (goto-char (point-min))
+        (while (re-search-forward "[\x3fff80-\x3fffff]" nil t)
+          (replace-match "\uFFFD" t t))
+        (format "# Instructions from %s%s\n\n%s"
+                (abbreviate-file-name (expand-file-name file))
+                (if (> size limit) (format " (cut to its first %d of %d bytes)" limit size) "")
+                (string-trim (buffer-string)))))))
+
+(defun ordo-native--project-instructions (s file limit)
+  "Return the text of FILE, a project instruction file of session S, or nil.
+It is read only when it resolves inside the project, so a repository
+cannot send a file such as a private key to the provider by linking it
+as AGENTS.md; a link inside the project is read.  One that leads out is
+skipped with a notice that names it."
+  (when (file-regular-p file)
+    (if (condition-case nil (ordo-native-tools-outside-p s file) (error t))
+        (progn
+          (ordo-session-notice
+           s (format "%s leads outside the project, so it is not sent to the model."
+                     (abbreviate-file-name file)))
+          nil)
+      (ordo-native--instructions file limit))))
 
 (defun ordo-native-system-prompt (s)
   "Return the text of session S's system message.
 It is ordo's own prompt (`ordo-native--prompt'), then the text of
 `ordo-native-global-instructions', then the project's AGENTS.md, else
 its CLAUDE.md, each under a heading that names its file.  A file that
-cannot be read is left out."
-  (let ((project (ordo-session-project s)))
+cannot be read is left out, and each is read up to four times the
+window in bytes.  The global file is the person's own and is trusted;
+see `ordo-native--project-instructions' for the project's."
+  (let ((project (ordo-session-project s))
+        (limit (* 4 (or (ordo-native--state s :window) ordo-native--default-window))))
     (string-join
      (delq nil (list (format ordo-native--prompt project)
-                     (ordo-native--instructions ordo-native-global-instructions)
-                     (or (ordo-native--instructions (expand-file-name "AGENTS.md" project))
-                         (ordo-native--instructions (expand-file-name "CLAUDE.md" project)))))
+                     (ordo-native--instructions ordo-native-global-instructions limit)
+                     (or (ordo-native--project-instructions
+                          s (expand-file-name "AGENTS.md" project) limit)
+                         (ordo-native--project-instructions
+                          s (expand-file-name "CLAUDE.md" project) limit))))
      "\n\n")))
 
 (defun ordo-native--fixed-size (s)
@@ -369,15 +399,23 @@ TEXT is the notice's text; it defaults to saying the request failed."
   "Run one model request for session S's current turn.
 Steering text waiting since the last request goes in first, as user
 messages."
-  (let ((turn (ordo-native--state s :turn))
-        (fixed (ordo-native--fixed-size s))
-        (window (ordo-native--state s :window)))
+  (let* ((turn (ordo-native--state s :turn))
+         (window (ordo-native--state s :window))
+         ;; Sizing serializes the system message, which can signal; that
+         ;; fails the turn as a failed request does.
+         (fixed (condition-case err (ordo-native--fixed-size s)
+                  (error (ordo-native--failed
+                          s (list :code 'error :message (error-message-string err)))
+                         nil))))
     (ordo-native--keep-steer s)
     (setf (ordo-native--turn-parts turn) nil)
-    (if (> fixed (* 0.8 window))
-        (let ((text (format "The instructions and tools alone need %d tokens of a %d-token window; shorten the instructions or use a model with a larger window."
-                            fixed window)))
-          (ordo-native--failed s (list :code 'context :message text) text))
+    (cond
+     ((null fixed))
+     ((> fixed (* 0.8 window))
+      (let ((text (format "The instructions and tools alone need %d tokens of a %d-token window; shorten the instructions or use a model with a larger window."
+                          fixed window)))
+        (ordo-native--failed s (list :code 'context :message text) text)))
+     (t
       (condition-case err
           (ordo-native--put
            s :request
@@ -395,7 +433,7 @@ messages."
         ;; A request that cannot start, such as one whose key file is
         ;; missing, fails the turn as a failed request does.
         (error (ordo-native--failed
-                s (list :code 'error :message (error-message-string err))))))))
+                s (list :code 'error :message (error-message-string err)))))))))
 
 (defun ordo-native--replied (s turn reply)
   "Act on REPLY, the model's whole answer in session S's TURN.
@@ -700,8 +738,10 @@ so a compaction's count still matches."
                      (push record records)
                      (push message history)
                      (when (equal role "assistant")
-                       (setq open (mapcar (lambda (c) (plist-get c :id))
-                                          (append (plist-get message :tool_calls) nil)))))
+                       ;; A call without an id cannot be answered by id.
+                       (setq open (delq nil (mapcar (lambda (c) (plist-get c :id))
+                                                    (append (plist-get message :tool_calls)
+                                                            nil))))))
                     ((and (natnump n) (stringp (plist-get record :summary)))
                      (close-calls)
                      (setq history (reverse (cons (ordo-native--summary-message
