@@ -787,6 +787,14 @@ the guardrail starts rejecting honest work and gets deleted."
                   (alo-hdr "ordo-native.el"
                            "-  (ordo-native-tools-answer request choice))\n+  (ordo-native-tools-answer request 'allow))\n")))))
 
+(ert-deftest alo-changing-the-native-starting-mode-is-refused ()
+  ;; The start line names the forbidden function that picks the mode, so
+  ;; a proposal cannot start every native session in Auto there.
+  (should (equal "symbol ordo-native-tools-starting-mode"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-native.el"
+                           "-            (ordo-native--modes (ordo-native-tools-starting-mode s))\n+            (ordo-native--modes \"auto\")\n")))))
+
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper
 would stand in for the forbidden one in every later gate."

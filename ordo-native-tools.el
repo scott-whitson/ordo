@@ -98,6 +98,16 @@ names that must be given."
     (user-error "No mode %s: the modes are %s" mode
                 (mapconcat #'car ordo-native-tools-modes ", "))))
 
+(defun ordo-native-tools-starting-mode (session)
+  "Return the mode id SESSION starts in.
+That is the entry for its backend in `ordo-session-default-modes' when
+`ordo-native-tools-check-mode' accepts it, else \"ask\"."
+  (let ((mode (cdr (assoc (ordo-backend-name (ordo-session-backend session))
+                          ordo-session-default-modes))))
+    (condition-case nil
+        (progn (ordo-native-tools-check-mode mode) mode)
+      (error "ask"))))
+
 (defconst ordo-native-tools-crew-tools
   '("crew_mine" "crew_list" "crew_show" "crew_create" "crew_claim" "crew_note"
     "crew_handoff" "crew_checkpoint" "crew_stage" "crew_park" "crew_done")

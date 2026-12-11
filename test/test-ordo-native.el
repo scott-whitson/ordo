@@ -60,6 +60,12 @@ S is a session on provider \"fake\" with model \"m1\", already started."
     (anl-with (s _server nil)
       (should (equal (ordo-backend-mode (ordo-session-backend s) s) "edit")))))
 
+(ert-deftest anl-an-invalid-default-mode-starts-in-ask ()
+  (let ((ordo-session-default-modes '(("fake" . "yolo"))))
+    (anl-with (s _server nil)
+      (should (eq (ordo-session-status s) 'idle))
+      (should (equal (ordo-backend-mode (ordo-session-backend s) s) "ask")))))
+
 (ert-deftest anl-a-reply-streams-into-agent-and-thought-entries ()
   (anl-with (s _server '(:replies (((:reasoning "think") (:text "Hi") (:text " there")
                                      (:finish "stop")))))

@@ -474,6 +474,14 @@ files of the project are killed afterwards."
     (should (ordo-native-tools-call-asks-p s "grep" '(:pattern "x" :path "loop/x") "auto"))
     (should-not (ordo-native-tools-always-covers-p s "write" '(:path "loop" :content "x")))))
 
+(ert-deftest ant-the-starting-mode-is-checked ()
+  (ant-with (s _project)
+    (let ((name (ordo-backend-name (ordo-session-backend s))))
+      (dolist (row `((((,name . "edit")) "edit") (((,name . "auto")) "auto")
+                     (((,name . "yolo")) "ask") (((,name . 3)) "ask") (nil "ask")))
+        (let ((ordo-session-default-modes (car row)))
+          (should (equal (ordo-native-tools-starting-mode s) (cadr row))))))))
+
 (ert-deftest ant-echoed-arguments-and-names-are-cut ()
   (let ((long (make-string 1000 ?x)))
     (dolist (call (list (list :id "c" :name long :arguments "{}")

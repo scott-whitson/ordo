@@ -136,7 +136,7 @@ for the picker."
           (ordo-session-set-status s 'failed))
       (setf (ordo-session-model s) model
             (ordo-session-modes s)
-            (ordo-native--modes (or (cdr (assoc name ordo-session-default-modes)) "ask"))
+            (ordo-native--modes (ordo-native-tools-starting-mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
       (ordo-native--put s :messages (list (list :role "system" :content ordo-native--system-prompt)))
       (ordo-native--put s :window ordo-native--default-window)
