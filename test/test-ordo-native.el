@@ -1208,5 +1208,163 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (string-match-p "AGENTS.md (cut to its first [0-9]+ of 40004 bytes)" text))
       (should (< (length text) 40000)))))
 
+;;;; Compaction (Task 9)
+
+(defun anc-fit-window (s budget)
+  "Give S a window whose 80 % leaves BUDGET tokens of history; return it."
+  (let ((window (ceiling (+ (ordo-native--fixed-size s) budget) 0.8)))
+    (ordo-native--put s :window window)
+    window))
+
+(defun anc-summary-requests (server)
+  "Return SERVER's chat requests that carry no tools: the summary requests."
+  (cl-remove-if (lambda (body) (plist-get body :tools)) (fake-openai-requests server)))
+
+(defun anc-text (body)
+  "Return BODY's messages as one string."
+  (mapconcat (lambda (m) (format "%s" (plist-get m :content))) (plist-get body :messages) "\n"))
+
+(defconst anc-file-text
+  (mapconcat (lambda (i) (format "line %d of the file, with some words in it" i))
+             (number-sequence 1 20) "\n")
+  "About 900 characters, read twice by `anc-two-reads'.")
+
+(defconst anc-two-reads
+  `(:replies (,(anl-tools-reply '("c1" "read" "{\"path\":\"big.txt\"}"))
+              ((:text "first done") (:finish "stop"))
+              ,(anl-tools-reply '("c2" "read" "{\"path\":\"big.txt\"}"))
+              ((:text "SUMMARY-TEXT") (:finish "stop"))
+              ((:text "second done") (:finish "stop"))))
+  "Two turns that each read the file; the fourth request is the summary.")
+
+(defmacro anc-compacted (spec &rest body)
+  "Run BODY after two turns that compact once, as SPEC (S SERVER) says."
+  (declare (indent 1))
+  `(anl-with (,(car spec) ,(cadr spec) anc-two-reads)
+     (anl-file "big.txt" anc-file-text)
+     (anc-fit-window ,(car spec) 500)
+     (anl-turn ,(car spec) "read it")
+     (anl-turn ,(car spec) "read it again")
+     ,@body))
+
+(ert-deftest anl-a-long-history-is-compacted-before-the-request ()
+  (anc-compacted (s server)
+    (should (= 5 (length (fake-openai-requests server))))
+    (should (= 1 (length (anc-summary-requests server))))
+    (let* ((summary (car (anc-summary-requests server)))
+           (after (anl-messages server 4)))
+      (should (equal (plist-get (plist-get summary :reasoning) :enabled) :false))
+      (should (string-search "read it" (anc-text summary)))
+      (should (equal (mapcar (lambda (m) (plist-get m :role)) after)
+                     '("system" "user" "assistant" "tool")))
+      (should (equal (plist-get (nth 1 after) :content)
+                     "Summary of the earlier conversation:\n\nSUMMARY-TEXT"))
+      (should (equal (plist-get (car (plist-get (nth 2 after) :tool_calls)) :id) "c2")))
+    (should (string-match-p "\\`Compacted 5 earlier messages into a summary ([0-9]+ → [0-9]+ tokens)"
+                            (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (should (cl-find-if (lambda (r) (equal (plist-get r :compact) 5)) (anr-log-lines s)))
+    (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "second done"))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anr-resume-after-compaction-sends-the-summary ()
+  (anc-compacted (s server)
+    (ordo-session-end s)
+    (anr-resume s)
+    (anl-turn s "after")
+    (let ((messages (anl-messages server 5)))
+      (should (equal (plist-get (nth 1 messages) :content)
+                     "Summary of the earlier conversation:\n\nSUMMARY-TEXT"))
+      (should (equal (plist-get (car (last messages)) :content) "after")))
+    (should (equal (mapcar (lambda (e) (plist-get e :text))
+                           (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'user))
+                                             (ordo-session-entries s)))
+                   '("read it" "read it again" "after")))))
+
+(ert-deftest anl-history-bigger-than-the-window-is-summarized-in-pieces ()
+  (ani-with-global (_global "GLOBALRULES-XYZ")
+    (anl-with (s server '(:replies (((:text "S1") (:finish "stop"))
+                                    ((:text "S2") (:finish "stop"))
+                                    ((:text "S3") (:finish "stop"))
+                                    ((:text "ALL") (:finish "stop"))
+                                    ((:text "ok") (:finish "stop")))))
+      (ordo-session-end s)
+      (apply #'anr-write-log s
+             (cl-loop for i below 9
+                      collect (list :message
+                                    (list :role (if (cl-evenp i) "user" "assistant")
+                                          :content (format "%d %s" i (make-string 1500 ?y))))))
+      (anr-resume s)
+      ;; Each message is about 505 tokens, and a piece at most half the
+      ;; window, so the 8 older messages go in pieces of 3, 3 and 2.
+      (let ((window 3500))
+        (ordo-native--put s :window window)
+        (anl-turn s "go")
+        (let ((summaries (anc-summary-requests server)))
+          (should (= 4 (length summaries)))
+          (should (string-search "S1" (anc-text (nth 3 summaries))))
+          (should (string-search "S3" (anc-text (nth 3 summaries))))
+          (dolist (body summaries)
+            (should (< (/ (length (json-encode body)) 3) window))
+            ;; Review: the instructions are never summarized.
+            (should-not (string-search "GLOBALRULES-XYZ" (anc-text body)))))
+        (should (equal (plist-get (nth 1 (anl-messages server 4)) :content)
+                       "Summary of the earlier conversation:\n\nALL"))))))
+
+(ert-deftest anl-the-instructions-are-never-in-a-summary ()
+  (ani-with-global (_global "GLOBALRULES-XYZ")
+    (anc-compacted (s server)
+      (should (anc-summary-requests server))
+      (dolist (body (anc-summary-requests server))
+        (should-not (string-search "GLOBALRULES-XYZ" (anc-text body))))
+      (ignore s))))
+
+(ert-deftest anl-a-failed-summary-ends-the-turn-idle ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("c1" "read" "{\"path\":\"big.txt\"}"))
+                                  ((:text "first done") (:finish "stop"))
+                                  ,(anl-tools-reply '("c2" "read" "{\"path\":\"big.txt\"}"))
+                                  ((:http 500 "{\"error\":{\"message\":\"summary broke\"}}")))))
+    (anl-file "big.txt" anc-file-text)
+    (anc-fit-window s 500)
+    (anl-turn s "read it")
+    (anl-turn s "read it again")
+    (should (= 4 (length (fake-openai-requests server))))
+    (should (= 1 (length (anc-summary-requests server))))
+    (should (equal (ordo-session-stop-reason s) "error"))
+    (should (eq (ordo-session-status s) 'idle))
+    (should (string-match-p "summary broke" (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (should-not (cl-find-if (lambda (r) (plist-get r :compact)) (anr-log-lines s)))
+    ;; The history is whole, so the next prompt can try again.
+    (should (anl-all-calls-answered-p (cdr (ordo-native--state s :messages))))))
+
+(ert-deftest anl-a-newest-reply-too-big-for-the-window-stops-the-turn ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("c1" "read" "{\"path\":\"big.txt\"}")))))
+    (anl-file "big.txt" anc-file-text)
+    (let ((window (anc-fit-window s 40)))
+      (anl-turn s "read it")
+      ;; The first request, then the summary of the prompt; the newest
+      ;; reply with its result alone is still too big, so nothing follows.
+      (should (= 2 (length (fake-openai-requests server))))
+      (should (= 1 (length (anc-summary-requests server))))
+      (should (equal (ordo-session-stop-reason s) "error"))
+      (should (string-match-p (format "of a %d-token window" window)
+                              (plist-get (ordo-session-last-entry s 'notice) :text))))))
+
+(ert-deftest anl-cancel-during-a-summary-stops-it ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("c1" "read" "{\"path\":\"big.txt\"}"))
+                                  ((:text "first done") (:finish "stop"))
+                                  ,(anl-tools-reply '("c2" "read" "{\"path\":\"big.txt\"}"))
+                                  ((:pause 2) (:text "LATE") (:finish "stop")))))
+    (anl-file "big.txt" anc-file-text)
+    (anc-fit-window s 500)
+    (anl-turn s "read it")
+    (ordo-session-send s "read it again")
+    (ordo-test-wait-until (lambda () (anc-summary-requests server)))
+    (ordo-session-cancel s)
+    (anl-idle s)
+    (should (equal (ordo-session-stop-reason s) "cancelled"))
+    (should-not (ordo-native--state s :request))
+    (should-not (cl-find-if (lambda (r) (plist-get r :compact)) (anr-log-lines s)))
+    (should (anl-all-calls-answered-p (cdr (ordo-native--state s :messages))))))
+
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

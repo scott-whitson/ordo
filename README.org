@@ -351,7 +351,20 @@ built when a session starts and again when it resumes, so an edited
 ~AGENTS.md~ applies at the next resume. When the system message and the tool
 definitions alone pass 80 % of the window, at three characters a token, the
 turn stops before any request, with a notice that names the size. Until the
-server has reported its window, 8,192 tokens is assumed.
+server has reported its window, 8,192 tokens is assumed. A project's
+~AGENTS.md~ or ~CLAUDE.md~ is read only when it resolves inside the project;
+one linked out of it is skipped with a notice. Each file is read up to four
+times the window in bytes.
+
+When a request would pass 80 % of the window, the older history is summarized
+first by the same model, with thinking off and no tools, and replaced by that
+summary; the newest reply with its tool results is kept whole. History larger
+than half the window is summarized in pieces, and the piece summaries are then
+combined. A notice says how many messages were compacted and the size before
+and after, and the message log records the compaction, so a resume sends the
+summary too while the chat still shows the whole conversation. When even the
+newest reply does not fit, the turn stops with a notice. A failed summary ends
+the turn as a failed request does, and changes nothing.
 ~ordo-native-global-instructions~ is a new ~defcustom~, so the
 ~:global-instructions~ key needs a restart the first time.
 

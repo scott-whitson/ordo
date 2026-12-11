@@ -395,25 +395,37 @@ TEXT is the notice's text; it defaults to saying the request failed."
     (when (eq turn (ordo-native--state s :turn))
       (apply fn args))))
 
-(defun ordo-native--send (s)
+(defun ordo-native--send (s &optional compacted)
   "Run one model request for session S's current turn.
 Steering text waiting since the last request goes in first, as user
-messages."
+messages.  When the request would pass 80 % of the window, the older
+history is compacted first (`ordo-native--compact'), and the request is
+then sent with COMPACTED non-nil, which compacts no further."
   (let* ((turn (ordo-native--state s :turn))
          (window (ordo-native--state s :window))
-         ;; Sizing serializes the system message, which can signal; that
-         ;; fails the turn as a failed request does.
-         (fixed (condition-case err (ordo-native--fixed-size s)
-                  (error (ordo-native--failed
-                          s (list :code 'error :message (error-message-string err)))
-                         nil))))
+         fixed total)
     (ordo-native--keep-steer s)
     (setf (ordo-native--turn-parts turn) nil)
+    ;; Sizing serializes every message, which can signal; that fails the
+    ;; turn as a failed request does.
+    (condition-case err
+        (setq fixed (ordo-native--fixed-size s)
+              total (+ fixed (ordo-native-context-estimate
+                              (vconcat (cdr (ordo-native--state s :messages))))))
+      (error (ordo-native--failed
+              s (list :code 'error :message (error-message-string err)))))
     (cond
-     ((null fixed))
+     ((null total))
      ((> fixed (* 0.8 window))
       (let ((text (format "The instructions and tools alone need %d tokens of a %d-token window; shorten the instructions or use a model with a larger window."
                           fixed window)))
+        (ordo-native--failed s (list :code 'context :message text) text)))
+     ((and (> total (* 0.8 window)) (not compacted)
+           (car (ordo-native-context-split (cdr (ordo-native--state s :messages)))))
+      (ordo-native--compact s turn total (lambda () (ordo-native--send s t))))
+     ((> total window)
+      (let ((text (format "The conversation needs %d tokens of a %d-token window even after compaction, because the newest reply and its tool results alone are too big; start a new session or use a model with a larger window."
+                          total window)))
         (ordo-native--failed s (list :code 'context :message text) text)))
      (t
       (condition-case err
@@ -434,6 +446,101 @@ messages."
         ;; missing, fails the turn as a failed request does.
         (error (ordo-native--failed
                 s (list :code 'error :message (error-message-string err)))))))))
+
+;;;; Compaction
+
+(defconst ordo-native--summary-prompt
+  "You summarize part of a conversation between a person and a coding \
+agent, so that the agent can go on without it.  Keep what the person \
+asked for, the decisions made and why, the files read or changed and \
+how, the commands whose outcome matters, and the work still open.  Leave \
+out greetings, and file contents or tool output the rest does not need.  \
+Write plain prose and short lists, under 400 words.  Reply with the \
+summary only."
+  "The system message of a summary request.")
+
+(defun ordo-native--render (messages)
+  "Return MESSAGES as plain text for a summary request.
+Text, not API messages: a part of a history need not be a history the
+API accepts, such as a tool result whose call is in another part."
+  (mapconcat
+   (lambda (m)
+     (let ((content (plist-get m :content)))
+       (pcase (plist-get m :role)
+         ("assistant"
+          (concat "Agent: " (if (stringp content) content "")
+                  (mapconcat (lambda (c)
+                               (let ((f (plist-get c :function)))
+                                 (format "\n[calls %s with %s]"
+                                         (plist-get f :name) (plist-get f :arguments))))
+                             (append (plist-get m :tool_calls) nil) "")))
+         ("tool" (format "Result of %s: %s" (plist-get m :tool_call_id) content))
+         (_ (format "Person: %s" content)))))
+   messages "\n\n"))
+
+(defun ordo-native--summarize (s turn text then)
+  "Ask the model of session S, in TURN, for a summary of TEXT; call THEN with it.
+The request has no tools and thinking off, and holds `:request', so a
+cancel stops it.  A failure ends the turn as a failed request does."
+  (condition-case err
+      (ordo-native--put
+       s :request
+       (ordo-native-api-chat
+        (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
+        (ordo-native--request-body
+         s (list (list :role "system" :content ordo-native--summary-prompt)
+                 (list :role "user" :content text))
+         nil "off")
+        :on-done (ordo-native--live
+                  s turn (lambda (reply)
+                           (ordo-native--put s :request nil)
+                           ;; A summary costs as a reply does.
+                           (ordo-native--usage s (plist-get reply :usage))
+                           (condition-case err (funcall then (or (plist-get reply :content) ""))
+                             (error (ordo-native--internal-error s turn err)))))
+        :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
+    (error (ordo-native--failed s (list :code 'error :message (error-message-string err))))))
+
+(defun ordo-native--compact (s turn before then)
+  "Replace session S's older history with a summary, then call THEN.
+TURN is the running turn and BEFORE the request's size in tokens.  The
+history is split by `ordo-native-context-split'; the older part goes in
+pieces of at most half the window, one summary request each, and with
+more than one piece a last request combines their summaries.  The
+system message is never summarized.  The `compact' record goes to the
+log, so a resume replays it, and a notice says what was done."
+  (let* ((messages (ordo-native--state s :messages))
+         (split (ordo-native-context-split (cdr messages)))
+         (older (car split))
+         (pieces (ordo-native-context-pieces
+                  older (/ (ordo-native--state s :window) 2)))
+         (summaries nil))
+    (cl-labels
+        ((finish (text)
+           (ordo-native--put s :messages (append (list (car messages)
+                                                       (ordo-native--summary-message text))
+                                                 (cdr split)))
+           (ordo-native--log s (list :compact (length older) :summary text))
+           (ordo-session-notice
+            s (format "Compacted %d earlier messages into a summary (%d → %d tokens)."
+                      (length older) before
+                      (+ (ordo-native--fixed-size s)
+                         (ordo-native-context-estimate
+                          (vconcat (cdr (ordo-native--state s :messages)))))))
+           (funcall then))
+         (next (rest)
+           (cond
+            (rest (ordo-native--summarize
+                   s turn (ordo-native--render (car rest))
+                   (lambda (summary) (push summary summaries) (next (cdr rest)))))
+            ((cdr summaries)
+             (ordo-native--summarize
+              s turn (concat "Combine these summaries of consecutive parts of one \
+conversation, oldest first, into one summary.\n\n"
+                             (string-join (reverse summaries) "\n\n---\n\n"))
+              #'finish))
+            (t (finish (car summaries))))))
+      (next pieces))))
 
 (defun ordo-native--replied (s turn reply)
   "Act on REPLY, the model's whole answer in session S's TURN.

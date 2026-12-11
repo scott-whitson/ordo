@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 8 built on branch `native-loop` (commits in the table below); tasks 9 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 9 built on branch `native-loop` (commits in the table below); tasks 10 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -83,7 +83,7 @@ and its last line is the result to report.
 | 6 | Tool calls in the turn: permissions, cancel and steering | Done in the commit `feat(native): tool calls with permissions by mode, cancel and steering` |
 | 7 | The message log, resume, and the log's move with the transcript | Done in the commit `feat(native): a message log per session, and resume from it` |
 | 8 | Instructions, and the window | Done in the commit `feat(native): ordo's system prompt with the global and project instructions` |
-| 9 | Compaction | To do |
+| 9 | Compaction | Done in the commit `feat(native): compact the history when it nears the window` |
 | 10 | Native crew members | To do |
 | 11 | Native scenarios in the chat goldens | To do |
 | 12 | The live test, the README, and Scott's configuration | To do |
@@ -966,7 +966,7 @@ Port (2026-12-10): a failed summary ends the turn through `ordo-session-turn-end
 
 The trigger runs before each request, in `ordo-native--send`. When the estimate of the system message, tools and history passes 80 % of the window, compact first. When compaction cannot bring it under the window (NEWEST alone is too large), the turn stops with an error notice that names the size.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `anx-split-keeps-the-newest-reply-with-its-results`: in `[u1 a1 u2 a2(tool_calls) t1 t2]`, NEWEST is `(a2 t1 t2)`.
   - `anx-split-at-turn-start-keeps-the-user-message`: in `[u1 a1 u2]`, NEWEST is `(u2)`.
   - `anx-split-keeps-a-steer-with-its-reply`: in `[u1 a1(tool_calls) t1 s1]`, NEWEST is `(a1 t1 s1)`.
@@ -978,13 +978,28 @@ The trigger runs before each request, in `ordo-native--send`. When the estimate 
   - `anr-resume-after-compaction-sends-the-summary`: after compaction and resume, the next request's history starts with the summary, and the replayed entries still show the whole conversation.
   - `anl-a-failed-summary-ends-the-turn-idle`.
 
-- [ ] **Step 2: Run** both suites. Expected: FAIL.
+- [x] **Step 2: Run** both suites. Expected: FAIL.
 
-- [ ] **Step 3: Implement.** The summary requests are asynchronous. While they run, `:request` holds the current one, so cancel kills it and steer waits for the next request.
+- [x] **Step 3: Implement.** The summary requests are asynchronous. While they run, `:request` holds the current one, so cancel kills it and steer waits for the next request.
 
-- [ ] **Step 4: Run** both suites, then `bash test/run.sh`. Expected: PASS, then exit 0.
+- [x] **Step 4: Run** both suites, then `bash test/run.sh`. Expected: PASS, then exit 0.
 
-- [ ] **Step 5: Commit** `feat(native): compact the history when it nears the window`.
+- [x] **Step 5: Commit** `feat(native): compact the history when it nears the window`.
+
+What the build settled (2026-12-11):
+
+- **The split, as the tests define it.** NEWEST starts at the last assistant message when that message asked for tools, so its results and any steering after them stay with it. When the last reply asked for no tool, NEWEST is the user messages after that reply, which start the new turn. A history with no assistant message is all NEWEST, and then nothing is compacted. The interface text's "last user message when no assistant message follows it" would split `[u1 a1(tool_calls) t1 s1]` at `s1`, which its own test refuses.
+- **A piece is sent as plain text, not as API messages** (`ordo-native--render`: "Person:", "Agent:" with its calls, "Result of ID:"). A piece may hold a tool result whose call is in another piece, which the API would refuse as a history. The summary request is `[system: ordo-native--summary-prompt, user: TEXT]`, with no tools and thinking `off`, so the instructions are never in it. The combining request is the same, holding the piece summaries oldest first.
+- **An oversized message** has its string content cut by `ordo-native-tools-cut` to two characters a token of LIMIT, which leaves room for JSON escapes and the message's keys. A message whose bulk is not its content (a tool call's arguments) is not cut. This is a `ponytail:` comment in `ordo-native-context-pieces`.
+- **Compaction runs at most once per request.**
+  - After it, a request between 80 % and 100 % of the window is sent.
+  - One still over the window stops the turn through `ordo-native--failed`, code `context`, with a notice that names the tokens and the window.
+  - With nothing older to compact, an oversized request stops in the same way; one between 80 % and 100 % is sent.
+- **The `compact` count matches the read-time repair.** N is the length of OLDER in the live history. Every message of the live history was logged, and the read inserts one "interrupted" result per call that lacks one, where the live history had the real result. The read also closes open calls before it applies a `compact` record, so the history a record applies to has the length N counted.
+- **A failed or cancelled summary changes nothing:** no `compact` record, and the history stays whole. The summary request holds `:request`, so cancel kills it; steering during it waits for the request that follows.
+- **A summary reply's usage is merged** like any reply's, so its cost counts. Its `:used` is replaced by the next reply's.
+- The tests set the window in the backend state (`anc-fit-window`), instead of `:props (:n_ctx 2000)`. A fixed window would make them depend on the size of ordo's prompt and tool definitions.
+- Tests added beyond the list: `anx-split-with-no-reply-keeps-everything`, `anl-a-newest-reply-too-big-for-the-window-stops-the-turn` and `anl-cancel-during-a-summary-stops-it`. `anl-a-failed-summary-ends-the-turn-idle` passed before the code, because the scripted 500 fails the request either way. It now also checks that the failed request was a summary request.
 
 ---
 
