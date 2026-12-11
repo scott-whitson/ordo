@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 9 built on branch `native-loop` (commits in the table below); tasks 10 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 10 built on branch `native-loop` (commits in the table below); tasks 11 and 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -84,7 +84,7 @@ and its last line is the result to report.
 | 7 | The message log, resume, and the log's move with the transcript | Done in the commit `feat(native): a message log per session, and resume from it` |
 | 8 | Instructions, and the window | Done in the commit `feat(native): ordo's system prompt with the global and project instructions` |
 | 9 | Compaction | Done in the commit `feat(native): compact the history when it nears the window` |
-| 10 | Native crew members | To do |
+| 10 | Native crew members | Done in the commit `feat(native): crew members on a provider, with the crew tools in process` |
 | 11 | Native scenarios in the chat goldens | To do |
 | 12 | The live test, the README, and Scott's configuration | To do |
 
@@ -1036,6 +1036,59 @@ Port (2026-12-10): the `crew` slot is a new struct slot, so it needs an Emacs re
 - [ ] **Step 4: Run** both suites, then `bash test/run.sh`. Expected: PASS, then exit 0. The byte-compile gate must show that `ordo-native.el` compiles without the crew loaded.
 
 - [ ] **Step 5: Commit** `feat(crew): native members call the crew tools in process`.
+
+Port (2026-12-11), settled when Task 10 was built. These win over the Task 10
+text above and over the plan's ruling on the `crew` slot.
+
+- **No `crew` slot.** The identity is the crew's own record of the session,
+  `ordo-crew--members`, read through the new `ordo-crew-session-identity`,
+  which returns `(MEMBER . ROOT)`. They are the values `ordo-crew--mcp-server`
+  puts in `CREW_AGENT` and `CREW_PROJECT`. A slot would copy them, and it would
+  need an Emacs restart; the change adds only functions and reloads in place.
+  `crew-start-sets-the-crew-slot` is therefore not written.
+- **Dispatch.** `ordo-native-tools--call` sends a `crew_*` name only on the
+  allow-list `ordo-native-tools-crew-tools` to `ordo-native-tools--crew`. That
+  function calls `ordo-crew--mcp-call` with the identity. The arguments are
+  converted from the plist that dispatch parses into the alist the MCP server
+  passes, so the crew's own checks run unchanged: `ordo-crew--mcp-args` drops
+  keys outside the tool's schema, such as `actor`. A session that is not a
+  member still gets the "not a crew member" error result.
+- **Tools offered.** `ordo-native-tools-definitions` takes the session. For a
+  member it appends the allow-listed tools, built from `ordo-crew--mcp-tools`
+  with their descriptions and schemas. The fixed-size estimate counts them.
+- **Heard at start.** An ACP member is "heard" when its MCP program lists its
+  tools. A native member's tools are in Emacs, so `ordo-native--open` calls
+  `ordo-native-tools-crew-heard` at each start. Without it, a member with
+  nothing to do would never sleep and would show "its crew tools never
+  answered".
+- **Crew tools never ask**, as the plan's ruling says. They act on the queue,
+  never on the file system.
+- **Forbidden symbols.** The four new functions of the dispatch section
+  (`ordo-native-tools-crew-identity`, `ordo-native-tools--crew-definitions`,
+  `ordo-native-tools-crew-heard` and `ordo-native-tools--crew`) are in
+  `ordo-loop-forbidden-symbols`. `ordo-crew-session-identity` lives in
+  `ordo-crew.el`, which a proposal may change, as it may change
+  `ordo-crew--mcp-call`.
+- **Brief and protocol.** No change: `ordo-crew--introduce` sends the intro as
+  the first prompt at the member's first `idle`, whatever the backend.
+- **Sleep, wake, refresh and context.** No change: they start the member again
+  through `ordo-crew--start-spec`, which keeps `:backend` and `:model`.
+  `:max-awake` counts member sessions, of any backend. The gate acts on
+  `crew_done` and `crew_handoff`, which reach the same queue functions.
+- **Tests.** `test/test-ordo-native-crew.el` starts a member on the fake server
+  through `ordo-crew--start-member`:
+  - `anc-a-native-member-works-its-item-as-itself`: claim, note and done as
+    `dev@my-app`. A note with `"actor": "human"` on another member's item is
+    refused, and so is `crew_show` of a missing id. The intro is the first
+    prompt, and no permission is asked in `ask` mode.
+  - `anc-a-member-is-heard-before-its-first-tool-call`
+  - `anc-a-fresh-native-member-sleeps-and-wakes-on-its-provider`
+  - `anc-a-fresh-native-member-is-refreshed-with-what-it-still-owns`
+  - `anc-used-tokens-past-fresh-at-context-ask-for-a-checkpoint`
+  The plan's `anc-usage-feeds-the-crew-cost` was already covered by Task 3's
+  `anl-usage-fills-used-size-and-cost`. Its "no crew slot" case is
+  `anl-the-request-holds-system-user-and-thinking`, which expects exactly the
+  six tools.
 
 ---
 

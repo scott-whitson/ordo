@@ -176,6 +176,7 @@ and before the session is ready, to load an earlier conversation."
                    :text (format "No provider named %s (see `ordo-session-providers')." name)))
           (ordo-session-set-status s 'failed))
       (ordo-native-tools-begin s)
+      (ordo-native-tools-crew-heard s)
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
@@ -289,7 +290,7 @@ rebuild, adds no notice a first build already added."
   "Return the estimated tokens of session S's system message and tool definitions.
 They go in every request and are never trimmed."
   (+ (ordo-native-context-estimate (car (ordo-native--state s :messages)))
-     (ordo-native-context-estimate (vconcat (ordo-native-tools-definitions)))))
+     (ordo-native-context-estimate (vconcat (ordo-native-tools-definitions s)))))
 
 ;;;; Modes and options
 
@@ -452,7 +453,7 @@ then sent with COMPACTED non-nil, which compacts no further."
            (ordo-native-api-chat
             (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
             (ordo-native--request-body s (ordo-native--state s :messages)
-                                       (ordo-native-tools-definitions))
+                                       (ordo-native-tools-definitions s))
             :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
             :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
             :on-done (ordo-native--live

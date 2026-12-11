@@ -196,6 +196,13 @@ entry stays, so the nudges it held go to the member's next session.")
 Nil for a session that is not a crew member's."
   (ordo-crew--get session :member))
 
+(defun ordo-crew-session-identity (session)
+  "Return (MEMBER . ROOT) for SESSION's crew member, or nil.
+They are what `ordo crew-mcp' gets as CREW_AGENT and CREW_PROJECT; a
+native member's crew tools act as them (see ordo-native-tools.el)."
+  (when-let* ((member (ordo-crew--get session :member)))
+    (cons member (ordo-crew--get session :root))))
+
 (defun ordo-crew--put (session key value)
   "Set KEY of the crew's state for SESSION to VALUE."
   (let ((id (ordo-session-id session)))

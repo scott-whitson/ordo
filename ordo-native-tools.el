@@ -13,7 +13,9 @@
 ;; symlink or a `..' that leads out counts as outside.  The dispatch,
 ;; `ordo-native-tools-dispatch', takes each of the model's calls, applies
 ;; the rule and runs or refuses it; ordo-native.el hands it the calls and
-;; never decides itself.  This file is in `ordo-loop-forbidden-targets',
+;; never decides itself.  A crew member's model also gets the crew's
+;; tools, which never ask: the dispatch calls the crew in this Emacs, as
+;; the member the crew started the session as.  This file is in `ordo-loop-forbidden-targets',
 ;; so a self-improvement proposal cannot loosen the rule.
 ;;
 ;; read, write and edit go through ordo-acp-fs.el, as a Claude session's
@@ -29,6 +31,14 @@
 (require 'subr-x)
 (require 'ordo-session)
 (require 'ordo-acp-fs)
+
+;; The crew is not required: a session is a crew member only once
+;; ordo-crew.el, which loads ordo-crew-rpc.el, has started it.
+(declare-function ordo-crew-session-identity "ordo-crew" (session))
+(declare-function ordo-crew--mcp-call "ordo-crew-rpc" (actor root params))
+(declare-function ordo-crew--rpc-call "ordo-crew-rpc" (function &rest args))
+(defvar ordo-crew--mcp-tools)
+(defvar ordo-crew-rpc-heard-function)
 
 (defcustom ordo-native-tools-shell-timeout 120
   "Seconds a native session's `shell' call may run before it is killed.
@@ -49,7 +59,15 @@ names that must be given."
                         :parameters (list :type "object" :properties properties
                                           :required (vconcat required)))))
 
-(defun ordo-native-tools-definitions ()
+(defun ordo-native-tools-definitions (&optional session)
+  "Return the six tools as OpenAI tool definitions, in a list.
+For SESSION, when it is a crew member, the crew tools follow them."
+  (append
+   (ordo-native-tools--six)
+   (and session (ordo-native-tools-crew-identity session)
+        (ordo-native-tools--crew-definitions))))
+
+(defun ordo-native-tools--six ()
   "Return the six tools as OpenAI tool definitions, in a list."
   (let ((path '(:type "string" :description "File or directory; relative to the project, or absolute")))
     (list
@@ -343,15 +361,54 @@ The kinds are ACP's, which the chat buffer's keys read."
      (list (list :optionId "always" :name "Always allow" :kind "allow_always")))
    (list (list :optionId "deny" :name "Deny" :kind "reject_once"))))
 
+(defun ordo-native-tools-crew-identity (session)
+  "Return (MEMBER . ROOT) when SESSION is a crew member, else nil.
+It is the crew's own record of the member it started SESSION as, which
+`ordo crew-mcp' gets as CREW_AGENT and CREW_PROJECT; nothing the model
+sends can change it."
+  (and (fboundp 'ordo-crew-session-identity)
+       (featurep 'ordo-crew-rpc)
+       (ordo-crew-session-identity session)))
+
+(defun ordo-native-tools--crew-definitions ()
+  "Return the crew tools of `ordo-native-tools-crew-tools' as OpenAI definitions.
+Their descriptions and schemas are the crew MCP server's own."
+  (cl-loop for tool in ordo-crew--mcp-tools
+           when (member (plist-get tool :name) ordo-native-tools-crew-tools)
+           collect (list :type "function"
+                         :function (list :name (plist-get tool :name)
+                                         :description (plist-get tool :description)
+                                         :parameters (plist-get tool :inputSchema)))))
+
+(defun ordo-native-tools-crew-heard (session)
+  "Tell the crew that SESSION's crew tools are loaded, when it is a member.
+An ACP member's crew MCP program does so when its tool list is read;
+a native member's tools are in Emacs, so they are loaded at start."
+  (when-let* ((identity (ordo-native-tools-crew-identity session)))
+    (ordo-crew--rpc-call ordo-crew-rpc-heard-function (car identity) (cdr identity) nil)))
+
+(defun ordo-native-tools--crew (session tool args limit)
+  "Return the result of crew TOOL with ARGS, called as SESSION's member.
+The call goes to the crew in this Emacs as `ordo crew-mcp' sends it,
+with the member and project of `ordo-native-tools-crew-identity'.  An
+argument the tool's schema lacks, such as an actor, is dropped by the
+crew.  A session that is not a crew member gets an error result."
+  (if-let* ((identity (ordo-native-tools-crew-identity session)))
+      (let* ((arguments (cl-loop for (key value) on args by #'cddr
+                                 collect (cons (intern (substring (symbol-name key) 1)) value)))
+             (result (ordo-crew--mcp-call (car identity) (cdr identity)
+                                          `((name . ,tool) (arguments . ,arguments)))))
+        (ordo-native-tools--result (plist-get (aref (plist-get result :content) 0) :text)
+                                   (eq (plist-get result :isError) t) limit))
+    (ordo-native-tools--result
+     (format "%s is a crew tool, and this session is not a crew member" tool) t nil)))
+
 (defun ordo-native-tools--call (session tool args limit done)
   "Run TOOL with ARGS for SESSION, as `ordo-native-tools-run' does.
-A crew tool reaches the crew only for a crew member, which no session is
-until native crew members exist."
+A crew tool of `ordo-native-tools-crew-tools' goes to the crew, as
+`ordo-native-tools--crew' says, and returns no process."
   (if (member tool ordo-native-tools-crew-tools)
-      (progn (funcall done (ordo-native-tools--result
-                            (format "%s is a crew tool, and this session is not a crew member" tool)
-                            t nil))
-             nil)
+      (progn (funcall done (ordo-native-tools--crew session tool args limit)) nil)
     (ordo-native-tools-run session tool args limit done)))
 
 (cl-defun ordo-native-tools-dispatch (session call &key limit live display run process done)
