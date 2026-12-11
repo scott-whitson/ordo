@@ -309,8 +309,16 @@ turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
 ~shell~ is killed after ~ordo-native-tools-shell-timeout~ seconds (120), a new
 ~defcustom~ that needs a restart the first time. Each session start asks the server for its model
 list (~GET /models~), unless the entry lists ~:models~. A session is saved
-with its model, but a native session cannot be resumed yet; that comes with
-its message log. A resumed ACP session asks its agent for the saved model.
+with its model. A native session also keeps a message log, the API messages
+it sent, as JSON lines in ~.native/<id>.jsonl~ under ~ordo-session-directory~;
+it is appended as each message joins the conversation, so a crash loses at
+most the reply in flight. A resume rebuilds the conversation from the log and
+offers the saved model. It starts in the ~:session-default-modes~ mode, and an
+"always" answer from the earlier run does not carry over. A tool call that a
+crash left without a result gets the result "interrupted". A session with no
+log resumes with a notice and no history, and a transcript picked up with
+neither a row nor a log opens read-only. ~d~ and ~m~ move the log with the
+transcript, into ~.native/~ beside it. A resumed ACP session asks its agent for the saved model.
 A model the server no longer lists is replaced by its first, with a notice.
 The ~model~ column that holds it is new in the
 database schema (version 7), so an Emacs that opened the database before

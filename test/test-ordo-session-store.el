@@ -406,6 +406,62 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
                                 (plist-get (ordo-session-last-entry s 'notice) :text)))
         (when-let* ((b (ordo-chat-buffer s))) (kill-buffer b))))))
 
+;;; A native session's message log goes where its transcript goes.
+
+(defun ass--with-log (s)
+  "Save S and give it a one-line native message log; return the log's path."
+  (ordo-session-save s)
+  (let ((log (ordo-session-native-log s)))
+    (make-directory (file-name-directory log) t)
+    (with-temp-file log (insert "{\"message\":{\"role\":\"user\",\"content\":\"x\"}}\n"))
+    log))
+
+(defun ass--moved-with-log (dir)
+  "Delete a session with a transcript and a log to DIR; check where both went."
+  (let* ((s (ass--session))
+         (log (ass--with-log s))
+         (file (ordo-session-file s)))
+    (ordo-session-delete s dir)
+    (should-not (file-exists-p file))
+    (should-not (file-exists-p log))
+    (should (file-exists-p (expand-file-name (file-name-nondirectory file) dir)))
+    (should (file-exists-p (ordo-session-native-log s dir)))
+    (should (string-prefix-p (file-name-as-directory dir) (ordo-session-native-log s dir)))))
+
+(ert-deftest ass-delete-moves-the-native-log-with-the-transcript ()
+  (ass--with-store
+    (ass--moved-with-log (make-temp-file "ass-trash" t))))
+
+(ert-deftest ass-an-archive-moves-the-native-log-too ()
+  (ass--with-store
+    (ass--moved-with-log (expand-file-name ordo-session-archive-directory
+                                           ordo-session-directory))))
+
+(ert-deftest ass-the-trash-moves-the-native-log-too ()
+  (ass--with-store
+    (let* ((s (ass--session))
+           (log (ass--with-log s)))
+      (ordo-session-delete s)
+      (should-not (file-exists-p log))
+      (should (file-exists-p
+               (ordo-session-native-log
+                s (expand-file-name (format "%s/%s/" ordo-session-trash-directory
+                                            (format-time-string "%F"))
+                                    ordo-session-directory)))))))
+
+(ert-deftest ass-a-log-already-in-dir-moves-nothing ()
+  (ass--with-store
+    (let* ((s (ass--session))
+           (log (ass--with-log s))
+           (dir (make-temp-file "ass-archive" t))
+           (taken (ordo-session-native-log s dir)))
+      (make-directory (file-name-directory taken) t)
+      (with-temp-file taken (insert "older"))
+      (should-error (ordo-session-delete s dir) :type 'file-already-exists)
+      (should (file-exists-p (ordo-session-file s)))
+      (should (file-exists-p log))
+      (should (ordo-session-get (ordo-session-id s))))))
+
 (ert-deftest aidx-the-sessions-directory-is-read-when-used ()
   (let ((other (make-temp-file "ass-other" t)))
     (unwind-protect

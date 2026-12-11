@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 6 built on branch `native-loop` (commits in the table below); tasks 7 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 7 built on branch `native-loop` (commits in the table below); tasks 8 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -42,6 +42,9 @@ in the next section win over anything older.
   2026-12-11, option a).
 - `d` and `m` move a native session's resume log together with its
   transcript, so neither is orphaned.
+- A native resume starts in the session's starting mode with an empty
+  `always` list: an `always` answer does not outlive the run it was given in
+  (controller ruling, 2026-12-11; see Task 7).
 - The native backend never writes session status itself: status changes go
   through ordo-session's transition table; permissions go through the shared
   `ordo-session-request-permission` / `ordo-session-answer` path; steer must
@@ -78,7 +81,7 @@ and its last line is the result to report.
 | 4 | Choosing a native agent, model lists at session start, the model column | Done in the commit `feat(native): pick a provider and model, with model lists fetched at session start` |
 | 5 | The six tools, and the forbidden target | Done in the commit `feat(native): read, write, edit, shell, grep and find` |
 | 6 | Tool calls in the turn: permissions, cancel and steering | Done in the commit `feat(native): tool calls with permissions by mode, cancel and steering` |
-| 7 | The message log, resume, and the log's move with the transcript | To do |
+| 7 | The message log, resume, and the log's move with the transcript | Done in the commit `feat(native): a message log per session, and resume from it` |
 | 8 | Instructions, and the window | To do |
 | 9 | Compaction | To do |
 | 10 | Native crew members | To do |
@@ -859,7 +862,7 @@ Port (2026-12-10): the log is a second file per session, so `d` and `m` move it 
 - Produces: `ordo-backend-resume` for `ordo-native-backend`.
 - Produces: `ordo-session-delete` moves `ORDO-SESSION-DIRECTORY/.native/BACKEND-ID.jsonl`, when it exists, into a `.native/` directory under the same DIR the transcript goes to, under the same overwrite rule. `ordo-session.el` computes that path itself and does not `require` `ordo-native`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `anr-every-reply-and-result-is-logged-in-turn`: after a turn of user, an assistant tool call, a tool result and an assistant text, the log has four `message` lines in that order. The system message is not logged; it is rebuilt.
   - `anr-the-log-is-written-during-the-turn`: while the second reply is paused, the log already holds the tool result.
   - `anr-resume-rebuilds-entries-as-replayed`: save, clear the registry, `ordo-session-load-stored`, and `ordo-backend-resume`. The entries are `user`, `tool` (`completed`) and `agent`, each `:replayed t`. The status is `idle`, `stale` is nil, and the model is the stored one.
@@ -871,13 +874,28 @@ Port (2026-12-10): the log is a second file per session, so `d` and `m` move it 
   - `anr-resume-enters-through-starting`: the status events of a resume are `starting` then `idle`, and no `set-status` call is refused.
   - `anr-resume-without-a-log-says-so`: a missing log gives a notice, the status `idle`, and an empty history.
 
-- [ ] **Step 2: Run** the suite. Expected: FAIL.
+- [x] **Step 2: Run** the suite. Expected: FAIL.
 
-- [ ] **Step 3: Implement.** Log the user message when sent, each assistant message when its reply ends (cancel and error included), each tool message when DONE fires, and each steer message when drained. Resume sets `entries` nil and `stale` t as `ordo-acp--load-session` does (`ordo-acp.el:417-419`). It adds the rebuilt entries, then clears `stale` when any `user`, `agent`, `tool` or `thought` entry exists, else sets `appended`. It applies the default mode, adds the startup steps `(:resumed ID)` and `(:ready t)`, and ends with `(ordo-session-turn-ended s nil)`.
+- [x] **Step 3: Implement.** Log the user message when sent, each assistant message when its reply ends (cancel and error included), each tool message when DONE fires, and each steer message when drained. Resume sets `entries` nil and `stale` t as `ordo-acp--load-session` does (`ordo-acp.el:417-419`). It adds the rebuilt entries, then clears `stale` when any `user`, `agent`, `tool` or `thought` entry exists, else sets `appended`. It applies the default mode, adds the startup steps `(:resumed ID)` and `(:ready t)`, and ends with `(ordo-session-turn-ended s nil)`.
 
-- [ ] **Step 4: Run** the suite, then `bash test/run.sh`. Expected: PASS, then exit 0.
+- [x] **Step 4: Run** the suite, then `bash test/run.sh`. Expected: PASS, then exit 0.
 
-- [ ] **Step 5: Commit** `feat(native): a message log per session, and resume from it`.
+- [x] **Step 5: Commit** `feat(native): a message log per session, and resume from it`.
+
+What the build settled (2026-12-11):
+
+- **The log is named after the session id**, `ordo-session-native-log` in `ordo-session.el` (`ORDO-SESSION-DIRECTORY/.native/ID.jsonl`, or under DIR), and `ordo-native.el` uses the same function, so the two paths cannot drift. A native session's `backend-id` is its id, so this is the record's `BACKEND-ID.jsonl`; naming it after the id also lets a transcript adopted without its row find its log. `ordo-native-log-file` is not defined.
+- **Every message is logged where it joins the conversation**, in `ordo-native--append`: the user message, each assistant message (cancel and error included), each tool result, each drained steer message and every "cancelled", "not run" or "interrupted" result. The system message is never logged.
+- **Appending is the write; there is no temp-and-rename.** A rewrite per message would cost the whole log each time. An append never touches earlier lines, so a crash loses at most the line being written. The first write of each run checks the file's last byte and, when a crash left a line without its newline, starts a new line first, so the half line spoils only itself and `ordo-native-log-read` skips it.
+- **A failed tool result is logged as `{"message": MSG, "failed": true}`**, so a resume rebuilds its entry as `failed`; MSG stays exactly what the model was sent. `ordo-native-log-read` returns `(RECORDS . HISTORY)`, where RECORDS are the message records with that flag, and `ordo-native--entries` takes `(S RECORDS)`, because a tool entry's locations resolve against the session's project.
+- **No thought entry is rebuilt.** The log holds the messages as sent, and reasoning is never sent back to the model. A replayed edit shows its result text, not its diff.
+- `ordo-native--summary-message` builds the user message that stands for a compaction's summary. `ordo-native-log-read` applies `compact` records with it, and Task 9 uses it too.
+- **The repair of Review Focus 1 is logged.** The "interrupted" results go through `ordo-native--append`, so the next resume finds a whole history.
+- **Resume reuses start** (`ordo-native--open`) with a restore step, so the model offered is the stored `model` column and the model list is fetched as at a start. The transcript is rewritten only when the rebuilt entries hold all it does (`ordo-session-replay-whole-p`, moved from `ordo-acp.el`); otherwise the session stays stale and appends.
+- **Without a log:** a session with a `backend-id` (it ran natively) resumes `idle` with a notice and no history, and its transcript is kept by appending. A transcript adopted with neither a row nor a log stays a read-only record: a notice, `done`, and the transcript opened in `view-mode` (`ordo-session-show-transcript`, moved from `ordo-acp.el`). A log whose every line is malformed counts as no log.
+- **Ruling: an `always` answer does not survive a resume, and the mode returns to the starting mode** (controller ruling, 2026-12-11). `always` means "for the rest of the session", and a resume is a new run that the person may start long after; the safe default is to ask again. Start and resume both call `ordo-native-tools-begin`, which resets the permission state in `ordo-native-tools--store` to `(:mode STARTING-MODE)`. It is in the permission section and in `ordo-loop-forbidden-symbols`.
+- **`ordo-session-delete` checks the log's target before it moves anything**, when DIR is given: a log already in `DIR/.native/` signals `file-already-exists` while the transcript, the log and the row all stay.
+- Tests added beyond the list: `anr-a-compaction-replaces-the-older-history`, `anr-a-half-written-line-spoils-only-itself`, `anr-a-failed-log-write-is-one-notice`, `anr-an-adopted-transcript-without-a-log-is-read-only`, `anr-resume-forgets-always-and-takes-the-default-mode`, `ass-the-trash-moves-the-native-log-too` and `ass-a-log-already-in-dir-moves-nothing`.
 
 ---
 

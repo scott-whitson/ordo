@@ -63,9 +63,12 @@ with stop reason `max_turn_requests', so a model cannot loop forever.")
   "Set KEY of session S's native backend state to VALUE."
   (setf (ordo-session-state s) (plist-put (ordo-session-state s) key value)))
 
-(defun ordo-native--append (s message)
-  "Append MESSAGE to session S's API messages."
-  (ordo-native--put s :messages (append (ordo-native--state s :messages) (list message))))
+(defun ordo-native--append (s message &optional failed)
+  "Append MESSAGE to session S's API messages, and to its message log.
+FAILED marks a tool result that failed, so a resume rebuilds its entry
+as failed."
+  (ordo-native--put s :messages (append (ordo-native--state s :messages) (list message)))
+  (ordo-native--log s (if failed (list :message message :failed t) (list :message message))))
 
 (defun ordo-native--option (s id)
   "Return session S's config option ID, or nil."
@@ -122,6 +125,12 @@ for the picker."
     (ordo-session-info-changed s)))
 
 (cl-defmethod ordo-backend-start ((backend ordo-native-backend) s)
+  (ordo-native--open backend s))
+
+(defun ordo-native--open (backend s &optional restore)
+  "Make session S on BACKEND ready: mode, model, system message and window.
+RESTORE, when non-nil, is called with no argument once those are set
+and before the session is ready, to load an earlier conversation."
   (let* ((name (ordo-native-backend-name backend))
          (provider (ordo-native-api-provider name))
          (known (or (plist-get provider :models)
@@ -134,7 +143,7 @@ for the picker."
            s (list :type 'notice
                    :text (format "No provider named %s (see `ordo-session-providers')." name)))
           (ordo-session-set-status s 'failed))
-      (ordo-native-tools--set-mode s (ordo-native-tools-starting-mode s))
+      (ordo-native-tools-begin s)
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
@@ -144,6 +153,7 @@ for the picker."
       (ignore-errors
         (ordo-native-api-context
          provider (lambda (n) (when n (ordo-native--put s :window n)))))
+      (when restore (funcall restore))
       (cl-flet ((ready ()
                   (ordo-session-startup-step s '(:ready t))
                   (ordo-session-turn-ended s nil)))
@@ -426,7 +436,8 @@ follows, ends the turn (`ordo-native--internal-error')."
                     (setq done-p t)
                     (ordo-native--put s :tool-process nil)
                     (ordo-native--append s (list :role "tool" :tool_call_id id
-                                                 :content (plist-get result :text)))
+                                                 :content (plist-get result :text))
+                                         (plist-get result :failed))
                     (ordo-session-update-entry
                      s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
                                       :content (vconcat (plist-get result :content))))
@@ -474,7 +485,7 @@ refuses a history in which a tool call has no result."
       (dolist (call (append (plist-get (nth at messages) :tool_calls) nil))
         (let ((id (plist-get call :id)))
           (unless (member id answered)
-            (ordo-native--append s (list :role "tool" :tool_call_id id :content text))
+            (ordo-native--append s (list :role "tool" :tool_call_id id :content text) t)
             (when-let* ((entry-id (and turn (cdr (assoc id (ordo-native--turn-entries turn))))))
               (ordo-session-update-entry
                s entry-id (list :status "failed"
@@ -526,6 +537,163 @@ and every tool call without a result gets \"cancelled by the user\"."
     (when (ordo-session-permissions s)
       (ordo-session-answer s 'deny))
     t))
+
+;;;; The message log, and resume
+;;
+;; Every message the model is sent, the system message apart, is appended
+;; to the session's log as it joins the conversation, so a crash loses at
+;; most the reply in flight.  The log is JSON lines, each
+;; {"message": MSG}, with "failed": true for a failed tool result, or
+;; {"compact": N, "summary": TEXT}.  It lives in
+;; `ordo-session-native-log', where `ordo-session-delete' moves it with
+;; the transcript.
+
+(defconst ordo-native--interrupted
+  "interrupted: Emacs stopped before this tool finished"
+  "The result a resume gives a logged tool call that has none.")
+
+(defun ordo-native--log (s record)
+  "Append RECORD to session S's message log, as one JSON line.
+RECORD is (:message MSG [:failed t]) or (:compact N :summary TEXT).  The
+first write of a run ends a line a crash left half written, so that line
+spoils only itself.  A failed write adds one notice per session and does
+not stop the turn."
+  (let ((file (ordo-session-native-log s)))
+    (condition-case err
+        (let ((coding-system-for-write 'utf-8-unix)
+              (create-lockfiles nil)
+              (line (concat (decode-coding-string (json-serialize record) 'utf-8) "\n")))
+          (make-directory (file-name-directory file) t)
+          (unless (ordo-native--state s :log-checked)
+            (ordo-native--put s :log-checked t)
+            (when (ordo-native--unended-p file)
+              (setq line (concat "\n" line))))
+          (write-region line nil file t 'silent))
+      (error
+       (unless (ordo-native--state s :log-failed)
+         (ordo-native--put s :log-failed t)
+         (ordo-session-notice
+          s (format "The message log could not be written (%s), so a resume will miss what follows."
+                    (error-message-string err))))))))
+
+(defun ordo-native--unended-p (file)
+  "Return non-nil when FILE exists and its last byte is not a newline."
+  (let ((size (file-attribute-size (file-attributes file))))
+    (and size (> size 0)
+         (with-temp-buffer
+           (set-buffer-multibyte nil)
+           (insert-file-contents-literally file nil (1- size) size)
+           (/= (char-after (point-min)) ?\n)))))
+
+(defun ordo-native--summary-message (text)
+  "Return the user message that stands for compacted history summarized as TEXT."
+  (list :role "user" :content (concat "Summary of the earlier conversation:\n\n" text)))
+
+(defun ordo-native-log-read (file)
+  "Return (RECORDS . HISTORY) read from FILE, a message log.
+RECORDS are its message records, (:message MSG [:failed t]), in order,
+for the entries.  HISTORY is the messages with each compaction applied,
+for the model.  A line that is not a record is skipped, and a missing
+file reads as no record."
+  (let (records history)
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (let ((coding-system-for-read 'utf-8-unix))
+          (insert-file-contents file))
+        (dolist (line (split-string (buffer-string) "\n" t))
+          (let* ((record (ignore-errors
+                           (json-parse-string line :object-type 'plist
+                                              :null-object :null :false-object :false)))
+                 (record (and (consp record) record))
+                 (message (plist-get record :message))
+                 (n (plist-get record :compact)))
+            (cond ((and (consp message) (stringp (plist-get message :role)))
+                   (push record records)
+                   (push message history))
+                  ((and (natnump n) (stringp (plist-get record :summary)))
+                   (setq history (reverse (cons (ordo-native--summary-message
+                                                 (plist-get record :summary))
+                                                (nthcdr n (reverse history)))))))))))
+    (cons (nreverse records) (nreverse history))))
+
+(defun ordo-native--entries (s records)
+  "Return the entries of RECORDS, a log's message records, in session S.
+They are those a live turn makes, each with `:replayed' t: a user entry
+per user message, an agent entry per assistant text, and a tool entry
+per call with its result's status and text.  Reasoning is never sent
+back to the model, so the log holds none and no thought is rebuilt; an
+edit's entry shows its result text, not its diff."
+  (let (entries calls)
+    (dolist (record records)
+      (let* ((message (plist-get record :message))
+             (content (plist-get message :content)))
+        (pcase (plist-get message :role)
+          ("user"
+           (when (stringp content)
+             (push (list :type 'user :text content :replayed t) entries)))
+          ("assistant"
+           (when (and (stringp content) (not (string-empty-p content)))
+             (push (list :type 'agent :text content :replayed t) entries))
+           (dolist (call (append (plist-get message :tool_calls) nil))
+             (let* ((function (plist-get call :function))
+                    (name (format "%s" (plist-get function :name)))
+                    (args (cdr (ignore-errors
+                                 (ordo-native-tools-parse
+                                  (list :name name :arguments (plist-get function :arguments))))))
+                    (entry (append (list :type 'tool :toolCallId (plist-get call :id)
+                                         :status "pending" :replayed t)
+                                   (ordo-native-tools-entry name args s))))
+               (push (cons (plist-get call :id) entry) calls)
+               (push entry entries))))
+          ("tool"
+           (when-let* ((entry (cdr (assoc (plist-get message :tool_call_id) calls))))
+             (plist-put entry :status (if (plist-get record :failed) "failed" "completed"))
+             (plist-put entry :content
+                        (vector (ordo-native-tools--text-item (format "%s" content)))))))))
+    (nreverse entries)))
+
+(defun ordo-native--restore (s)
+  "Rebuild session S's conversation from its message log.
+The entries are rebuilt as replayed and the history goes after the
+system message.  Calls the log left without a result, because Emacs
+stopped while they ran, get `ordo-native--interrupted', which is logged
+too.  As for an ACP replay, the transcript is rewritten only once the
+entries hold all it does; until then it is appended to."
+  (pcase-let ((`(,records . ,history) (ordo-native-log-read (ordo-session-native-log s))))
+    (setf (ordo-session-entries s) nil
+          (ordo-session-stale s) t
+          (ordo-session-appended s) nil)
+    (ordo-native--put s :messages (append (ordo-native--state s :messages) history))
+    (let ((before (length (ordo-native--state s :messages))))
+      (ordo-native--answer-calls s nil ordo-native--interrupted)
+      (setq records (append records
+                            (mapcar (lambda (m) (list :message m :failed t))
+                                    (nthcdr before (ordo-native--state s :messages))))))
+    (dolist (entry (ordo-native--entries s records))
+      (ordo-session-add-entry s entry))
+    (unless records
+      (ordo-session-notice
+       s "The message log holds no conversation to resume, so the model starts without the earlier one; the transcript keeps it."))
+    (if (ordo-session-replay-whole-p s)
+        (setf (ordo-session-stale s) nil)
+      (setf (ordo-session-appended s) (length (ordo-session-entries s))))
+    (ordo-session-startup-step s (list :resumed (ordo-session-id s)))))
+
+(cl-defmethod ordo-backend-resume ((backend ordo-native-backend) s)
+  ;; `done' comes back only through `starting'.  The run's state starts
+  ;; empty, and `ordo-native--open' gives the starting mode again with no
+  ;; `always' answer, and offers the stored model.
+  (ordo-session-set-status s 'starting)
+  (setf (ordo-session-startup s) nil
+        (ordo-session-state s) nil)
+  (if (and (null (ordo-session-backend-id s))
+           (not (file-exists-p (ordo-session-native-log s))))
+      ;; A transcript adopted with no row and no log: a record only.
+      (progn
+        (ordo-session-notice s "This session has no message log to resume from; showing the transcript.")
+        (ordo-session-set-status s 'done)
+        (ordo-session-show-transcript s))
+    (ordo-native--open backend s (lambda () (ordo-native--restore s)))))
 
 (cl-defmethod ordo-backend-answer-elicitation ((_backend ordo-native-backend) _s _request
                                               _action _content)

@@ -758,6 +758,26 @@ id then cannot confuse one of them with an entry of the session's own."
              for id from 1
              collect (plist-put entry :id (- id)))))
 
+(defun ordo-session-show-transcript (session)
+  "Open SESSION's stored transcript read-only, for a session that cannot resume."
+  (let ((file (ordo-session-file session)))
+    (if (file-exists-p file)
+        (with-current-buffer (find-file-noselect file)
+          (view-mode 1)
+          (pop-to-buffer (current-buffer)))
+      (ordo-session-notice session "There is no stored transcript either."))))
+
+(defun ordo-session-replay-whole-p (session)
+  "Return non-nil when SESSION's replayed entries hold all its transcript does.
+That is some conversation, and at least as many user and agent messages
+as the stored file.  Until then a resume must not rewrite the
+transcript: a replay may hold less than the file, which would shrink it."
+  (let ((entries (ordo-session-entries session)))
+    (and (cl-some (lambda (e) (memq (plist-get e :type) '(user agent thought tool plan)))
+                  entries)
+         (>= (cl-count-if (lambda (e) (memq (plist-get e :type) '(user agent))) entries)
+             (length (ordo-session-transcript-tail session most-positive-fixnum))))))
+
 (defun ordo-session--append-transcript (session)
   "Append SESSION's entries not yet in its transcript file to it.
 Used while the session is stale: the file holds the earlier conversation,
@@ -884,6 +904,22 @@ the evidence path of each memory it recorded keeps resolving.  Dotted,
 as the trash is, so neither the pane nor the walker that indexes the
 `sessions' collection lists it.")
 
+(defconst ordo-session-native-directory ".native"
+  "Dotted directory under `ordo-session-directory' holding native message logs.
+A native session keeps the API messages it sent beside its transcript,
+so it can resume.  Dotted, so neither the pane nor the walker that
+indexes the `sessions' collection reads a log.")
+
+(defun ordo-session-native-log (session &optional dir)
+  "Return the path of SESSION's native message log under DIR.
+DIR defaults to `ordo-session-directory'.  The log is named after the
+session's id, which a native session's `backend-id' equals, so a
+transcript adopted without its row still finds its log.  Only
+ordo-native.el writes one; this file moves it with the transcript."
+  (expand-file-name (format "%s/%s.jsonl" ordo-session-native-directory
+                            (ordo-session-id session))
+                    (or dir ordo-session-directory)))
+
 (defun ordo-session--move-file (file dir &optional overwrite)
   "Move FILE into DIR, made if it is missing, and return where it landed.
 A file already there is replaced only when OVERWRITE is non-nil;
@@ -898,19 +934,30 @@ otherwise `file-already-exists' is signalled and FILE stays."
 DIR defaults to today's trash under `ordo-session-trash-directory',
 where a transcript of the same name is replaced.  In any other DIR it
 never is: the move signals `file-already-exists' before a row goes.
+A native session's message log moves with the transcript, into
+`ordo-session-native-directory' under DIR, by the same rule; a log
+already there stops the delete before anything moves.
 The corpus rows for the transcript's old path go too, so the `sessions'
 collection does not keep reporting a file that is no longer there.  The
 caller asks the person first, and never calls this while the agent still
 runs: see `ordo-session-running-p'."
-  (let ((file (ordo-session-file session))
-        (id (ordo-session-id session)))
+  (let* ((file (ordo-session-file session))
+         (log (ordo-session-native-log session))
+         (id (ordo-session-id session))
+         (overwrite (null dir))
+         (dir (or dir (expand-file-name
+                       (format "%s/%s/" ordo-session-trash-directory
+                               (format-time-string "%F"))
+                       ordo-session-directory))))
+    (when (and (not overwrite) (file-exists-p log)
+               (file-exists-p (ordo-session-native-log session dir)))
+      (signal 'file-already-exists
+              (list "File already exists" (ordo-session-native-log session dir))))
     (when (file-exists-p file)
+      (ordo-session--move-file file dir overwrite))
+    (when (file-exists-p log)
       (ordo-session--move-file
-       file (or dir (expand-file-name
-                     (format "%s/%s/" ordo-session-trash-directory
-                             (format-time-string "%F"))
-                     ordo-session-directory))
-       (null dir)))
+       log (expand-file-name ordo-session-native-directory dir) overwrite))
     (when-let* ((source (ordo-source-by-path file)))
       (ordo-source-delete (plist-get source :id))
       ;; This Emacs changed the corpus, so a cached count is stale.

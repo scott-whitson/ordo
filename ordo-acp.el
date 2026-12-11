@@ -449,15 +449,6 @@ The advertised value is `:json-false' for an agent that cannot, which is
 non-nil in Lisp, so it is compared with `t'."
   (eq (plist-get (ordo-acp-capabilities session) :loadSession) t))
 
-(defun ordo-acp--show-transcript (session)
-  "Open SESSION's stored transcript read-only, for an agent that cannot resume."
-  (let ((file (ordo-session-file session)))
-    (if (file-exists-p file)
-        (with-current-buffer (find-file-noselect file)
-          (view-mode 1)
-          (pop-to-buffer (current-buffer)))
-      (ordo-session-notice session "There is no stored transcript either."))))
-
 (defun ordo-acp--load-session (session)
   "Ask the agent to replay SESSION's stored conversation, once initialized.
 An agent without `loadSession' is stopped and the transcript file is
@@ -471,7 +462,7 @@ live."
         (ordo-session-notice session "This agent cannot resume a session; showing the transcript.")
         (ordo-acp--kill session)
         (ordo-session-set-status session 'done)
-        (ordo-acp--show-transcript session))
+        (ordo-session-show-transcript session))
     ;; Stale until the replay is whole: a save before then would replace
     ;; the stored transcript with the part replayed so far.
     (setf (ordo-session-entries session) nil
@@ -508,22 +499,12 @@ live."
                      ;; holds no more: a rewrite would lose it.  The
                      ;; session then stays stale, and what it adds from
                      ;; now on is appended.
-                     (if (ordo-acp--replay-whole-p session)
+                     (if (ordo-session-replay-whole-p session)
 			 (setf (ordo-session-stale session) nil)
                        (setf (ordo-session-appended session)
                              (length (ordo-session-entries session))))
                      ;; As on a new session, and as agent-shell on a load.
                      (ordo-acp--apply-defaults session wanted))))))
-
-(defun ordo-acp--replay-whole-p (session)
-  "Return non-nil when SESSION's replayed entries hold all its transcript does.
-That is some conversation, and at least as many user and agent messages
-as the stored file."
-  (let ((entries (ordo-session-entries session)))
-    (and (cl-some (lambda (e) (memq (plist-get e :type) '(user agent thought tool plan)))
-                  entries)
-         (>= (cl-count-if (lambda (e) (memq (plist-get e :type) '(user agent))) entries)
-             (length (ordo-session-transcript-tail session most-positive-fixnum))))))
 
 (cl-defmethod ordo-backend-resume ((backend ordo-acp-backend) session)
   ;; `starting' makes a prompt sent meanwhile wait in the queue.

@@ -134,6 +134,14 @@ That is the entry for its backend in `ordo-session-default-modes' when
         (progn (ordo-native-tools-check-mode mode) mode)
       (error "ask"))))
 
+(defun ordo-native-tools-begin (session)
+  "Give SESSION its starting mode and an empty `always' list.
+A start and a resume both call it, so neither a mode set during an
+earlier run nor an `always' answer given in one survives into the next:
+`always' is \"for the rest of the session\", and a resume is a new run."
+  (puthash session (list :mode (ordo-native-tools-starting-mode session))
+           ordo-native-tools--store))
+
 (defconst ordo-native-tools-crew-tools
   '("crew_mine" "crew_list" "crew_show" "crew_create" "crew_claim" "crew_note"
     "crew_handoff" "crew_checkpoint" "crew_stage" "crew_park" "crew_done")

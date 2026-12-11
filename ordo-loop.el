@@ -111,6 +111,7 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-native-tools--echo ordo-native-tools-secret-environment
     ordo-native-tools--environment ordo-native-tools-starting-mode
     ordo-native-tools--store ordo-native-tools--mode ordo-native-tools--set-mode
+    ordo-native-tools-begin
     ordo-session-request-permission ordo-session--show-permission
     ordo-session-answer ordo-session-set-mode ordo-session-default-modes
     ordo-backend-answer ordo-backend-set-mode)
