@@ -552,14 +552,17 @@ shown; later requests wait their turn."
   "Answer SESSION's head permission request with CHOICE.
 CHOICE is `allow', `always' or `deny'.  The next request is then shown,
 or the session goes back to `working'.  With no request pending, as when
-a cancel already cleared them, this does nothing."
+a cancel already cleared them, this does nothing.  A backend that asks
+again while it handles the answer, as the native loop does when the next
+tool call needs permission, has its request shown once."
   (when-let* ((request (pop (ordo-session-permissions session))))
     (ordo-session-update-entry session (plist-get request :entry-id)
                               (list :answer choice))
     (ordo-backend-answer (ordo-session-backend session) session
                         (plist-get request :request) choice)
     (if-let* ((next (car (ordo-session-permissions session))))
-        (ordo-session--show-permission session next)
+        (unless (plist-get next :entry-id)
+          (ordo-session--show-permission session next))
       (ordo-session--settle session))))
 
 ;;;; Elicitations

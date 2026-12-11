@@ -11,9 +11,16 @@
 ;;
 ;; There is no agent to ask, so modes, the model and the thinking level
 ;; apply at once.  A turn holds a token, `:turn' in the backend state.
-;; Every callback of a request checks that its turn is still the
-;; session's, so nothing from an ended or aborted turn touches the
+;; Every callback of a request or a tool checks that its turn is still
+;; the session's, so nothing from an ended or aborted turn touches the
 ;; session.
+;;
+;; A reply with tool calls hands each, in order, to
+;; `ordo-native-tools-dispatch', which decides whether it asks and runs
+;; it; the results go back to the model in the next request, until a
+;; reply asks for no tool.  Asking goes through the session's shared
+;; permission queue, and steering text waits in `:steer' for the next
+;; request.
 
 ;;; Code:
 
@@ -29,8 +36,15 @@
 
 (cl-defstruct (ordo-native--turn (:constructor ordo-native--turn-make))
   "A running turn.  PARTS is an alist of entry type, `agent' or
-`thought', to (ENTRY-ID . TEXT) for the request streaming now."
-  parts)
+`thought', to (ENTRY-ID . TEXT) for the request streaming now.  ROUNDS
+counts the replies that asked for tools, and ENTRIES maps each tool
+call id of the turn to its tool entry's id."
+  parts (rounds 0) entries)
+
+(defvar ordo-native-max-tool-rounds 50
+  "The most replies with tool calls one turn runs.
+A reply past it gets its calls answered \"not run\" and the turn ends
+with stop reason `max_turn_requests', so a model cannot loop forever.")
 
 (defconst ordo-native--system-prompt
   "You are a coding agent working in a software project."
@@ -255,6 +269,7 @@ A request still running is cancelled."
   "End session S's turn on ERR, a (:code :message :partial) plist."
   (let ((message (plist-get err :message)))
     (ordo-native--close-turn s (plist-get (plist-get err :partial) :content))
+    (ordo-native--keep-steer s)
     (ordo-native--usage s (plist-get (plist-get err :partial) :usage))
     (ordo-session-add-entry
      s (list :type 'notice
@@ -262,38 +277,190 @@ A request still running is cancelled."
              :error (list :code (plist-get err :code) :message message)))
     (ordo-session-turn-ended s "error")))
 
+(defun ordo-native--keep-steer (s)
+  "Move session S's waiting steering text into its messages, as user messages.
+`ordo-session-steer' has already shown each as a user entry."
+  (dolist (text (ordo-native--state s :steer))
+    (ordo-native--append s (list :role "user" :content text)))
+  (ordo-native--put s :steer nil))
+
+(defun ordo-native--live (s turn fn)
+  "Return FN wrapped to run only while TURN is still session S's turn."
+  (lambda (&rest args)
+    (when (eq turn (ordo-native--state s :turn))
+      (apply fn args))))
+
 (defun ordo-native--send (s)
-  "Run one model request for session S's current turn."
+  "Run one model request for session S's current turn.
+Steering text waiting since the last request goes in first, as user
+messages."
   (let ((turn (ordo-native--state s :turn)))
+    (ordo-native--keep-steer s)
     (setf (ordo-native--turn-parts turn) nil)
-    (cl-flet ((live (fn)
-                ;; FN runs only while TURN is still the session's turn.
-                (lambda (arg)
-                  (when (eq turn (ordo-native--state s :turn))
-                    (funcall fn arg)))))
-      (condition-case err
-          (ordo-native--put
-           s :request
-           (ordo-native-api-chat
-            (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
-            (ordo-native--request-body s (ordo-native--state s :messages) nil)
-            :on-text (live (lambda (d) (ordo-native--delta s turn 'agent d)))
-            :on-reasoning (live (lambda (d) (ordo-native--delta s turn 'thought d)))
-            :on-done (live (lambda (reply)
-                             (ordo-native--close-turn s (plist-get reply :content))
-                             (ordo-native--usage s (plist-get reply :usage))
-                             (ordo-session-turn-ended s "end_turn")))
-            :on-error (live (lambda (e) (ordo-native--failed s e)))))
-        ;; A request that cannot start, such as one whose key file is
-        ;; missing, fails the turn as a failed request does.
-        (error (ordo-native--failed
-                s (list :code 'error :message (error-message-string err))))))))
+    (condition-case err
+        (ordo-native--put
+         s :request
+         (ordo-native-api-chat
+          (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
+          (ordo-native--request-body s (ordo-native--state s :messages)
+                                     (ordo-native-tools-definitions))
+          :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
+          :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
+          :on-done (ordo-native--live s turn (lambda (reply) (ordo-native--replied s turn reply)))
+          :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
+      ;; A request that cannot start, such as one whose key file is
+      ;; missing, fails the turn as a failed request does.
+      (error (ordo-native--failed
+              s (list :code 'error :message (error-message-string err)))))))
+
+(defun ordo-native--replied (s turn reply)
+  "Act on REPLY, the model's whole answer in session S's TURN.
+A reply with tool calls runs them and sends the results; one without
+ends the turn, unless steering text waits for another request."
+  (let ((text (plist-get reply :content))
+        (calls (plist-get reply :tool-calls)))
+    (ordo-native--put s :request nil)
+    (ordo-native--usage s (plist-get reply :usage))
+    ;; The reply's text is a message now, so an abort must not keep it again.
+    (setf (ordo-native--turn-parts turn) nil)
+    (cond
+     ((null calls)
+      (unless (string-empty-p (or text ""))
+        (ordo-native--append s (list :role "assistant" :content text)))
+      (if (ordo-native--state s :steer)
+          (ordo-native--send s)
+        (ordo-native--put s :turn nil)
+        (ordo-session-turn-ended s "end_turn")))
+     (t
+      (ordo-native--append
+       s (list :role "assistant"
+               :content (if (string-empty-p (or text "")) :null text)
+               :tool_calls (vconcat
+                            (mapcar (lambda (c)
+                                      (list :id (plist-get c :id) :type "function"
+                                            :function (list :name (plist-get c :name)
+                                                            :arguments (plist-get c :arguments))))
+                                    calls))))
+      (if (>= (ordo-native--turn-rounds turn) ordo-native-max-tool-rounds)
+          (progn
+            (ordo-native--answer-calls
+             s turn (format "not run: the turn reached its limit of %d rounds of tool calls"
+                            ordo-native-max-tool-rounds))
+            (ordo-native--keep-steer s)
+            (ordo-native--put s :turn nil)
+            (ordo-session-notice
+             s (format "The turn stopped after %d rounds of tool calls." ordo-native-max-tool-rounds))
+            (ordo-session-turn-ended s "max_turn_requests"))
+        (cl-incf (ordo-native--turn-rounds turn))
+        (ordo-native--run-calls s turn calls))))))
+
+(defun ordo-native--output-limit (s)
+  "Return the most characters one tool result of session S may hold.
+That is a quarter of the window, at three characters a token."
+  (* 3 (/ (ordo-native--state s :window) 4)))
+
+(defun ordo-native--run-calls (s turn calls)
+  "Run CALLS, a reply's tool calls in session S's TURN, in order, then send.
+Once the person has steered, the calls not started yet are not run."
+  (cond
+   ((null calls) (ordo-native--send s))
+   ((ordo-native--state s :steer)
+    (ordo-native--answer-calls s turn "not run: the user sent a new message first")
+    (ordo-native--send s))
+   (t (ordo-native--run-call s turn (car calls)
+                             (lambda () (ordo-native--run-calls s turn (cdr calls)))))))
+
+(defun ordo-native--run-call (s turn call next)
+  "Run CALL in session S's TURN through the tools' dispatch, then call NEXT.
+The call's tool entry goes from pending to in_progress to completed or
+failed, and its result becomes a tool message."
+  (let* ((id (plist-get call :id))
+         (name (plist-get call :name))
+         (args (cdr (ignore-errors (ordo-native-tools-parse call))))
+         (entry (ordo-session-add-entry
+                 s (append (list :type 'tool :toolCallId id :status "pending")
+                           (ordo-native-tools-entry (format "%s" name) args s))))
+         (entry-id (plist-get entry :id))
+         (done-p nil))
+    (push (cons id entry-id) (ordo-native--turn-entries turn))
+    (cl-flet ((track (proc)
+                ;; A tool that finished at once has no process to keep, and
+                ;; the next call may have stored its own by then.
+                (when (and (processp proc) (not done-p))
+                  (ordo-native--put s :tool-process proc))
+                proc))
+      (track
+       (ordo-native-tools-dispatch
+        s call (plist-get (ordo-session-modes s) :currentModeId)
+        :limit (ordo-native--output-limit s)
+        :ask (ordo-native--live
+              s turn
+              (lambda (options answer)
+                (ordo-session-request-permission
+                 s (list :request (list :call call
+                                        :answer (ordo-native--live
+                                                 s turn (lambda (choice)
+                                                          (track (funcall answer choice)))))
+                         :title (plist-get entry :title)
+                         :options options
+                         :toolCall (list :toolCallId id
+                                         :title (plist-get entry :title)
+                                         :kind (plist-get entry :kind)
+                                         :rawInput (plist-get entry :rawInput)
+                                         :locations (plist-get entry :locations))))))
+        :run (ordo-native--live
+              s turn (lambda () (ordo-session-update-entry s entry-id '(:status "in_progress"))))
+        :done (ordo-native--live
+               s turn
+               (lambda (result)
+                 (unless done-p
+                   (setq done-p t)
+                   (ordo-native--put s :tool-process nil)
+                   (ordo-native--append s (list :role "tool" :tool_call_id id
+                                                :content (plist-get result :text)))
+                   (ordo-session-update-entry
+                    s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
+                                     :content (vconcat (plist-get result :content))))
+                   (funcall next)))))))))
+
+(defun ordo-native--answer-calls (s turn text)
+  "Give each call of session S's last assistant message that has no result TEXT.
+A call started in TURN has its tool entry marked failed.  The API
+refuses a history in which a tool call has no result."
+  (let* ((messages (ordo-native--state s :messages))
+         (at (cl-position "assistant" messages
+                          :key (lambda (m) (plist-get m :role)) :test #'equal :from-end t))
+         (answered (cl-loop for m in (and at (nthcdr (1+ at) messages))
+                            when (equal (plist-get m :role) "tool")
+                            collect (plist-get m :tool_call_id))))
+    (when at
+      (dolist (call (append (plist-get (nth at messages) :tool_calls) nil))
+        (let ((id (plist-get call :id)))
+          (unless (member id answered)
+            (ordo-native--append s (list :role "tool" :tool_call_id id :content text))
+            (when-let* ((entry-id (and turn (cdr (assoc id (ordo-native--turn-entries turn))))))
+              (ordo-session-update-entry
+               s entry-id (list :status "failed"
+                                :content (vector (ordo-native-tools--text-item text)))))))))))
 
 (defun ordo-native--abort (s)
-  "Abort session S's turn: cancel its request and keep the partial reply."
-  (let ((turn (ordo-native--state s :turn)))
+  "Abort session S's turn: cancel its request and its running tool.
+The partial reply is kept, a write waiting on a conflict is cancelled,
+and every tool call without a result gets \"cancelled by the user\"."
+  (let ((turn (ordo-native--state s :turn))
+        (proc (ordo-native--state s :tool-process)))
+    ;; The turn is cleared first, so nothing the kills below set off acts.
     (ordo-native--close-turn
-     s (and turn (cdr (alist-get 'agent (ordo-native--turn-parts turn)))))))
+     s (and turn (cdr (alist-get 'agent (ordo-native--turn-parts turn)))))
+    (ordo-native--put s :tool-process nil)
+    (when (process-live-p proc)
+      (delete-process proc))
+    (dolist (conflict (ordo-session-pending-conflicts s))
+      (funcall (plist-get conflict :resolve) 'cancelled))
+    (when turn
+      (ordo-native--answer-calls s turn "cancelled by the user"))
+    ;; Steering shown but never sent stays in the conversation.
+    (ordo-native--keep-steer s)))
 
 (cl-defmethod ordo-backend-cancel ((_backend ordo-native-backend) s)
   (when (ordo-native--state s :turn)
@@ -301,12 +468,25 @@ A request still running is cancelled."
     (ordo-session-turn-ended s "cancelled")))
 
 (cl-defmethod ordo-backend-stop ((_backend ordo-native-backend) s)
-  ;; `ordo-session-end' sets `done' itself.
-  (ordo-native--abort s))
+  ;; `ordo-session-end' sets `done' itself.  A card still asking can no
+  ;; longer be answered.
+  (ordo-native--abort s)
+  (ordo-session-drop-requests s 'cancelled 'cancelled))
 
-(cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) _s _request _choice)
-  ;; Nothing asks for permission until the tools arrive.
-  nil)
+(cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) _s request choice)
+  ;; REQUEST is (:call CALL :answer FN); FN is the dispatch's answer.
+  (when-let* ((answer (plist-get request :answer)))
+    (funcall answer choice)))
+
+(cl-defmethod ordo-backend-steer ((_backend ordo-native-backend) s text)
+  ;; `ordo-session-steer' adds the user entry; this only queues the text
+  ;; for the next request.  An open permission prompt is denied, through
+  ;; the session's own answer, so the turn moves on to that request.
+  (when (ordo-native--state s :turn)
+    (ordo-native--put s :steer (append (ordo-native--state s :steer) (list text)))
+    (when (ordo-session-permissions s)
+      (ordo-session-answer s 'deny))
+    t))
 
 (cl-defmethod ordo-backend-answer-elicitation ((_backend ordo-native-backend) _s _request
                                               _action _content)

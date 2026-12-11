@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 and 5 built on branch `native-loop` (commits in the table below); tasks 6 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 6 built on branch `native-loop` (commits in the table below); tasks 7 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -64,7 +64,7 @@ and its last line is the result to report.
 | 3 | The backend, and a turn without tools | Done in `3c3011d` |
 | 4 | Choosing a native agent, model lists at session start, the model column | Done in the commit `feat(native): pick a provider and model, with model lists fetched at session start` |
 | 5 | The six tools, and the forbidden target | Done in the commit `feat(native): read, write, edit, shell, grep and find` |
-| 6 | Tool calls in the turn: permissions, cancel and steering | To do |
+| 6 | Tool calls in the turn: permissions, cancel and steering | Done in the commit `feat(native): tool calls with permissions by mode, cancel and steering` |
 | 7 | The message log, resume, and the log's move with the transcript | To do |
 | 8 | Instructions, and the window | To do |
 | 9 | Compaction | To do |
@@ -803,6 +803,20 @@ Port (2026-12-10, after the security review of Task 5):
 - [ ] **Step 4: Run** the suite, then `bash test/run.sh`. Expected: PASS, then exit 0.
 
 - [ ] **Step 5: Commit** `feat(native): tool calls with permissions by mode, cancel and steering`.
+
+Built on 2026-12-10. What the build settled:
+
+- The dispatch is `ordo-native-tools-dispatch` (SESSION CALL MODE &key LIMIT ASK RUN DONE). It parses the call (`ordo-native-tools-parse`), refuses an unknown name or arguments that are not a JSON object with an error result, decides with `ordo-native-tools-call-asks-p`, and runs the tool. The session's `always` list (`:always` in the session state) is read and written only there. `always` covers a call only when `ordo-native-tools-always-covers-p` holds: inside the project and touching no guarded path. An `always` answer to a prompt that did not offer it (the chat's `!` sends it regardless) allows that call once. Every definition of the dispatch section is in `ordo-loop-forbidden-symbols`, and `ant-every-permission-definition-is-a-forbidden-symbol` now reads that section too.
+- REQUEST is `(:call CALL :answer FN)`, not `(:call CALL :outside BOOL)`: FN is the dispatch's answer, so `ordo-backend-answer` only calls it and the always list stays in the forbidden file.
+- A `crew_*` name in `ordo-native-tools-crew-tools` gives the error result "is a crew tool, and this session is not a crew member" until Task 10 sends it to the crew. Any other name, `crew_`-prefixed or not, is an unknown tool.
+- Steering skips the calls not yet started: once `:steer` holds text, each remaining call of the reply gets the result "not run: the user sent a new message first", and the next request carries the steer. A running tool finishes first, and an open prompt is denied through `ordo-session-answer`. This is how steering arrives before the agent's next action.
+- Steering text that never reached a request, because the turn was cancelled or failed, is kept in the messages as user messages, since `ordo-session-steer` has already shown it.
+- Cancel at a prompt leaves the card answered `deny`, which `ordo-session-cancel` writes before the backend sees the cancel. Ending the session at a prompt answers it `cancelled` (the backend's stop drops the requests).
+- The tool-round cap is `ordo-native-max-tool-rounds`, a `defvar` of 50. A reply past it has each call answered "not run: the turn reached its limit of N rounds of tool calls", a notice says so, and the turn ends with stop reason `max_turn_requests`, which keeps the queue as any short stop does.
+- `ordo-session-answer` shows the next request only when it is not shown yet. The native answer can run a call and reach the next one, which asks through `ordo-session-request-permission` before `ordo-session-answer` returns; without the check its card was shown twice. Test: `anl-a-second-call-asks-once-after-an-answer`.
+- `ordo-native-tools-run` calls DONE once: an error raised after DONE ran comes from DONE's own work and is passed on.
+- An assistant message with tool calls has `content` null when the reply had no text. Tool entries carry `:content` as a vector, as ACP's do.
+- Tests added beyond the list: `anl-always-never-covers-a-guarded-write`, `anl-a-second-call-asks-once-after-an-answer`, `anl-ending-at-a-permission-prompt-answers-it-cancelled` and `anl-tool-rounds-are-capped`. `anl-the-request-holds-system-user-and-thinking` now expects the six tools in the request.
 
 ---
 

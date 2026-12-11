@@ -100,13 +100,18 @@ its own tools out (Scott, 2026-12-10).")
     ordo-native-tools-guarded ordo-native-tools-crew-tools
     ordo-native-tools-modes ordo-native-tools-check-mode
     ordo-native-tools--true ordo-native-tools-error ordo-native-tools--timeout
-    ordo-native-tools--process ordo-native-tools--check-args)
+    ordo-native-tools--process ordo-native-tools--check-args
+    ordo-native-tools--exposure ordo-native-tools-always-covers-p
+    ordo-native-tools--names ordo-native-tools-parse ordo-native-tools-options
+    ordo-native-tools--always ordo-native-tools--allow-always
+    ordo-native-tools--call ordo-native-tools-dispatch)
   "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are
 held out while leaving the eval set and every metric byte-identical.
 
-The `ordo-native-tools-' symbols are the native permission rule.  Their
+The `ordo-native-tools-' symbols are the native permission rule and the
+dispatch that applies it to every tool call.  Their
 file is a forbidden target, but a proposal could still advise one, define
 it again in a file loaded later, or drop the call that applies it; a
 change that names one is refused for that reason.

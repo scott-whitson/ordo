@@ -5,6 +5,7 @@
 (require 'ert)
 (require 'ordo-native)
 (require 'fake-openai-server)
+(require 'cl-lib)
 
 (defmacro anl-with (spec &rest body)
   "Run BODY with a started native session, as SPEC (S SERVER SCENARIO) says.
@@ -81,7 +82,9 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (eq (plist-get body :stream) t))
       (should (equal (plist-get body :chat_template_kwargs) '(:enable_thinking t)))
       (should (equal (plist-get body :reasoning) '(:effort "medium")))
-      (should-not (plist-member body :tools)))))
+      (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
+                             (plist-get body :tools))
+                     '("read" "write" "edit" "shell" "grep" "find"))))))
 
 (ert-deftest anl-thinking-off-maps-to-both-dialects ()
   (anl-with (s server nil)
@@ -280,6 +283,397 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (eq (ordo-session-status s) 'done))
       (should-not (ordo-session-model s))
       (should-not (ordo-session-startup s)))))
+
+;;;; Tool calls in the turn (Task 6)
+
+(defun anl-tools-reply (&rest calls)
+  "Return a reply that asks for CALLS, each (ID NAME ARGS), then ends in tool_calls."
+  (append (cl-loop for (id name args) in calls
+                   for i from 0
+                   collect (list :tool-call i id name args))
+          '((:finish "tool_calls"))))
+
+(defun anl-file (name &optional text)
+  "Write TEXT (default \"(a)\\n\") to NAME in the fake project; return its path."
+  (let ((file (expand-file-name name fake-openai-project)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert (or text "(a)\n")))
+    file))
+
+(defun anl-read-file (name)
+  "Return the text of NAME in the fake project."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name name fake-openai-project))
+    (buffer-string)))
+
+(defun anl-messages (server n)
+  "Return the messages of SERVER's Nth chat request, from 0."
+  (plist-get (nth n (fake-openai-requests server)) :messages))
+
+(defun anl-tool-results (messages)
+  "Return MESSAGES' tool results as (ID . CONTENT)."
+  (cl-loop for m in messages
+           when (equal (plist-get m :role) "tool")
+           collect (cons (plist-get m :tool_call_id) (plist-get m :content))))
+
+(defun anl-all-calls-answered-p (messages)
+  "Non-nil when every tool call in MESSAGES is followed by its result."
+  (let ((open nil))
+    (dolist (m messages (null open))
+      (if (equal (plist-get m :role) "tool")
+          (setq open (delete (plist-get m :tool_call_id) open))
+        (when open (cl-return nil))
+        (dolist (c (plist-get m :tool_calls))
+          (push (plist-get c :id) open))))))
+
+(defun anl-wait-status (s status)
+  "Wait until S is STATUS."
+  (ordo-test-wait-until (lambda () (eq (ordo-session-status s) status))))
+
+(defun anl-tool-entries (s)
+  "Return S's tool entries."
+  (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'tool)) (ordo-session-entries s)))
+
+(defun anl-mode (s mode)
+  "Put S in MODE."
+  (ordo-session-set-mode s mode))
+
+(ert-deftest anl-a-read-runs-without-asking-and-continues ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
+                                  ((:text "done") (:finish "stop")))))
+    (anl-file "a.el" "(alpha)\n")
+    (let (statuses)
+      (setq ordo-session-events-functions
+            (list (lambda (_s _event e)
+                    (when (and e (eq (plist-get e :type) 'tool)
+                               (not (equal (car statuses) (plist-get e :status))))
+                      (push (plist-get e :status) statuses)))))
+      (anl-turn s "read it")
+      (should (equal (reverse statuses) '("pending" "in_progress" "completed"))))
+    (let ((entry (car (anl-tool-entries s))))
+      (should (equal (plist-get entry :kind) "read"))
+      (should (equal (plist-get entry :rawInput) '(:path "a.el")))
+      (should (equal (plist-get entry :toolCallId) "call-1")))
+    (let* ((messages (anl-messages server 1))
+           (assistant (cl-find "assistant" messages
+                               :key (lambda (m) (plist-get m :role)) :test #'equal)))
+      (should (equal (plist-get (car (plist-get assistant :tool_calls)) :id) "call-1"))
+      (should (equal (plist-get (plist-get (car (plist-get assistant :tool_calls)) :function) :name)
+                     "read"))
+      (should (string-match-p "alpha" (cdr (assoc "call-1" (anl-tool-results messages))))))
+    (should (eq (ordo-session-status s) 'idle))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))
+    (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "done"))))
+
+(ert-deftest anl-an-edit-in-ask-mode-asks ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "edit" "{\"path\":\"a.el\",\"old_string\":\"(a)\",\"new_string\":\"(b)\"}")))))
+    (anl-file "a.el")
+    (ordo-session-send s "edit it")
+    (anl-wait-status s 'needs-you)
+    (let ((perm (ordo-session-last-entry s 'permission)))
+      (should (equal (mapcar (lambda (o) (plist-get o :kind)) (plist-get perm :options))
+                     '("allow_once" "allow_always" "reject_once")))
+      (should (equal (plist-get (plist-get perm :toolCall) :kind) "edit")))
+    (should (equal (anl-read-file "a.el") "(a)\n"))
+    (ordo-session-answer s 'allow)
+    (anl-idle s)
+    (should (equal (anl-read-file "a.el") "(b)\n"))
+    (let ((entry (car (anl-tool-entries s))))
+      (should (equal (plist-get entry :status) "completed"))
+      (should (equal (plist-get (aref (plist-get entry :content) 0) :type) "diff")))))
+
+(ert-deftest anl-a-denied-call-tells-the-model ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "write" "{\"path\":\"a.el\",\"content\":\"x\"}")))))
+    (anl-file "a.el")
+    (ordo-session-send s "write it")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should (equal (anl-read-file "a.el") "(a)\n"))
+    (should (string-match-p "denied by the user"
+                            (cdr (assoc "call-1" (anl-tool-results (anl-messages server 1))))))
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "failed"))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anl-always-allows-that-tool-for-the-session ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "edit" "{\"path\":\"a.el\",\"old_string\":\"(a)\",\"new_string\":\"(b)\"}"))
+                                  ,(anl-tools-reply
+                                    '("call-2" "edit" "{\"path\":\"a.el\",\"old_string\":\"(b)\",\"new_string\":\"(c)\"}"))
+                                  ,(anl-tools-reply '("call-3" "shell" "{\"command\":\"echo hi\"}")))))
+    (anl-file "a.el")
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'always)
+    ;; The second edit runs unasked; the shell call asks.
+    (ordo-test-wait-until (lambda () (= 3 (length (anl-tool-entries s)))))
+    (anl-wait-status s 'needs-you)
+    (should (equal (anl-read-file "a.el") "(c)\n"))
+    (should (= 2 (length (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'permission))
+                                           (ordo-session-entries s)))))
+    (should (equal (plist-get (plist-get (ordo-session-last-entry s 'permission) :toolCall) :kind)
+                   "execute"))
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should (= 4 (length (fake-openai-requests server))))))
+
+(ert-deftest anl-edit-mode-edits-but-shell-asks ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")
+                                     '("call-2" "shell" "{\"command\":\"echo hi\"}")))))
+    (anl-mode s "edit")
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (should (equal (anl-read-file "n.el") "x"))
+    (should (equal (plist-get (plist-get (ordo-session-last-entry s 'permission) :toolCall) :kind)
+                   "execute"))
+    (ordo-session-answer s 'allow)
+    (anl-idle s)
+    (should (equal (plist-get (car (last (anl-tool-entries s))) :status) "completed"))))
+
+(ert-deftest anl-auto-mode-asks-nothing-inside ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")
+                                    '("call-2" "shell" "{\"command\":\"echo hi\"}")))))
+    (anl-mode s "auto")
+    (anl-turn s "go")
+    (should-not (ordo-session-last-entry s 'permission))
+    (should (string-match-p "hi" (cdr (assoc "call-2" (anl-tool-results (anl-messages server 1))))))))
+
+(ert-deftest anl-outside-the-project-asks-in-auto-without-always ()
+  (let ((outside (make-temp-file "anl-outside")))
+    (unwind-protect
+        (anl-with (s server `(:replies (,(anl-tools-reply
+                                          `("call-1" "read" ,(json-serialize (list :path outside))))
+                                        ,(anl-tools-reply
+                                          `("call-2" "read" ,(json-serialize (list :path outside)))))))
+          (anl-mode s "auto")
+          (ordo-session-send s "go")
+          (anl-wait-status s 'needs-you)
+          (should (equal (mapcar (lambda (o) (plist-get o :kind))
+                                 (plist-get (ordo-session-last-entry s 'permission) :options))
+                         '("allow_once" "reject_once")))
+          ;; `!' sends `always' even when it is not offered: it allows once only.
+          (ordo-session-answer s 'always)
+          (ordo-test-wait-until (lambda () (= 2 (length (anl-tool-entries s)))))
+          (anl-wait-status s 'needs-you)
+          (ordo-session-answer s 'allow)
+          (anl-idle s)
+          (should (= 3 (length (fake-openai-requests server)))))
+      (delete-file outside))))
+
+(ert-deftest anl-always-never-covers-a-guarded-write ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}"))
+                                   ,(anl-tools-reply
+                                     '("call-2" "write" "{\"path\":\".envrc\",\"content\":\"x\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'always)
+    (ordo-test-wait-until (lambda () (= 2 (length (anl-tool-entries s)))))
+    (anl-wait-status s 'needs-you)
+    (should (equal (mapcar (lambda (o) (plist-get o :kind))
+                           (plist-get (ordo-session-last-entry s 'permission) :options))
+                   '("allow_once" "reject_once")))
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should-not (file-exists-p (expand-file-name ".envrc" fake-openai-project)))))
+
+(ert-deftest anl-a-second-call-asks-once-after-an-answer ()
+  ;; An answer that runs a call and reaches the next one, which asks, shows
+  ;; that request once.
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")
+                                     '("call-2" "write" "{\"path\":\"m.el\",\"content\":\"y\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'allow)
+    (should (eq (ordo-session-status s) 'needs-you))
+    (should (= 2 (length (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'permission))
+                                           (ordo-session-entries s)))))
+    (ordo-session-answer s 'allow)
+    (anl-idle s)
+    (should (equal (anl-read-file "m.el") "y"))))
+
+(ert-deftest anl-malformed-tool-arguments-become-an-error-result ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":"))
+                                  ((:text "sorry") (:finish "stop")))))
+    (anl-turn s "go")
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "failed"))
+    (should (string-match-p "not valid JSON"
+                            (cdr (assoc "call-1" (anl-tool-results (anl-messages server 1))))))
+    (should (eq (ordo-session-status s) 'idle))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anl-an-unknown-tool-becomes-an-error-result ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "browse" "{}")
+                                                    '("call-2" "crew_x" "{}")
+                                                    '("call-3" "crew_list" "{}")))))
+    (anl-mode s "auto")
+    (anl-turn s "go")
+    (let ((results (anl-tool-results (anl-messages server 1))))
+      (should (string-match-p "Unknown tool browse.*read, write, edit, shell, grep, find"
+                              (cdr (assoc "call-1" results))))
+      (should (string-match-p "Unknown tool crew_x" (cdr (assoc "call-2" results))))
+      ;; A crew tool name reaches the crew only from a crew member.
+      (should (string-match-p "not a crew member" (cdr (assoc "call-3" results)))))
+    (should-not (ordo-session-last-entry s 'permission))
+    (should (cl-every (lambda (e) (equal (plist-get e :status) "failed")) (anl-tool-entries s)))
+    (should (eq (ordo-session-status s) 'idle))))
+
+(ert-deftest anl-cancel-adds-cancelled-results ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "shell" "{\"command\":\"sleep 5\"}")
+                                                    '("call-2" "shell" "{\"command\":\"echo hi\"}")))))
+    (anl-mode s "auto")
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (ordo-native--state s :tool-process)))
+    (let ((proc (ordo-native--state s :tool-process)))
+      (ordo-session-cancel s)
+      (should-not (process-live-p proc)))
+    (should (eq (ordo-session-status s) 'idle))
+    (should (equal (ordo-session-stop-reason s) "cancelled"))
+    (should (equal (mapcar #'cdr (anl-tool-results (ordo-native--state s :messages)))
+                   '("cancelled by the user" "cancelled by the user")))
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "failed"))
+    (accept-process-output nil 0.2)
+    (should (= 2 (length (anl-tool-results (ordo-native--state s :messages)))))
+    (anl-turn s "again")
+    (let ((messages (anl-messages server 1)))
+      (should (anl-all-calls-answered-p messages)))))
+
+(ert-deftest anl-cancel-at-a-permission-prompt-ends-the-turn ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-cancel s)
+    (should (eq (ordo-session-status s) 'idle))
+    (should (eq (plist-get (ordo-session-last-entry s 'permission) :answer) 'deny))
+    (should (equal (cdr (assoc "call-1" (anl-tool-results (ordo-native--state s :messages))))
+                   "cancelled by the user"))
+    (should-not (file-exists-p (expand-file-name "n.el" fake-openai-project)))))
+
+(ert-deftest anl-ending-at-a-permission-prompt-answers-it-cancelled ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-end s)
+    (should (eq (ordo-session-status s) 'done))
+    (should (eq (plist-get (ordo-session-last-entry s 'permission) :answer) 'cancelled))
+    (should-not (ordo-session-permissions s))))
+
+(ert-deftest anl-steer-during-a-stream-arrives-before-the-next-request ()
+  (anl-with (s server `(:replies (((:tool-call 0 "call-1" "read" "{\"path\":\"a.el\"}")
+                                   (:pause 0.5) (:finish "tool_calls")))))
+    (anl-file "a.el")
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (fake-openai-requests server)))
+    (ordo-session-steer s "use b.el")
+    (anl-idle s)
+    (let ((messages (anl-messages server 1)))
+      (should (equal (plist-get (car (last messages 2)) :role) "tool"))
+      (should (equal (car (last messages)) '(:role "user" :content "use b.el")))
+      (should (anl-all-calls-answered-p messages)))))
+
+(ert-deftest anl-steer-during-the-last-reply-runs-another-request ()
+  (anl-with (s server '(:replies (((:text "a") (:pause 0.5) (:finish "stop"))
+                                  ((:text "b") (:finish "stop")))))
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (ordo-session-last-entry s 'agent)))
+    (ordo-session-steer s "and b")
+    (anl-idle s)
+    (should (= 2 (length (fake-openai-requests server))))
+    (let ((messages (anl-messages server 1)))
+      (should (equal (last messages 2)
+                     '((:role "assistant" :content "a") (:role "user" :content "and b")))))
+    (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "b"))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
+(ert-deftest anl-steer-waits-for-a-running-tool ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "shell" "{\"command\":\"sleep 0.5; echo finished\"}")))))
+    (anl-mode s "auto")
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (ordo-native--state s :tool-process)))
+    (ordo-session-steer s "then stop")
+    (anl-idle s)
+    (let ((messages (anl-messages server 1)))
+      (should (string-match-p "finished" (plist-get (car (last messages 2)) :content)))
+      (should (equal (car (last messages)) '(:role "user" :content "then stop"))))
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "completed"))))
+
+(ert-deftest anl-steer-at-a-permission-prompt-denies-then-delivers ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")
+                                    '("call-2" "write" "{\"path\":\"m.el\",\"content\":\"y\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-steer s "use b.el")
+    (anl-idle s)
+    (let ((messages (anl-messages server 1)))
+      (should (string-match-p "denied by the user"
+                              (cdr (assoc "call-1" (anl-tool-results messages)))))
+      ;; A call not started when the person steered is not run.
+      (should (string-match-p "not run" (cdr (assoc "call-2" (anl-tool-results messages)))))
+      (should (equal (car (last messages)) '(:role "user" :content "use b.el"))))
+    (should (eq (plist-get (ordo-session-last-entry s 'permission) :answer) 'deny))
+    (should-not (file-exists-p (expand-file-name "m.el" fake-openai-project)))))
+
+(ert-deftest anl-steer-adds-one-user-entry ()
+  (anl-with (s server '(:replies (((:text "a") (:pause 0.5) (:finish "stop")))))
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (fake-openai-requests server)))
+    (ordo-session-steer s "once")
+    (anl-idle s)
+    (should (= 1 (cl-count-if (lambda (e) (and (eq (plist-get e :type) 'user)
+                                               (equal (plist-get e :text) "once")))
+                              (ordo-session-entries s))))))
+
+(ert-deftest anl-a-permission-sets-asked-from ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}"))
+                                   ((:text "ok") (:pause 0.3) (:finish "stop")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (should (eq (ordo-session-asked-from s) 'working))
+    (ordo-session-answer s 'allow)
+    (should (eq (ordo-session-status s) 'working))
+    (anl-idle s)))
+
+(ert-deftest anl-ending-mid-shell-kills-it-and-stays-done ()
+  (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "shell" "{\"command\":\"sleep 5\"}")))))
+    (anl-mode s "auto")
+    (ordo-session-send s "go")
+    (ordo-test-wait-until (lambda () (ordo-native--state s :tool-process)))
+    (ordo-session-send s "queued")
+    (let ((proc (ordo-native--state s :tool-process)))
+      (ordo-session-end s)
+      (should-not (process-live-p proc)))
+    (should (eq (ordo-session-status s) 'done))
+    (accept-process-output nil 0.5)
+    (should (eq (ordo-session-status s) 'done))
+    (should (= 1 (length (fake-openai-requests server))))
+    (should (equal (ordo-session-queue s) '("queued")))))
+
+(ert-deftest anl-tool-rounds-are-capped ()
+  (let ((ordo-native-max-tool-rounds 2))
+    (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
+                                    ,(anl-tools-reply '("call-2" "read" "{\"path\":\"a.el\"}"))
+                                    ,(anl-tools-reply '("call-3" "read" "{\"path\":\"a.el\"}"))
+                                    ,(anl-tools-reply '("call-4" "read" "{\"path\":\"a.el\"}")))))
+      (anl-file "a.el")
+      (anl-turn s "loop")
+      (should (= 3 (length (fake-openai-requests server))))
+      (should (equal (ordo-session-stop-reason s) "max_turn_requests"))
+      (should (string-match-p "2 rounds" (plist-get (ordo-session-last-entry s 'notice) :text)))
+      (should (string-match-p "not run"
+                              (cdr (assoc "call-3" (anl-tool-results
+                                                    (ordo-native--state s :messages))))))
+      (anl-turn s "again")
+      (should (anl-all-calls-answered-p (anl-messages server 3))))))
 
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

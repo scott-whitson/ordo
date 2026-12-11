@@ -130,25 +130,30 @@ files of the project are killed afterwards."
                                              "edit")))))
 
 (ert-deftest ant-every-permission-definition-is-a-forbidden-symbol ()
-  ;; A helper of the rule left off the list could be advised from another
-  ;; file, which reopens what the forbidden file closes.
+  ;; A helper of the rule or the dispatch left off the list could be
+  ;; advised from another file, which reopens what the forbidden file
+  ;; closes.  Both sections lie between the two headings read here.
   (require 'ordo-loop)
   (let ((file (locate-library "ordo-native-tools.el" t))
         names)
     (with-temp-buffer
       (insert-file-contents file)
-      (let ((start (progn (goto-char (point-min))
-                          (search-forward ";;;; The permission rule")))
-            (end (progn (search-forward ";;;; Entries") (match-beginning 0))))
+      (let* ((start (progn (goto-char (point-min))
+                           (search-forward ";;;; The permission rule")))
+             (dispatch (progn (search-forward ";;;; Dispatch") (point)))
+             (end (progn (search-forward ";;;; Entries") (match-beginning 0))))
+        (should (< start dispatch end))
         (goto-char start)
         (condition-case nil
             (while (< (point) end)
               (let ((form (read (current-buffer))))
                 (when (and (< (point) end)
-                           (memq (car-safe form) '(defun defconst defvar define-error)))
+                           (memq (car-safe form)
+                                 '(defun cl-defun defconst defvar define-error)))
                   (push (let ((n (cadr form))) (if (eq (car-safe n) 'quote) (cadr n) n))
                         names))))
           (end-of-file nil))))
+    (should (memq 'ordo-native-tools-dispatch names))
     (should (> (length names) 8))
     (dolist (name (append names '(ordo-native-tools--timeout ordo-native-tools--process
                                   ordo-native-tools--check-args)))

@@ -10,9 +10,11 @@
 ;; The rule lives here, whole: `ordo-native-tools-asks-p' holds the mode
 ;; table, and `ordo-native-tools-outside-p' decides what is outside the
 ;; session's project.  A path outside always asks, in every mode, and a
-;; symlink or a `..' that leads out counts as outside.  ordo-native.el only
-;; calls the two.  This file is in `ordo-loop-forbidden-targets', so a
-;; self-improvement proposal cannot loosen the rule.
+;; symlink or a `..' that leads out counts as outside.  The dispatch,
+;; `ordo-native-tools-dispatch', takes each of the model's calls, applies
+;; the rule and runs or refuses it; ordo-native.el hands it the calls and
+;; never decides itself.  This file is in `ordo-loop-forbidden-targets',
+;; so a self-improvement proposal cannot loosen the rule.
 ;;
 ;; read, write and edit go through ordo-acp-fs.el, as a Claude session's
 ;; file requests do: a read sees a buffer's unsaved edits, a write goes
@@ -190,19 +192,153 @@ mode asks like `ask'."
    ((equal tool "shell") (not (equal mode "auto")))
    (t t)))
 
+(defun ordo-native-tools--exposure (session tool args)
+  "Return (OUTSIDE . GUARDED) for SESSION's call of TOOL with ARGS.
+OUTSIDE is non-nil when a path of the call is outside the project, and
+GUARDED when one is guarded.  Signal `ordo-native-tools-error' when a
+path cannot be resolved."
+  (let ((files (mapcar (lambda (p) (ordo-native-tools-resolve session p))
+                       (ordo-native-tools-paths tool args))))
+    (cons (cl-some (lambda (f) (ordo-native-tools-outside-p session f)) files)
+          (cl-some #'ordo-native-tools-guarded-p files))))
+
 (defun ordo-native-tools-call-asks-p (session tool args mode)
   "Return non-nil when SESSION's call of TOOL with ARGS must ask in MODE.
 It resolves the call's paths and applies `ordo-native-tools-asks-p'.  A
 call whose paths cannot be resolved, a remote one say, does not ask:
 `ordo-native-tools-run' answers it with an error and touches nothing."
   (condition-case nil
-      (let ((files (mapcar (lambda (p) (ordo-native-tools-resolve session p))
-                           (ordo-native-tools-paths tool args))))
-        (ordo-native-tools-asks-p
-         tool mode
-         (cl-some (lambda (f) (ordo-native-tools-outside-p session f)) files)
-         (cl-some #'ordo-native-tools-guarded-p files)))
+      (let ((exposure (ordo-native-tools--exposure session tool args)))
+        (ordo-native-tools-asks-p tool mode (car exposure) (cdr exposure)))
     (ordo-native-tools-error nil)))
+
+(defun ordo-native-tools-always-covers-p (session tool args)
+  "Return non-nil when an `always' answer may cover SESSION's call of TOOL.
+It may not when the call touches a path outside the project or a
+guarded path: those ask every time, and their prompt offers no
+`always'.  A call whose paths cannot be resolved is not covered."
+  (condition-case nil
+      (let ((exposure (ordo-native-tools--exposure session tool args)))
+        (not (or (car exposure) (cdr exposure))))
+    (ordo-native-tools-error nil)))
+
+;;;; Dispatch
+;;
+;; A model's tool call comes in here whole, as the reply gave it, and
+;; leaves as one result: run, refused, or an error.  Whether it asks is
+;; decided only by `ordo-native-tools-call-asks-p', and the session's
+;; `always' list is kept here, so ordo-native.el hands over the call and
+;; the mode and decides nothing.  Like the rule above, every definition
+;; in this section is in `ordo-loop-forbidden-symbols'; a test checks.
+
+(defun ordo-native-tools--names ()
+  "Return the names of the six tools."
+  (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
+          (ordo-native-tools-definitions)))
+
+(defun ordo-native-tools-parse (call)
+  "Return (TOOL . ARGS) for CALL, a reply's (:id ID :name NAME :arguments JSON).
+ARGS is the arguments object as a plist.  Signal `ordo-native-tools-error'
+for a NAME that is neither one of the six tools nor a crew tool, and for
+arguments that are not a JSON object."
+  (let ((name (plist-get call :name)))
+    (unless (or (member name (ordo-native-tools--names))
+                (member name ordo-native-tools-crew-tools))
+      (signal 'ordo-native-tools-error
+              (list (format "Unknown tool %s; the tools are %s"
+                            name (string-join (ordo-native-tools--names) ", ")))))
+    (let ((args (condition-case err
+                    (json-parse-string (or (plist-get call :arguments) "")
+                                       :object-type 'plist :array-type 'array
+                                       :null-object nil :false-object nil)
+                  (json-error
+                   (signal 'ordo-native-tools-error
+                           (list (format "The arguments are not valid JSON (%s): %s"
+                                         (error-message-string err)
+                                         (plist-get call :arguments))))))))
+      (unless (listp args)
+        (signal 'ordo-native-tools-error (list "The arguments must be a JSON object")))
+      (cons name args))))
+
+(defun ordo-native-tools-options (once)
+  "Return the permission options, without `always' when ONCE is non-nil.
+The kinds are ACP's, which the chat buffer's keys read."
+  (vconcat
+   (list (list :optionId "allow" :name "Allow" :kind "allow_once"))
+   (unless once
+     (list (list :optionId "always" :name "Always allow" :kind "allow_always")))
+   (list (list :optionId "deny" :name "Deny" :kind "reject_once"))))
+
+(defun ordo-native-tools--always (session)
+  "Return the tools SESSION's person allowed for the rest of the session."
+  (plist-get (ordo-session-state session) :always))
+
+(defun ordo-native-tools--allow-always (session tool)
+  "Allow TOOL for the rest of SESSION, inside the project."
+  (setf (ordo-session-state session)
+        (plist-put (ordo-session-state session) :always
+                   (cons tool (ordo-native-tools--always session)))))
+
+(defun ordo-native-tools--call (session tool args limit done)
+  "Run TOOL with ARGS for SESSION, as `ordo-native-tools-run' does.
+A crew tool reaches the crew only for a crew member, which no session is
+until native crew members exist."
+  (if (member tool ordo-native-tools-crew-tools)
+      (progn (funcall done (ordo-native-tools--result
+                            (format "%s is a crew tool, and this session is not a crew member" tool)
+                            t nil))
+             nil)
+    (ordo-native-tools-run session tool args limit done)))
+
+(cl-defun ordo-native-tools-dispatch (session call mode &key limit ask run done)
+  "Run CALL, a model's tool call, for SESSION in MODE; ask first if need be.
+CALL is (:id ID :name NAME :arguments JSON), as a reply gives it.  DONE
+is called once with the result, as for `ordo-native-tools-run', whose
+LIMIT this is.  An unknown tool or arguments that are not a JSON object
+give an error result and ask nothing.  RUN, when given, is called with
+no argument just before the tool starts.
+
+When the call must ask, ASK is called with the permission options and
+a function ANSWER.  ANSWER takes the person's choice -- `allow',
+`always', `deny' or `cancelled' -- runs or refuses the call, and
+returns the tool's process when one runs.  `always' allows the tool for
+the rest of the session only when the options offered it; otherwise it
+allows this call once.
+
+Return the tool's process when one runs now, else nil."
+  (let ((parsed (condition-case err
+                    (ordo-native-tools-parse call)
+                  (ordo-native-tools-error
+                   (funcall done (ordo-native-tools--result (cadr err) t nil))
+                   nil))))
+    (when parsed
+      (let* ((tool (car parsed))
+             (args (cdr parsed))
+             (start (lambda ()
+                      (when run (funcall run))
+                      (ordo-native-tools--call session tool args limit done))))
+        (cond
+         ((not (ordo-native-tools-call-asks-p session tool args mode))
+          (funcall start))
+         ((and (member tool (ordo-native-tools--always session))
+               (ordo-native-tools-always-covers-p session tool args))
+          (funcall start))
+         (t
+          (let ((once (not (ordo-native-tools-always-covers-p session tool args))))
+            (funcall ask (ordo-native-tools-options once)
+                     (lambda (choice)
+                       (pcase choice
+                         ((or 'allow 'always)
+                          (when (and (eq choice 'always) (not once))
+                            (ordo-native-tools--allow-always session tool))
+                          (funcall start))
+                         ('deny
+                          (funcall done (ordo-native-tools--result "denied by the user" t nil))
+                          nil)
+                         (_
+                          (funcall done (ordo-native-tools--result "cancelled by the user" t nil))
+                          nil)))))
+          nil))))))
 
 ;;;; Entries
 
@@ -226,9 +362,10 @@ draws a Claude tool call."
                   ((or "grep" "find") "search")
                   (_ "other"))
           :rawInput args
-          :locations (if (stringp path)
+          :locations (condition-case nil
                          (vector (list :path (ordo-native-tools-resolve session path)))
-                       []))))
+                       ;; No path, or one the call's run refuses.
+                       (ordo-native-tools-error [])))))
 
 ;;;; Running
 
@@ -457,17 +594,22 @@ The result is (:text STRING :failed BOOL :content ITEMS), with TEXT cut
 to LIMIT characters.  Return the process for `shell', `grep' and `find'
 when one runs, else nil.  The caller has checked the permission.
 Malformed arguments, an unknown tool and a remote path are an error
-result, never a Lisp error."
-  (condition-case err
-      (progn
-        (ordo-native-tools--check-args tool args)
-        (ordo-native-tools--run session tool args limit done))
-    (ordo-native-tools-error
-     (funcall done (ordo-native-tools--result (cadr err) t nil))
-     nil)
-    (error
-     (funcall done (ordo-native-tools--result (error-message-string err) t nil))
-     nil)))
+result, never a Lisp error.  An error raised after DONE was called comes
+from DONE's own work, so it is passed on and DONE is not called again."
+  (let ((called nil))
+    (condition-case err
+        (progn
+          (ordo-native-tools--check-args tool args)
+          (ordo-native-tools--run session tool args limit
+                                  (lambda (result) (setq called t) (funcall done result))))
+      (error
+       (when called (signal (car err) (cdr err)))
+       (funcall done (ordo-native-tools--result
+                      (if (eq (car err) 'ordo-native-tools-error)
+                          (cadr err)
+                        (error-message-string err))
+                      t nil))
+       nil))))
 
 (defun ordo-native-tools--run (session tool args limit done)
   "Run TOOL with ARGS, checked, for SESSION; see `ordo-native-tools-run'."
