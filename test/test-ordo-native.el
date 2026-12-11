@@ -1292,6 +1292,24 @@ request past 80 % of the window, and the older part is that history."
     (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "second done"))
     (should (equal (ordo-session-stop-reason s) "end_turn"))))
 
+(ert-deftest anl-a-window-answer-during-a-summary-keeps-its-system-message ()
+  ;; /props answers while the summary runs; the rebuilt system message,
+  ;; which reads the instruction file again, is the one sent after it.
+  (anl-with (s server (append (anc-scenario '((:pause 1.5) (:text "SUMMARY-TEXT")
+                                              (:finish "stop"))
+                                            '((:text "second done") (:finish "stop")))
+                              '(:props (:n_ctx 100000) :props-delay 0.5)))
+    (ani-write (expand-file-name "CLAUDE.md" fake-openai-project) "OLD-RULES")
+    (anc-start s)
+    (ani-write (expand-file-name "CLAUDE.md" fake-openai-project) "NEW-RULES")
+    (anc-fit-window s 1300)
+    (anl-turn s "read it")
+    (should (= 1 (length (anc-summary-requests server))))
+    (should (eql 100000 (ordo-native--state s :window)))
+    (let ((system (plist-get (car (anl-messages server 2)) :content)))
+      (should (string-search "NEW-RULES" system))
+      (should-not (string-search "OLD-RULES" system)))))
+
 (ert-deftest anl-a-summary-adds-its-cost-only ()
   (anc-compacted (s _server)
     (let ((summary (ordo-session-usage-summary s)))

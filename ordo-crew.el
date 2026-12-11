@@ -342,6 +342,13 @@ is `idle': nudges wait for it either way."
                ('needs-you 'needs-you)
                (_ 'idle))))))
 
+(defun ordo-crew--provider-p (backend &optional role)
+  "Non-nil when BACKEND, else ROLE's :backend, else the default, is a provider.
+Such a member runs natively: it needs neither the crew MCP server nor
+the Emacs server that server reaches."
+  (assoc (or backend (plist-get (ordo-crew--role role) :backend) ordo-session-default-backend)
+         ordo-session-providers))
+
 (defun ordo-crew--server-socket ()
   "Return the Emacs server socket, starting the server when needed."
   (when server-use-tcp
@@ -1098,8 +1105,12 @@ be read; see `ordo-crew--start-refusal'."
                        :pending held :urgent nil :refresh nil :heard nil :turns 0
                        :expected nil :cost-baseline 0 :last-activity (current-time))
                  ordo-crew--members)
+        ;; A native member's crew tools run in this Emacs (ordo-native-tools.el).
         (setf (ordo-session-mcp-servers session)
-              (append ordo-session-mcp-servers (list (ordo-crew--mcp-server member root socket))))
+              (if (ordo-crew--provider-p backend)
+                  ordo-session-mcp-servers
+                (append ordo-session-mcp-servers
+                        (list (ordo-crew--mcp-server member root socket)))))
         (setf (ordo-session-model session) (or model (plist-get plist :model)))
         (when-let* ((why (alist-get written
                                     '((skipped-root . "it runs in the crew root")
@@ -1418,7 +1429,8 @@ comma-separated list of ROLES."
                             (ordo-crew-member-name role root) role
                             (plist-get (ordo-crew--role role) :brief))))
         (user-error "%s" refusal)))
-    (let ((socket (ordo-crew--server-socket)))
+    (let ((socket (and (seq-some (lambda (role) (not (ordo-crew--provider-p nil role))) roles)
+                       (ordo-crew--server-socket))))
       (delq nil (mapcar (lambda (role) (ordo-crew--start-member root role :socket socket))
                         roles)))))
 
@@ -1585,7 +1597,11 @@ started."
     (when (ordo-crew--gated-p root)
       (require 'ordo-crew-gate)
       (ordo-crew-gate-config root))
-    (let ((socket (ordo-crew--server-socket))
+    (let ((socket (and (seq-some (lambda (spec)
+                                   (not (ordo-crew--provider-p (plist-get spec :backend)
+                                                               (plist-get spec :role))))
+                                 specs)
+                       (ordo-crew--server-socket)))
           (either (lambda (spec key)
                     (if (plist-member spec key) (plist-get spec key)
                       (plist-get (cdr profile) key)))))

@@ -15,8 +15,9 @@
 ;; the rule and runs or refuses it; ordo-native.el hands it the calls and
 ;; never decides itself.  A crew member's model also gets the crew's
 ;; tools, which never ask: the dispatch calls the crew in this Emacs, as
-;; the member the crew started the session as.  This file is in `ordo-loop-forbidden-targets',
-;; so a self-improvement proposal cannot loosen the rule.
+;; the member the crew started the session as.  This file is in
+;; `ordo-loop-forbidden-targets', so a self-improvement proposal cannot
+;; loosen the rule.
 ;;
 ;; read, write and edit go through ordo-acp-fs.el, as a Claude session's
 ;; file requests do: a read sees a buffer's unsaved edits, a write goes

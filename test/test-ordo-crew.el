@@ -102,6 +102,33 @@ The first one is the end of startup, which sends the intro."
       (should (equal (crew-test--env s "CREW_PROJECT") root))
       (should (equal (crew-test--env s "CREW_EMACS_SOCKET") "/tmp/test-socket")))))
 
+(ert-deftest crew-a-native-member-gets-no-crew-mcp-server ()
+  ;; Its crew tools run inside Emacs; a crew MCP entry would offer them twice.
+  (crew-main-test--with root
+    (let* ((ordo-session-providers '(("fake" :url "http://127.0.0.1:1/v1")))
+           (ordo-session-mcp-servers '((:name "user-server" :command "x")))
+           (s (ordo-crew--start-member root "owner" :backend "fake")))
+      (should (equal (ordo-session-mcp-servers s) ordo-session-mcp-servers)))))
+
+(ert-deftest crew-an-all-native-crew-needs-no-emacs-server ()
+  (crew-main-test--with root
+    (let ((ordo-session-providers '(("fake" :url "http://127.0.0.1:1/v1")))
+          (ordo-crew-roles '(("owner" :brief "b" :backend "fake")
+                             ("check" :brief "c" :backend "fake")
+                             ("lead" :brief "l")))
+          (asked 0))
+      (cl-letf (((symbol-function 'ordo-crew--server-socket)
+                 (lambda () (cl-incf asked) "/tmp/test-socket")))
+        (ordo-crew-start root '("owner" "check"))
+        (should (= asked 0))
+        (let ((ordo-crew-profiles `(("app" :root ,root
+                                     :members ((:role "owner" :name "o2")
+                                               (:role "lead" :name "l2" :backend "fake"))))))
+          (ordo-crew-start-profile "app")
+          (should (= asked 0)))
+        (ordo-crew-start root '("lead"))
+        (should (= asked 1))))))
+
 (ert-deftest crew-role-model-reaches-session ()
   (crew-main-test--with root
     (let ((ordo-crew-roles '(("owner" :backend "claude" :model "m1")

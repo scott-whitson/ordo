@@ -1085,6 +1085,17 @@ text above and over the plan's ruling on the `crew` slot.
   - `anc-a-fresh-native-member-sleeps-and-wakes-on-its-provider`
   - `anc-a-fresh-native-member-is-refreshed-with-what-it-still-owns`
   - `anc-used-tokens-past-fresh-at-context-ask-for-a-checkpoint`
+- **Review fixes (2026-12-11).**
+  - A member whose backend is a provider gets no crew MCP server entry, so
+    part 2's MCP client will not offer the crew tools twice
+    (`crew-a-native-member-gets-no-crew-mcp-server`).
+  - `ordo-crew-start` and `ordo-crew-start-profile` ask for the Emacs server
+    socket only when some member's backend is not a provider
+    (`ordo-crew--provider-p`; `crew-an-all-native-crew-needs-no-emacs-server`).
+  - Compaction keeps the system message that is current when the summary
+    ends, so a window answer during the summary is not lost (Task 9;
+    `anl-a-window-answer-during-a-summary-keeps-its-system-message`, with the
+    fake server's new `:props-delay`).
   The plan's `anc-usage-feeds-the-crew-cost` was already covered by Task 3's
   `anl-usage-fills-used-size-and-cost`. Its "no crew slot" case is
   `anl-the-request-holds-system-user-and-thinking`, which expects exactly the

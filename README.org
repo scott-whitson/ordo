@@ -622,7 +622,10 @@ A member can run on a native provider: give its role or profile entry
 tools are the same eleven ~crew_*~ tools, called inside Emacs instead of
 through ~ordo crew-mcp~, and they act as the member the crew started, never
 as a name in the call's arguments. They never ask for permission, in any
-mode. It gets its brief and the protocol as its first prompt, as any member
+mode. It needs no crew MCP server, and a crew of native members needs no
+Emacs server. It counts as heard from when it starts, because its tools are
+in Emacs, so the "its crew tools never answered" warning does not apply to
+it. It gets its brief and the protocol as its first prompt, as any member
 does, and sleep, wake, ~:fresh-per-item~, ~:fresh-at-context~ and
 ~:max-awake~ work as for any member. Its context size is the last reply's
 prompt and completion tokens, and compaction keeps that under the model's

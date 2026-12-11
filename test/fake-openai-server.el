@@ -13,7 +13,8 @@
 ;;
 ;;   (:replies ((STEP ...) ...)  ; one step list per chat request, in order
 ;;    :models (ID ...)
-;;    :props (:n_ctx N))
+;;    :props (:n_ctx N)
+;;    :props-delay SECONDS)     ; answer /props that much later
 ;;
 ;; A STEP is one of (:reasoning S), (:text S), (:tool-call INDEX ID NAME
 ;; ARGS), (:usage PLIST), (:split JSON), (:event JSON), (:pause SECONDS),
@@ -150,9 +151,10 @@ provider, \"fake\", at its URL.  `ordo-session-directory' and
                         :data (vconcat (mapcar (lambda (id) (list :id id :object "model"))
                                                (plist-get scenario :models)))))))
       ((and `("GET" "/props") (guard (plist-get scenario :props)))
-       (fake-openai--respond
-        conn 200 (json-serialize
-                  (list :default_generation_settings (plist-get scenario :props)))))
+       (run-at-time (or (plist-get scenario :props-delay) 0) nil
+                    #'fake-openai--respond
+                    conn 200 (json-serialize
+                              (list :default_generation_settings (plist-get scenario :props)))))
       (_ (fake-openai--respond
           conn 404 "{\"error\":{\"message\":\"not found\"}}")))))
 

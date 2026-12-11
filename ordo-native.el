@@ -574,7 +574,9 @@ log, so a resume replays it, and a notice says what was done."
          (summaries nil))
     (cl-labels
         ((finish (text)
-           (ordo-native--put s :messages (append (list (car messages)
+           ;; The system message is read again: a window that arrived
+           ;; during the summary has rebuilt it.
+           (ordo-native--put s :messages (append (list (car (ordo-native--state s :messages))
                                                        (ordo-native--summary-message text))
                                                  (cdr split)))
            (ordo-native--log s (list :compact (length older) :summary text))
