@@ -363,8 +363,11 @@ than half the window is summarized in pieces, and the piece summaries are then
 combined. A notice says how many messages were compacted and the size before
 and after, and the message log records the compaction, so a resume sends the
 summary too while the chat still shows the whole conversation. When even the
-newest reply does not fit, the turn stops with a notice. A failed summary ends
-the turn as a failed request does, and changes nothing.
+newest reply does not fit, the turn stops with a notice. Older history under
+about 1,000 tokens, or only an earlier summary, is not summarized again. A
+summary that fails, is empty or is cut at the length limit ends the turn with
+a notice and changes nothing. A summary's cost counts in the usage; its tokens
+do not. The system message is built again once the server reports its window.
 ~ordo-native-global-instructions~ is a new ~defcustom~, so the
 ~:global-instructions~ key needs a restart the first time.
 

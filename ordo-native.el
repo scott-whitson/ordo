@@ -79,6 +79,9 @@ the task needs otherwise.
 - When you finish, say what you changed and what you did not do."
   "Ordo's own part of the system message.  %s is the project's path.")
 
+(defconst ordo-native--summary-prefix "Summary of the earlier conversation:\n\n"
+  "The start of the user message that stands for compacted history.")
+
 (defconst ordo-native--default-window 8192
   "The context window in tokens when the provider reports none.")
 
@@ -177,16 +180,26 @@ and before the session is ready, to load an earlier conversation."
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
       (ordo-native--put s :window ordo-native--default-window)
+      (ordo-native--put s :messages nil)
+      (when restore (funcall restore))
+      ;; Built at each start and resume, never logged, so an edited
+      ;; AGENTS.md applies at the next resume.  After the restore, which
+      ;; clears the entries, so a notice it adds stays.  The window bounds
+      ;; how much of an instruction file is read, so a window that arrives
+      ;; later builds it again.
+      (ordo-native--put s :messages (cons (list :role "system"
+                                                :content (ordo-native-system-prompt s))
+                                          (ordo-native--state s :messages)))
       ;; A bad key file signals here; the first prompt reports it.
       (ignore-errors
         (ordo-native-api-context
-         provider (lambda (n) (when n (ordo-native--put s :window n)))))
-      ;; Built at each start and resume, never logged, so an edited
-      ;; AGENTS.md applies at the next resume.  After the window, which
-      ;; bounds how much of an instruction file is read.
-      (ordo-native--put s :messages (list (list :role "system"
-                                                :content (ordo-native-system-prompt s))))
-      (when restore (funcall restore))
+         provider (lambda (n)
+                    (when (and n (/= n (ordo-native--state s :window)))
+                      (ordo-native--put s :window n)
+                      (ordo-native--put
+                       s :messages
+                       (cons (list :role "system" :content (ordo-native-system-prompt s t))
+                             (cdr (ordo-native--state s :messages))))))))
       (cl-flet ((ready ()
                   (ordo-session-startup-step s '(:ready t))
                   (ordo-session-turn-ended s nil)))
@@ -236,38 +249,40 @@ since the request is JSON and JSON carries no raw bytes."
                 (if (> size limit) (format " (cut to its first %d of %d bytes)" limit size) "")
                 (string-trim (buffer-string)))))))
 
-(defun ordo-native--project-instructions (s file limit)
+(defun ordo-native--project-instructions (s file limit &optional quiet)
   "Return the text of FILE, a project instruction file of session S, or nil.
 It is read only when it resolves inside the project, so a repository
 cannot send a file such as a private key to the provider by linking it
 as AGENTS.md; a link inside the project is read.  One that leads out is
-skipped with a notice that names it."
+skipped with a notice that names it, unless QUIET."
   (when (file-regular-p file)
     (if (condition-case nil (ordo-native-tools-outside-p s file) (error t))
         (progn
-          (ordo-session-notice
-           s (format "%s leads outside the project, so it is not sent to the model."
-                     (abbreviate-file-name file)))
+          (unless quiet
+            (ordo-session-notice
+             s (format "%s leads outside the project, so it is not sent to the model."
+                       (abbreviate-file-name file))))
           nil)
       (ordo-native--instructions file limit))))
 
-(defun ordo-native-system-prompt (s)
+(defun ordo-native-system-prompt (s &optional quiet)
   "Return the text of session S's system message.
 It is ordo's own prompt (`ordo-native--prompt'), then the text of
 `ordo-native-global-instructions', then the project's AGENTS.md, else
 its CLAUDE.md, each under a heading that names its file.  A file that
 cannot be read is left out, and each is read up to four times the
 window in bytes.  The global file is the person's own and is trusted;
-see `ordo-native--project-instructions' for the project's."
+see `ordo-native--project-instructions' for the project's.  QUIET, on a
+rebuild, adds no notice a first build already added."
   (let ((project (ordo-session-project s))
         (limit (* 4 (or (ordo-native--state s :window) ordo-native--default-window))))
     (string-join
      (delq nil (list (format ordo-native--prompt project)
                      (ordo-native--instructions ordo-native-global-instructions limit)
                      (or (ordo-native--project-instructions
-                          s (expand-file-name "AGENTS.md" project) limit)
+                          s (expand-file-name "AGENTS.md" project) limit quiet)
                          (ordo-native--project-instructions
-                          s (expand-file-name "CLAUDE.md" project) limit))))
+                          s (expand-file-name "CLAUDE.md" project) limit quiet))))
      "\n\n")))
 
 (defun ordo-native--fixed-size (s)
@@ -340,17 +355,19 @@ usage fields."
       (push (cons type (cons (plist-get entry :id) string))
             (ordo-native--turn-parts turn)))))
 
-(defun ordo-native--usage (s usage)
+(defun ordo-native--usage (s usage &optional cost-only)
   "Merge USAGE, a reply's usage object, into session S's `usage'.
 `:used' is this reply's tokens, `:size' the window, and `:cost' the sum
-of every reply's cost."
+of every reply's cost.  With COST-ONLY, as for a summary, whose tokens
+are not the conversation's, only the cost is added."
   (when usage
     (let* ((old (ordo-session-usage s))
            (cost (plist-get usage :cost))
            (new (copy-sequence old)))
-      (setq new (plist-put new :used (+ (or (plist-get usage :prompt_tokens) 0)
-                                        (or (plist-get usage :completion_tokens) 0))))
-      (setq new (plist-put new :size (ordo-native--state s :window)))
+      (unless cost-only
+        (setq new (plist-put new :used (+ (or (plist-get usage :prompt_tokens) 0)
+                                          (or (plist-get usage :completion_tokens) 0))))
+        (setq new (plist-put new :size (ordo-native--state s :window))))
       (when (numberp cost)
         (setq new (plist-put new :cost
                              (list :amount (+ cost (or (plist-get (plist-get old :cost) :amount) 0))
@@ -421,7 +438,8 @@ then sent with COMPACTED non-nil, which compacts no further."
                           fixed window)))
         (ordo-native--failed s (list :code 'context :message text) text)))
      ((and (> total (* 0.8 window)) (not compacted)
-           (car (ordo-native-context-split (cdr (ordo-native--state s :messages)))))
+           (ordo-native--worth-compacting-p
+            (car (ordo-native-context-split (cdr (ordo-native--state s :messages))))))
       (ordo-native--compact s turn total (lambda () (ordo-native--send s t))))
      ((> total window)
       (let ((text (format "The conversation needs %d tokens of a %d-token window even after compaction, because the newest reply and its tool results alone are too big; start a new session or use a model with a larger window."
@@ -448,6 +466,22 @@ then sent with COMPACTED non-nil, which compacts no further."
                 s (list :code 'error :message (error-message-string err)))))))))
 
 ;;;; Compaction
+
+(defconst ordo-native--compact-minimum 1000
+  "The fewest estimated tokens of older history worth a summary.
+Below it a summary would shrink the request by little, and when the
+newest reply alone fills the window, every request would summarize the
+last summary again.")
+
+(defun ordo-native--worth-compacting-p (older)
+  "Return non-nil when OLDER, the history before the newest reply, needs a summary.
+It is not when it is only the summary of an earlier compaction, or
+smaller than `ordo-native--compact-minimum'."
+  (and older
+       (not (and (null (cdr older))
+                 (string-prefix-p ordo-native--summary-prefix
+                                  (format "%s" (plist-get (car older) :content)))))
+       (>= (ordo-native-context-estimate (vconcat older)) ordo-native--compact-minimum)))
 
 (defconst ordo-native--summary-prompt
   "You summarize part of a conversation between a person and a coding \
@@ -481,7 +515,9 @@ API accepts, such as a tool result whose call is in another part."
 (defun ordo-native--summarize (s turn text then)
   "Ask the model of session S, in TURN, for a summary of TEXT; call THEN with it.
 The request has no tools and thinking off, and holds `:request', so a
-cancel stops it.  A failure ends the turn as a failed request does."
+cancel stops it.  A failed request, an empty summary or one cut at the
+length limit ends the turn and changes nothing: not even the text
+streamed before a failure is kept (`ordo-native--summary-failed')."
   (condition-case err
       (ordo-native--put
        s :request
@@ -494,12 +530,32 @@ cancel stops it.  A failure ends the turn as a failed request does."
         :on-done (ordo-native--live
                   s turn (lambda (reply)
                            (ordo-native--put s :request nil)
-                           ;; A summary costs as a reply does.
-                           (ordo-native--usage s (plist-get reply :usage))
-                           (condition-case err (funcall then (or (plist-get reply :content) ""))
-                             (error (ordo-native--internal-error s turn err)))))
-        :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
-    (error (ordo-native--failed s (list :code 'error :message (error-message-string err))))))
+                           ;; A summary costs, but its tokens are not the
+                           ;; conversation's.
+                           (ordo-native--usage s (plist-get reply :usage) t)
+                           (let ((summary (plist-get reply :content)))
+                             (cond
+                              ((equal (plist-get reply :finish) "length")
+                               (ordo-native--summary-failed s 'length "it was cut at the length limit"))
+                              ((string-blank-p (or summary ""))
+                               (ordo-native--summary-failed s 'empty "it was empty"))
+                              (t (condition-case err (funcall then summary)
+                                   (error (ordo-native--internal-error s turn err))))))))
+        :on-error (ordo-native--live
+                   s turn (lambda (e)
+                            (ordo-native--usage s (plist-get (plist-get e :partial) :usage) t)
+                            (ordo-native--summary-failed s (plist-get e :code) (plist-get e :message))))))
+    (error (ordo-native--summary-failed s 'error (error-message-string err)))))
+
+(defun ordo-native--summary-failed (s code message)
+  "End session S's turn because its summary request failed with CODE and MESSAGE.
+Unlike `ordo-native--failed' on a reply, nothing the summary streamed
+is kept: a part of a summary must not stand for the history it would
+have replaced, which stays as it was."
+  (ordo-native--failed
+   s (list :code code :message message)
+   (format "The summary of the earlier conversation failed (%s), so the request was not sent and the history is unchanged."
+           message)))
 
 (defun ordo-native--compact (s turn before then)
   "Replace session S's older history with a summary, then call THEN.
@@ -803,7 +859,7 @@ not stop the turn."
 
 (defun ordo-native--summary-message (text)
   "Return the user message that stands for compacted history summarized as TEXT."
-  (list :role "user" :content (concat "Summary of the earlier conversation:\n\n" text)))
+  (list :role "user" :content (concat ordo-native--summary-prefix text)))
 
 (defun ordo-native-log-read (file)
   "Return (RECORDS . HISTORY) read from FILE, a message log.
