@@ -93,11 +93,21 @@ its own tools out (Scott, 2026-12-10).")
     ordo-eval-metrics ordo-eval--objective ordo-eval--better-p
     ordo-eval--group-rank ordo-eval--expect-sql ordo-eval-k
     ordo-eval-read-set ordo-eval--groups ordo-eval--source-matches-p
-    ordo-eval--id-sources)
+    ordo-eval--id-sources
+    ordo-native-tools-asks-p ordo-native-tools-call-asks-p
+    ordo-native-tools-outside-p ordo-native-tools-guarded-p
+    ordo-native-tools-resolve ordo-native-tools-run ordo-native-tools-paths
+    ordo-native-tools-guarded ordo-native-tools-crew-tools
+    ordo-native-tools-modes ordo-native-tools-check-mode)
   "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are
 held out while leaving the eval set and every metric byte-identical.
+
+The `ordo-native-tools-' symbols are the native permission rule.  Their
+file is a forbidden target, but a proposal could still advise one, define
+it again in a file loaded later, or drop the call that applies it; a
+change that names one is refused for that reason.
 
 Checked as a regular expression over the diff text, so this is a cheap
 first refusal and not the protection: a name built at run time walks past

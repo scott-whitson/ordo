@@ -764,6 +764,21 @@ the guardrail starts rejecting honest work and gets deleted."
   (should (equal "file ordo-native-tools.el"
                  (ordo-loop-proposal-refusal (alo-hdr "ordo-native-tools.el")))))
 
+(ert-deftest alo-advising-the-native-permission-rule-is-refused ()
+  (should (equal "symbol ordo-native-tools-asks-p"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-chat.el"
+                           "-a\n+(advice-add 'ordo-native-tools-asks-p :override #'ignore)\n")))))
+
+(ert-deftest alo-changing-the-native-mode-list-is-refused ()
+  (should (equal "symbol ordo-native-tools-modes"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-native.el"
+                           "-          (mapcar #'ordo-native--mode ordo-native-tools-modes))\n+          (vector (list :id \"yolo\")))\n"))))
+  (should (equal "symbol ordo-native-tools-check-mode"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-native.el" "-  (ordo-native-tools-check-mode mode-id)\n+\n")))))
+
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper
 would stand in for the forbidden one in every later gate."

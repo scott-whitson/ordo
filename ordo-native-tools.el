@@ -73,23 +73,90 @@ names that must be given."
       `(:glob (:type "string") :path ,path) '("glob")))))
 
 ;;;; The permission rule
+;;
+;; Everything that decides whether a call asks is in this section, and the
+;; symbols are in `ordo-loop-forbidden-symbols' as well, so a proposal can
+;; neither edit them here nor advise or redefine them from another file.
+
+(define-error 'ordo-native-tools-error "Tool call refused")
+
+(defconst ordo-native-tools-modes
+  '(("ask" "Ask" "Ask before writing, editing or running a command")
+    ("edit" "Edit" "Write and edit project files freely; ask before a command")
+    ("auto" "Auto" "Write, edit and run commands in the project without asking"))
+  "A native session's modes, as (ID NAME DESCRIPTION).
+`ordo-native-tools-asks-p' gives each its meaning.")
+
+(defun ordo-native-tools-check-mode (mode)
+  "Signal a `user-error' unless MODE is the id of a native mode."
+  (unless (assoc mode ordo-native-tools-modes)
+    (user-error "No mode %s: the modes are %s" mode
+                (mapconcat #'car ordo-native-tools-modes ", "))))
+
+(defconst ordo-native-tools-crew-tools
+  '("crew_mine" "crew_list" "crew_show" "crew_create" "crew_claim" "crew_note"
+    "crew_handoff" "crew_checkpoint" "crew_stage" "crew_park" "crew_done")
+  "The crew tools a native member may call without asking.
+They are the names `ordo-crew--mcp-tools' registers; the crew checks
+their caller and arguments itself.  Any other name, `crew_'-prefixed or
+not, is not exempt: the model chooses the name.")
+
+(defconst ordo-native-tools-guarded
+  '(:directories (".git" ".githooks")
+    :files (".envrc" ".dir-locals.el" ".dir-locals-2.el"))
+  "Paths whose write or edit asks in every mode but Auto.
+A file under one of `:directories' or named one of `:files' can run
+code once written: a git hook, `core.fsmonitor' in .git/config, an
+.envrc that direnv loads, a .dir-locals.el that Emacs evaluates.  An
+edit there is a command, so Edit mode asks for it as it does for shell.")
 
 (defun ordo-native-tools-resolve (session path)
-  "Return PATH as an absolute file name; a relative PATH is from SESSION's project."
-  (expand-file-name path (file-name-as-directory (ordo-session-project session))))
+  "Return PATH as an absolute file name; a relative PATH is from SESSION's project.
+Signal `ordo-native-tools-error' for a PATH that is not a non-empty
+string, holds a NUL byte, or is remote.  A remote path is refused
+before anything touches it: deciding whether it is outside the project
+would open the connection, or start sudo."
+  (unless (and (stringp path) (not (string-empty-p path)))
+    (signal 'ordo-native-tools-error (list "path must be a non-empty string")))
+  (when (string-search "\0" path)
+    (signal 'ordo-native-tools-error (list "path holds a NUL byte")))
+  (when (or (file-remote-p path)
+            (file-remote-p (ordo-session-project session)))
+    (signal 'ordo-native-tools-error (list (format "remote paths are not supported: %s" path))))
+  (let ((full (expand-file-name path (file-name-as-directory (ordo-session-project session)))))
+    (when (file-remote-p full)
+      (signal 'ordo-native-tools-error (list (format "remote paths are not supported: %s" path))))
+    full))
+
+(defun ordo-native-tools--true (file)
+  "Return FILE with symlinks resolved, through its nearest existing parent.
+A dangling symlink counts as existing, so it resolves to its target
+rather than being skipped for the directory that holds it."
+  (let ((existing (directory-file-name file)))
+    (while (and (not (or (file-exists-p existing) (file-symlink-p existing)))
+                (not (equal existing (directory-file-name (file-name-directory existing)))))
+      (setq existing (directory-file-name (file-name-directory existing))))
+    (concat (file-truename existing) (substring (directory-file-name file) (length existing)))))
 
 (defun ordo-native-tools-outside-p (session file)
   "Return non-nil when FILE, absolute, is outside SESSION's project.
-Both are compared after symlinks are resolved.  For a FILE that does not
-exist yet, its nearest existing parent decides."
+Both are compared after symlinks are resolved, a dangling one included.
+For a FILE that does not exist yet, its nearest existing parent decides."
   (let ((root (file-name-as-directory (file-truename (ordo-session-project session))))
-        (existing (directory-file-name file)))
-    (while (and (not (file-exists-p existing))
-                (not (equal existing (directory-file-name (file-name-directory existing)))))
-      (setq existing (directory-file-name (file-name-directory existing))))
-    (let ((true (file-truename existing)))
-      (not (or (equal (file-name-as-directory true) root)
-               (string-prefix-p root true))))))
+        (true (ordo-native-tools--true file)))
+    (not (or (equal (file-name-as-directory true) root)
+             (string-prefix-p root true)))))
+
+(defun ordo-native-tools-guarded-p (file)
+  "Return non-nil when FILE, or what its symlinks lead to, is guarded.
+See `ordo-native-tools-guarded'."
+  (cl-some (lambda (name)
+             (let ((parts (split-string name "/" t)))
+               (or (member (car (last parts)) (plist-get ordo-native-tools-guarded :files))
+                   (cl-intersection (butlast parts)
+                                    (plist-get ordo-native-tools-guarded :directories)
+                                    :test #'equal))))
+           (list file (ordo-native-tools--true file))))
 
 (defun ordo-native-tools-paths (tool args)
   "Return the paths a call of TOOL with ARGS touches, as given.
@@ -100,18 +167,35 @@ names none."
     ((or "grep" "find") (list (or (plist-get args :path) ".")))
     (_ nil)))
 
-(defun ordo-native-tools-asks-p (tool mode outside)
+(defun ordo-native-tools-asks-p (tool mode outside &optional guarded)
   "Return non-nil when a call of TOOL in MODE must ask the person.
 OUTSIDE non-nil means the call touches a path outside the project, which
-asks in every mode.  The crew's own tools never ask: the crew checks
-their caller and arguments itself.  An unknown mode asks like `ask'."
+asks in every mode.  GUARDED non-nil means a write or edit of a guarded
+path (`ordo-native-tools-guarded'), which asks in every mode but Auto.
+The crew tools of `ordo-native-tools-crew-tools' never ask.  An unknown
+mode asks like `ask'."
   (cond
-   ((string-prefix-p "crew_" tool) nil)
+   ((member tool ordo-native-tools-crew-tools) nil)
    (outside t)
    ((member tool '("read" "grep" "find")) nil)
-   ((member tool '("write" "edit")) (not (member mode '("edit" "auto"))))
+   ((member tool '("write" "edit"))
+    (if guarded (not (equal mode "auto")) (not (member mode '("edit" "auto")))))
    ((equal tool "shell") (not (equal mode "auto")))
    (t t)))
+
+(defun ordo-native-tools-call-asks-p (session tool args mode)
+  "Return non-nil when SESSION's call of TOOL with ARGS must ask in MODE.
+It resolves the call's paths and applies `ordo-native-tools-asks-p'.  A
+call whose paths cannot be resolved, a remote one say, does not ask:
+`ordo-native-tools-run' answers it with an error and touches nothing."
+  (condition-case nil
+      (let ((files (mapcar (lambda (p) (ordo-native-tools-resolve session p))
+                           (ordo-native-tools-paths tool args))))
+        (ordo-native-tools-asks-p
+         tool mode
+         (cl-some (lambda (f) (ordo-native-tools-outside-p session f)) files)
+         (cl-some #'ordo-native-tools-guarded-p files)))
+    (ordo-native-tools-error nil)))
 
 ;;;; Entries
 
@@ -229,6 +313,17 @@ raises a conflict entry, and DONE waits for the person."
   (let ((prefix (regexp-quote (file-name-as-directory project))))
     (replace-regexp-in-string (concat "^\\(?:" prefix "\\|\\./\\)") "" text t t)))
 
+(defconst ordo-native-tools--default-cap 250000
+  "Characters a tool process may print when its caller gives no limit, over 4.")
+
+(defun ordo-native-tools--timeout (requested)
+  "Return the seconds a shell call may run: REQUESTED, capped.
+A REQUESTED that is not a positive number is ignored, and none may pass
+`ordo-native-tools-shell-timeout'."
+  (if (and (numberp requested) (> requested 0))
+      (min requested ordo-native-tools-shell-timeout)
+    ordo-native-tools-shell-timeout))
+
 (defun ordo-native-tools--process (session name command limit done &optional timeout finish)
   "Run COMMAND in SESSION's project and call DONE with its result, once.
 NAME names the process.  TIMEOUT, in seconds, kills it.  FINISH, when
@@ -244,11 +339,27 @@ reports the output and fails on a non-zero exit.  Return the process."
                         (if (zerop code) output
                           (format "%s\n[exit code %d]" output code))
                         (not (zerop code)) limit))))
+         (cap (* 4 (or limit ordo-native-tools--default-cap)))
+         (stopped nil)
          (proc nil))
     (setq proc
-          (make-process
+          (condition-case err
+              (make-process
            :name (format "ordo-native-%s" name) :buffer buffer
            :command command :connection-type 'pipe :noquery t
+           ;; Keep at most CAP characters: a command that prints without
+           ;; end is killed rather than filling Emacs.
+           :filter
+           (lambda (p chunk)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (if (> (+ (buffer-size) (length chunk)) cap)
+                     (progn (insert (substring chunk 0 (max 0 (- cap (buffer-size)))))
+                            (unless stopped
+                              (setq stopped t)
+                              (delete-process p)))
+                   (goto-char (point-max))
+                   (insert chunk)))))
            :sentinel
            (lambda (p _event)
              (unless (or called (process-live-p p))
@@ -257,12 +368,22 @@ reports the output and fails on a non-zero exit.  Return the process."
                (let ((output (with-current-buffer buffer (buffer-string))))
                  (kill-buffer buffer)
                  (funcall done
-                          (if timed-out
-                              (ordo-native-tools--result
-                               (format "%s\n[timed out after %d seconds]" output timeout)
-                               t limit)
+                          (cond
+                           (timed-out
+                            (ordo-native-tools--result
+                             (format "%s\n[timed out after %s seconds]" output timeout)
+                             t limit))
+                           (stopped
+                            (ordo-native-tools--result
+                             (format "%s\n[output stopped after %d characters; the command was killed]"
+                                     output cap)
+                             t limit))
+                           (t
                             (funcall finish (ordo-native-tools--relative output project)
                                      (process-exit-status p)))))))))
+            ;; A command that cannot start leaves no buffer behind.
+            (error (kill-buffer buffer)
+                   (signal (car err) (cdr err)))))
     ;; Nothing is ever typed at a tool: a command that reads its input
     ;; (`cat', or ripgrep given no path) gets end-of-file, not a hang.
     (process-send-eof proc)
@@ -303,13 +424,48 @@ relative to SESSION's project.  `.git' is skipped."
     (ordo-native-tools--result (if hits (string-join (sort hits #'string<) "\n") "No files.")
                                nil limit)))
 
+(defun ordo-native-tools--check-args (tool args)
+  "Signal `ordo-native-tools-error' unless ARGS fit TOOL's definition.
+Each required argument must be a string, and so must an optional `path'
+or `glob' that is given; `offset' and `limit' must be integers."
+  (let ((def (cl-find tool (ordo-native-tools-definitions)
+                      :key (lambda (d) (plist-get (plist-get d :function) :name))
+                      :test #'equal)))
+    (unless def
+      (signal 'ordo-native-tools-error (list (format "No tool named %s" tool))))
+    (dolist (name (append (plist-get (plist-get (plist-get def :function) :parameters) :required)
+                          nil))
+      (unless (stringp (plist-get args (intern (concat ":" name))))
+        (signal 'ordo-native-tools-error (list (format "%s needs %s as a string" tool name)))))
+    (dolist (key '(:path :glob))
+      (unless (or (null (plist-get args key)) (stringp (plist-get args key)))
+        (signal 'ordo-native-tools-error (list (format "%s must be a string" key)))))
+    (dolist (key '(:offset :limit))
+      (unless (or (null (plist-get args key)) (integerp (plist-get args key)))
+        (signal 'ordo-native-tools-error (list (format "%s must be an integer" key)))))))
+
 (defun ordo-native-tools-run (session tool args limit done)
   "Run TOOL with ARGS for SESSION, and call DONE once with its result.
 The result is (:text STRING :failed BOOL :content ITEMS), with TEXT cut
 to LIMIT characters.  Return the process for `shell', `grep' and `find'
-when one runs, else nil.  The caller has checked the permission."
+when one runs, else nil.  The caller has checked the permission.
+Malformed arguments, an unknown tool and a remote path are an error
+result, never a Lisp error."
+  (condition-case err
+      (progn
+        (ordo-native-tools--check-args tool args)
+        (ordo-native-tools--run session tool args limit done))
+    (ordo-native-tools-error
+     (funcall done (ordo-native-tools--result (cadr err) t nil))
+     nil)
+    (error
+     (funcall done (ordo-native-tools--result (error-message-string err) t nil))
+     nil)))
+
+(defun ordo-native-tools--run (session tool args limit done)
+  "Run TOOL with ARGS, checked, for SESSION; see `ordo-native-tools-run'."
   (let* ((path (plist-get args :path))
-         (file (and (stringp path) (ordo-native-tools-resolve session path)))
+         (file (and path (ordo-native-tools-resolve session path)))
          (rg (ordo-native-tools--rg)))
     (pcase tool
       ("read" (funcall done (ordo-native-tools--read file args limit)) nil)
@@ -319,10 +475,11 @@ when one runs, else nil.  The caller has checked the permission."
        nil)
       ("edit" (ordo-native-tools--edit session file args done) nil)
       ("shell"
-       (ordo-native-tools--process
-        session "shell"
-        (list shell-file-name shell-command-switch (plist-get args :command))
-        limit done (or (plist-get args :timeout) ordo-native-tools-shell-timeout)))
+       (let ((timeout (ordo-native-tools--timeout (plist-get args :timeout))))
+         (ordo-native-tools--process
+          session "shell"
+          (list shell-file-name shell-command-switch (plist-get args :command))
+          limit done timeout)))
       ("grep"
        (let ((pattern (plist-get args :pattern)) (glob (plist-get args :glob)))
          (ordo-native-tools--process
@@ -337,13 +494,11 @@ when one runs, else nil.  The caller has checked the permission."
        (let ((glob (plist-get args :glob)))
          (if rg
              (ordo-native-tools--process
-              session "find" `(,rg "--files" "-g" ,glob ,@(and file (list file)))
+              session "find" `(,rg "--files" "-g" ,glob ,(or file "."))
               limit done nil (ordo-native-tools--search-finish limit))
            (funcall done (ordo-native-tools--find-in-emacs
                           session (or file (ordo-session-project session)) glob limit))
-           nil)))
-      (_ (funcall done (ordo-native-tools--result (format "No tool named %s" tool) t nil))
-         nil))))
+           nil))))))
 
 (provide 'ordo-native-tools)
 ;;; ordo-native-tools.el ends here

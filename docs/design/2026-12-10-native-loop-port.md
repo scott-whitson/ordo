@@ -743,15 +743,23 @@ Built on 2026-12-10. What the build settled:
 - Every tool process gets end-of-file on its input at once, so `cat`, or ripgrep given no path, never waits for the timeout. ripgrep is always given a path.
 - `grep` exit code 1 is "No matches.", not a failure. `find` without ripgrep runs in Emacs and returns no process.
 - A `shell` result shows `[exit code N]` only for a non-zero exit.
+- The security review of Task 5 (2026-12-10) changed the rule. A dangling symlink resolves to its target, so it counts as outside when it points out. A remote (TRAMP) path is refused in `ordo-native-tools-resolve` before anything touches it. A write or edit of a guarded path (`ordo-native-tools-guarded`: under `.git` or `.githooks`, or named `.envrc`, `.dir-locals.el` or `.dir-locals-2.el`) asks in every mode but Auto. A tool process is killed once its output passes four times the limit, and the model's `timeout` is capped by `ordo-native-tools-shell-timeout` and ignored unless it is a positive number. Malformed arguments are an error result. Only the crew's own tool names skip the ask. The mode list and its check (`ordo-native-tools-modes`, `ordo-native-tools-check-mode`) moved into the forbidden file, and the permission symbols joined `ordo-loop-forbidden-symbols`. `ant-tool-output-is-cut-to-the-limit` now prints 150 lines instead of 100000, because output past four times the limit stops the command.
 - Tests added beyond the list: `ant-an-unknown-mode-asks`, `ant-paths-name-what-a-call-touches`, `ant-the-definitions-name-six-tools`, `ant-the-entry-uses-acp-kinds-and-raw-input`, `ant-write-creates-a-file-with-a-diff`, `ant-shell-input-is-closed`, `ant-grep-with-no-match-is-not-a-failure`.
 
 ---
 
 #### Task 6: Tool calls in the turn: permissions, cancel and steering
 
+Port (2026-12-10, after the security review of Task 5):
+
+- The tool dispatch lives in `ordo-native-tools.el`, the forbidden file. It takes a call, decides with `ordo-native-tools-call-asks-p` (outside paths, guarded paths and the mode table, in one place), and runs it with `ordo-native-tools-run`. `ordo-native.el` only hands it the calls and the session's mode, and never decides by itself whether a call asks. Its symbols join `ordo-loop-forbidden-symbols`.
+- `crew_*` calls go to the crew only for the names in `ordo-native-tools-crew-tools`, the tools `ordo-crew--mcp-tools` registers. Any other `crew_` name is an unknown tool.
+- `always` (allow_always) never covers a call that is outside the project or that writes a guarded path (`ordo-native-tools-guarded`); those ask each time, and their prompt offers no `always`.
+- A call whose path is remote, or whose arguments are malformed, is answered with the error result of `ordo-native-tools-run` and never asks.
+
 **Files:**
-- Modify: `ordo-native.el`
-- Test: `test/test-ordo-native.el`
+- Modify: `ordo-native.el`, `ordo-native-tools.el` (the dispatch)
+- Test: `test/test-ordo-native.el`, `test/test-ordo-native-tools.el`
 
 **Interfaces:**
 - Consumes: everything Task 5 produces; `ordo-session-request-permission`, `ordo-session-answer` and `ordo-session-pending-conflicts` (`ordo-session.el`).

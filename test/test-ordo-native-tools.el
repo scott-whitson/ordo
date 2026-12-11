@@ -53,6 +53,93 @@ files of the project are killed afterwards."
     (pcase-let ((`(,tool ,mode ,outside ,expected) row))
       (should (eq expected (and (ordo-native-tools-asks-p tool mode outside) t))))))
 
+(ert-deftest ant-an-unknown-crew-tool-asks-and-is-not-exempt ()
+  ;; Only the crew tools ordo registers skip the ask; the model picks names.
+  (should (ordo-native-tools-asks-p "crew_x" "auto" nil))
+  (should (ordo-native-tools-asks-p "crew_x" "auto" t))
+  (should-not (ordo-native-tools-asks-p "crew_list" "ask" t)))
+
+(ert-deftest ant-the-crew-allow-list-is-the-crew-s-tools ()
+  (require 'ordo-crew-rpc)
+  (should (equal (sort (copy-sequence ordo-native-tools-crew-tools) #'string<)
+                 (sort (mapcar (lambda (tool) (plist-get tool :name)) ordo-crew--mcp-tools)
+                       #'string<))))
+
+(ert-deftest ant-a-dangling-symlink-out-is-outside ()
+  (ant-with (s project)
+    (let ((out (make-temp-file "ant-out" t)))
+      (unwind-protect
+          (progn
+            ;; A file link whose target does not exist yet.
+            (make-symbolic-link (expand-file-name "pwned" out) (expand-file-name "dang" project))
+            (should (ordo-native-tools-outside-p s (ordo-native-tools-resolve s "dang")))
+            (should (ordo-native-tools-call-asks-p s "write" '(:path "dang" :content "x") "auto"))
+            ;; A directory link whose target does not exist yet.
+            (make-symbolic-link (expand-file-name "newdir" out) (expand-file-name "dd" project))
+            (should (ordo-native-tools-outside-p s (ordo-native-tools-resolve s "dd/f")))
+            (should (ordo-native-tools-call-asks-p s "write" '(:path "dd/f" :content "x") "auto"))
+            (should-not (file-exists-p (expand-file-name "pwned" out))))
+        (delete-directory out t)))))
+
+(ert-deftest ant-a-remote-path-is-refused-without-touching-it ()
+  (ant-with (s _project)
+    ;; Loading TRAMP reads local files; only the remote paths are off limits.
+    (cl-letf* ((remote (lambda (args) (and (stringp (car args))
+                                           (string-match-p "\\`/\\(?:ssh\\|sudo\\):" (car args)))))
+               (truename (symbol-function 'file-truename))
+               (exists (symbol-function 'file-exists-p))
+               ((symbol-function 'file-truename)
+                (lambda (&rest args)
+                  (if (funcall remote args) (ert-fail (format "file-truename %S" args))
+                    (apply truename args))))
+               ((symbol-function 'file-exists-p)
+                (lambda (&rest args)
+                  (if (funcall remote args) (ert-fail (format "file-exists-p %S" args))
+                    (apply exists args)))))
+      (dolist (path '("/ssh:h:/x" "/sudo::/etc/shadow"))
+        (should-error (ordo-native-tools-resolve s path) :type 'ordo-native-tools-error)
+        ;; Asking is moot: the call is an error result, so it never asks.
+        (should-not (ordo-native-tools-call-asks-p s "read" (list :path path) "ask"))
+        (let (result)
+          (ordo-native-tools-run s "read" (list :path path) nil (lambda (r) (setq result r)))
+          (should (plist-get result :failed))
+          (should (string-match-p "remote paths are not supported" (plist-get result :text))))))))
+
+(ert-deftest ant-guarded-files-ask-except-in-auto ()
+  (ant-with (s _project)
+    (dolist (path '(".git/config" ".git/hooks/pre-commit" "sub/.git/x" ".githooks/pre-push"
+                    ".envrc" "sub/.envrc" ".dir-locals.el" "lib/.dir-locals-2.el"))
+      (dolist (tool '("write" "edit"))
+        (should (ordo-native-tools-call-asks-p s tool (list :path path) "edit"))
+        (should-not (ordo-native-tools-call-asks-p s tool (list :path path) "auto"))))
+    ;; Ordinary files in edit mode do not ask, and reading a guarded file does not.
+    (should-not (ordo-native-tools-call-asks-p s "write" '(:path "src/a.el") "edit"))
+    (should-not (ordo-native-tools-call-asks-p s "read" '(:path ".git/config") "ask"))))
+
+(ert-deftest ant-a-link-to-a-guarded-file-is-guarded ()
+  (ant-with (s project)
+    (make-directory (expand-file-name ".git" project))
+    (with-temp-file (expand-file-name ".git/config" project) (insert "x"))
+    (make-symbolic-link (expand-file-name ".git/config" project) (expand-file-name "cfg" project))
+    (should (ordo-native-tools-call-asks-p s "write" '(:path "cfg" :content "y") "edit"))))
+
+(ert-deftest ant-malformed-arguments-are-an-error-result ()
+  (ant-with (s _project)
+    (let ((before (length (buffer-list))))
+      (dolist (call '(("grep" (:pattern nil)) ("grep" (:pattern 3))
+                      ("find" (:glob nil)) ("read" (:path "a\0b"))
+                      ("read" (:path nil)) ("shell" (:command nil))
+                      ("edit" (:path "a.el" :old_string nil :new_string "x"))))
+        (let (result)
+          (should-not (condition-case err
+                          (progn (ordo-native-tools-run s (car call) (cadr call) nil
+                                                        (lambda (r) (setq result r)))
+                                 nil)
+                        (error err)))
+          (ordo-test-wait-until (lambda () result))
+          (should (plist-get result :failed))))
+      (should (= before (length (buffer-list)))))))
+
 (ert-deftest ant-an-unknown-mode-asks ()
   (should (ordo-native-tools-asks-p "write" "nonsense" nil))
   (should (ordo-native-tools-asks-p "shell" nil nil)))
@@ -220,6 +307,29 @@ files of the project are killed afterwards."
       (should-not (plist-get r :failed))
       (should (string-match-p "done" (plist-get r :text))))))
 
+(ert-deftest ant-runaway-output-stops-the-command ()
+  (ant-with (s _project)
+    (let (result proc)
+      (setq proc (ordo-native-tools-run s "shell" '(:command "yes") 1000
+                                        (lambda (r) (setq result r))))
+      (ordo-test-wait-until (lambda () result) 4)
+      (should-not (process-live-p proc))
+      (should (plist-get result :failed))
+      (should (string-match-p "output stopped" (plist-get result :text)))
+      (should (< (length (plist-get result :text)) 2000)))))
+
+(ert-deftest ant-the-model-cannot-raise-or-break-the-timeout ()
+  (ant-with (s _project)
+    ;; A huge timeout is capped by the setting.
+    (let ((ordo-native-tools-shell-timeout 1))
+      (let ((r (ant-run s "shell" '(:command "sleep 5" :timeout 100000))))
+        (should (string-match-p "timed out after 1" (plist-get r :text)))))
+    ;; A negative or non-numeric one is ignored, not fired at once.
+    (dolist (bad '(-1 0 "10"))
+      (let ((r (ant-run s "shell" (list :command "sleep 0.2; echo ok" :timeout bad))))
+        (should-not (plist-get r :failed))
+        (should (string-match-p "ok" (plist-get r :text)))))))
+
 (ert-deftest ant-shell-runs-in-the-project ()
   (ant-with (s project)
     (should (string-match-p (regexp-quote (directory-file-name (file-truename project)))
@@ -267,9 +377,11 @@ files of the project are killed afterwards."
 
 (ert-deftest ant-tool-output-is-cut-to-the-limit ()
   (ant-with (s _project)
-    (let ((text (plist-get (ant-run s "shell" '(:command "seq 1 100000") 200) :text)))
+    ;; Under four times the limit, so the command runs to its end and the
+    ;; result keeps both ends.  More than that stops the command.
+    (let ((text (plist-get (ant-run s "shell" '(:command "seq 1 150") 200) :text)))
       (should (string-match-p "^1\n" text))
-      (should (string-match-p "100000" text))
+      (should (string-match-p "150" text))
       (should (string-match-p "characters cut" text)))))
 
 (provide 'test-ordo-native-tools)

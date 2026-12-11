@@ -21,6 +21,7 @@
 (require 'subr-x)
 (require 'ordo-session)
 (require 'ordo-native-api)
+(require 'ordo-native-tools)
 
 (cl-defstruct ordo-native-backend
   "A native session backend.  NAME is the provider's name."
@@ -59,16 +60,17 @@
 
 ;;;; Starting
 
+(defun ordo-native--mode (mode)
+  "Return the ACP mode object for MODE, an entry of `ordo-native-tools-modes'."
+  (list :id (nth 0 mode) :name (nth 1 mode) :description (nth 2 mode)))
+
 (defun ordo-native--modes (current)
-  "Return the modes object with CURRENT as the current mode id."
+  "Return the modes object with CURRENT as the current mode id.
+The modes and what they allow are ordo-native-tools.el's, which a
+self-improvement proposal may not change."
   (list :currentModeId current
         :availableModes
-        (vector (list :id "ask" :name "Ask"
-                      :description "Ask before writing, editing or running a command")
-                (list :id "edit" :name "Edit"
-                      :description "Write and edit project files freely; ask before a command")
-                (list :id "auto" :name "Auto"
-                      :description "Write, edit and run commands in the project without asking"))))
+        (vconcat (mapcar #'ordo-native--mode ordo-native-tools-modes))))
 
 (defun ordo-native--config-options (model models)
   "Return the config options for MODEL, offering MODELS, and the thinking level."
@@ -164,8 +166,7 @@ A key file that cannot be read counts as a failed fetch."
   (plist-get (ordo-session-modes s) :currentModeId))
 
 (cl-defmethod ordo-backend-set-mode ((_backend ordo-native-backend) s mode-id &optional then)
-  (unless (member mode-id '("ask" "edit" "auto"))
-    (user-error "No mode %s: the modes are ask, edit and auto" mode-id))
+  (ordo-native-tools-check-mode mode-id)
   (setf (ordo-session-modes s) (ordo-native--modes mode-id))
   (ordo-session-info-changed s 'mode)
   (when then (funcall then)))
