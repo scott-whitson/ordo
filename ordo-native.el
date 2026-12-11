@@ -87,10 +87,18 @@
 
 (defun ordo-native--offer-models (s models)
   "Offer MODELS in session S's model option, and announce the change.
-A session without a model takes the first.  `ordo-session--note-agent'
-hears the `info-changed' and caches the list for the picker."
-  (let ((option (ordo-native--option s "model")))
-    (unless (ordo-session-model s)
+A session without a model takes the first, and so does one whose model
+MODELS no longer holds, with a notice that says so.
+`ordo-session--note-agent' hears the `info-changed' and caches the list
+for the picker."
+  (let ((option (ordo-native--option s "model"))
+        (model (ordo-session-model s)))
+    (unless (member model models)
+      (when model
+        (ordo-session-add-entry
+         s (list :type 'notice
+                 :text (format "Model %s is not served any more; using %s."
+                               model (car models)))))
       (setf (ordo-session-model s) (car models)))
     (plist-put option :currentValue (ordo-session-model s))
     (plist-put option :options

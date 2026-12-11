@@ -298,8 +298,11 @@ model servers for the native agent loop, which is being built
 (~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
 name for ~ordo-session-new~, and its session runs in ordo itself; it can
 answer but not yet use tools. Each session start asks the server for its model
-list (~GET /models~), unless the entry lists ~:models~, and a session saved
-with a model resumes with it. The ~model~ column that holds it is new in the
+list (~GET /models~), unless the entry lists ~:models~. A session is saved
+with its model, but a native session cannot be resumed yet; that comes with
+its message log. A resumed ACP session asks its agent for the saved model.
+A model the server no longer lists is replaced by its first, with a notice.
+The ~model~ column that holds it is new in the
 database schema (version 7), so an Emacs that opened the database before
 needs a restart. Each entry is a name, a ~:url~, and optionally a ~:key~,
 ~:models~ and ~:context~:

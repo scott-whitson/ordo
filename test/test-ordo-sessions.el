@@ -194,7 +194,12 @@ ARGS is the prefix argument, or nothing.  Return the new session."
         (let ((ordo-session-providers '(("or" :url "http://y/v1" :models ("a/b")))))
           (should-error (ordo-session--pick-agent) :type 'user-error)
           (should (member "or · a/b" picked))
-          (should-not (member "or · default" picked)))))))
+          (should-not (member "or · default" picked))
+          ;; They win over a cached list, as they do when a session starts.
+          (ordo-session--agents-put :models '(("or" "x/cached")))
+          (should-error (ordo-session--pick-agent) :type 'user-error)
+          (should (member "or · a/b" picked))
+          (should-not (member "or · x/cached" picked)))))))
 
 (ert-deftest asn-choose-backend-offers-providers ()
   (let ((ordo-session-providers '(("gonk" :url "http://x/v1")))

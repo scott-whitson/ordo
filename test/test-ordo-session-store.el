@@ -85,6 +85,29 @@ FROM sessions;"))))
         (ordo-session-load-stored))
       (should (equal "m1" (ordo-session-model (ordo-session-get (ordo-session-id s))))))))
 
+(ert-deftest ass-a-handle-opened-at-schema-6-still-saves ()
+  ;; An Emacs that reloads this file in place keeps a database handle
+  ;; opened before the model column existed.  The save adds the column.
+  (ass--with-store
+    (let ((db (ordo-db)) (s (ass--session)))
+      (sqlite-execute db "DROP TABLE sessions;")
+      (sqlite-execute db "CREATE TABLE sessions (id TEXT PRIMARY KEY, backend TEXT,
+backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated REAL);")
+      (setq ordo-session--checked-db nil)
+      (setf (ordo-session-model s) "m1")
+      (ordo-session-save s)
+      (should (equal '(("m1")) (sqlite-select db "SELECT model FROM sessions;")))
+      (should (file-exists-p (ordo-session-file s))))))
+
+(ert-deftest ass-a-failed-row-write-still-writes-the-transcript ()
+  (ass--with-store
+    (let ((s (ass--session)))
+      (ordo-session-db)
+      (cl-letf (((symbol-function 'sqlite-execute)
+                 (lambda (&rest _) (error "Disk I/O error"))))
+        (ordo-session--save-safely s))
+      (should (file-exists-p (ordo-session-file s))))))
+
 (defun ass--resume (capabilities)
   "Save a session, reload it, and resume it on a fake agent with CAPABILITIES.
 Return (SESSION . LOG-FILE)."
@@ -111,6 +134,50 @@ Return (SESSION . LOG-FILE)."
               (should load)
               (should (equal "fake-1" (plist-get (plist-get load :params) :sessionId)))
               (should (equal "/proj" (plist-get (plist-get load :params) :cwd)))))
+        (ordo-session-end s)))))
+
+(defun ass--resume-stored-model (scenario-plist)
+  "Store a session with model \"m1\", reload it, resume it on SCENARIO-PLIST.
+Return (SESSION . LOG-FILE)."
+  (let* ((log (make-temp-file "ass-log"))
+         (scenario (make-temp-file "ass-scn"))
+         (backend (make-ordo-acp-backend
+                   :name "fake" :command (ordo-test-fake-agent scenario log)))
+         (s (ass--session backend)))
+    (with-temp-file scenario (prin1 scenario-plist (current-buffer)))
+    (setf (ordo-session-model s) "m1")
+    (ordo-session-save s)
+    (clrhash ordo-session--registry)
+    (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) backend)))
+      (ordo-session-load-stored))
+    (let ((loaded (ordo-session-get (ordo-session-id s))))
+      (should (equal "m1" (ordo-session-model loaded)))
+      (ordo-backend-resume backend loaded)
+      (cons loaded log))))
+
+(ert-deftest ass-an-acp-resume-asks-for-the-stored-model ()
+  ;; Deliberate since the model column: a resumed ACP session asks its
+  ;; agent for the model it was saved with, as a crew start does.
+  (ass--with-store
+    (pcase-let ((`(,s . ,log) (ass--resume-stored-model '(:capabilities (:loadSession t)))))
+      (unwind-protect
+          (progn
+            (ordo-test-wait-until (lambda () (eq (ordo-session-status s) 'idle)))
+            (let ((set (cl-find "session/set_config_option" (ordo-test-fake-log log)
+                                :key (lambda (m) (plist-get m :method)) :test #'equal)))
+              (should set)
+              (should (equal "m1" (plist-get (plist-get set :params) :value)))))
+        (ordo-session-end s)))))
+
+(ert-deftest ass-a-refused-stored-model-still-resumes ()
+  (ass--with-store
+    (pcase-let ((`(,s . ,_log) (ass--resume-stored-model
+                                '(:capabilities (:loadSession t) :config-error t))))
+      (unwind-protect
+          (progn
+            (ordo-test-wait-until (lambda () (eq (ordo-session-status s) 'idle)))
+            (should (cl-find-if (lambda (step) (equal (plist-get step :unapplied) "model"))
+                                (ordo-session-startup s))))
         (ordo-session-end s)))))
 
 (ert-deftest ass-resume-opens-the-transcript-when-it-cannot ()

@@ -787,13 +787,33 @@ See `ordo-session--write-file' for how."
   (ordo-session--write-file (ordo-session-file session)
                             (ordo-session--transcript session)))
 
+(defvar ordo-session--checked-db nil
+  "The database handle whose `sessions' table is known to have `model'.")
+
+(defun ordo-session-db ()
+  "Return `ordo-db', with the `sessions.model' column made sure of once.
+The migration adds the column when the database opens, but an Emacs that
+reloads this file in place keeps a handle opened before the column
+existed, and every save on it would fail."
+  (let ((db (ordo-db)))
+    (unless (eq db ordo-session--checked-db)
+      (ordo--ensure-column db "sessions" "model" "TEXT")
+      (setq ordo-session--checked-db db))
+    db))
+
 (defun ordo-session-save (session)
-  "Upsert SESSION's row and rewrite its transcript.
+  "Rewrite SESSION's transcript and upsert its row.
 `created' is kept on an update; everything else is current.  The
 transcript is not rewritten while the session is `stale': the file then
-holds more than memory does, so only the session's new entries are added."
+holds more than memory does, so only the session's new entries are added.
+The transcript goes first, so a row that cannot be written loses no text."
+  (cond ((not (ordo-session-stale session))
+         (ordo-session--write-transcript session))
+        ((and (ordo-session-appended session)
+              (file-exists-p (ordo-session-file session)))
+         (ordo-session--append-transcript session)))
   (sqlite-execute
-   (ordo-db)
+   (ordo-session-db)
    (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated, model)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
@@ -811,12 +831,7 @@ ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
            (ordo--sql-quote (ordo-session-status session))
            (ordo-session-created session) (ordo-session-modified session)
            (let ((model (ordo-session-model session)))
-             (ordo--sql-quote (and (stringp model) model)))))
-  (cond ((not (ordo-session-stale session))
-         (ordo-session--write-transcript session))
-        ((and (ordo-session-appended session)
-              (file-exists-p (ordo-session-file session)))
-         (ordo-session--append-transcript session))))
+             (ordo--sql-quote (and (stringp model) model))))))
 
 (defun ordo-session--save-safely (session)
   "Save SESSION, reporting a failure instead of signalling it.
@@ -1051,7 +1066,7 @@ Each is `done' and has no process: it is a record until it is resumed
 with `ordo-backend-resume'.  A row whose backend is no longer configured
 is skipped."
   (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated ,model)
-                 (sqlite-select (ordo-db) "SELECT id, backend, backend_id, project, title, created, updated, model
+                 (sqlite-select (ordo-session-db) "SELECT id, backend, backend_id, project, title, created, updated, model
 FROM sessions;"))
     (unless (ordo-session-get id)
       (condition-case err

@@ -109,7 +109,8 @@ or an agent in `ordo-session-backends' whose program is on PATH."
 (defun ordo-session--pick-agent ()
   "Read an agent and model, and return (NAME . MODEL), MODEL nil for default.
 The choices are every installed agent's default and its cached models,
-then each provider's models: the cached ones, else its `:models'.  A
+then each provider's models: its `:models', else the cached ones, as a
+native session's start prefers them.  A
 provider whose list is not known yet, because no session of it has
 started, offers its default, which takes the first model it serves."
   (let* ((cache (plist-get (ordo-session--agents) :models))
@@ -124,7 +125,7 @@ started, offers its default, which takes the first model it serves."
                     collect (cons (format "%s · default" name) (cons name nil))
                     and append (funcall pairs name (cdr (assoc name cache))))
            (cl-loop for (name . spec) in ordo-session-providers
-                    for models = (or (cdr (assoc name cache)) (plist-get spec :models))
+                    for models = (or (plist-get spec :models) (cdr (assoc name cache)))
                     append (if models
                                (funcall pairs name models)
                              (list (cons (format "%s · default" name) (cons name nil)))))))
