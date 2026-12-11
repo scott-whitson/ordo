@@ -288,6 +288,25 @@ over to fail on the agent's first turn: the command must be on ~PATH~, and an
 session starts and again when it resumes. The values above are the defaults,
 apart from the project entry.
 
+~:providers~ (variable ~ordo-session-providers~) lists the OpenAI-compatible
+model servers for the native agent loop, which is being built
+(~docs/design/2026-12-10-native-loop-port.md~). Nothing starts a native session
+yet. Each entry is a name, a ~:url~, and optionally a ~:key~, ~:models~ and
+~:context~:
+
+#+begin_src elisp
+(:providers (("gonk" :url "http://127.0.0.1:8080/v1")
+             ("openrouter" :url "https://openrouter.ai/api/v1"
+              :key (:file "/path/to/auth.json" :path ("openrouter" "key"))
+              :models ("vendor/name") :context 32000)))
+#+end_src
+
+~:key~ names a JSON file and the keys down to the secret, so the secret never
+sits in ~config.eld~. A string ~:key~ is refused, and the error does not repeat
+it. The key is read at each request and never cached. ~ordo-session-providers~
+is a new ~defcustom~, so an Emacs that loaded ordo before it existed needs a
+restart before the key is read.
+
 *** When an agent writes a file you have open
 
 An agent can write a file in two ways, and ordo handles both.

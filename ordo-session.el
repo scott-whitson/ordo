@@ -155,6 +155,22 @@ first prompt.  Resuming applies it again, over the mode the agent stored."
   :type '(alist :key-type string :value-type string)
   :group 'ordo)
 
+(defcustom ordo-session-providers nil
+  "Model providers the native agent loop can talk to.
+Each element is (NAME :url URL [:key (:file FILE :path (KEY ...))]
+[:models (ID ...)] [:context N]).  URL is an OpenAI-compatible root such
+as \"http://127.0.0.1:8080/v1\".  `:key' names a JSON file and the keys
+down to the secret, so the secret never sits in the configuration.
+`:models' lists model ids to offer, and `:context' is the window in
+tokens.  Example:
+
+  ((\"gonk\" :url \"http://127.0.0.1:8080/v1\")
+   (\"or\" :url \"https://openrouter.ai/api/v1\"
+    :key (:file \"/path/to/auth.json\" :path (\"openrouter\" \"key\"))
+    :models (\"vendor/name\") :context 32000))"
+  :type '(alist :key-type string :value-type plist)
+  :group 'ordo)
+
 (declare-function make-ordo-acp-backend "ordo-acp")
 
 (defun ordo-session-make-backend (name)

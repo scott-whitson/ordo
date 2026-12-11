@@ -204,5 +204,35 @@ variable set after ordo loads replaces the file's."
     (let ((err (should-error (ordo-config-read file))))
       (should (string-match-p ":session-backends" (error-message-string err))))))
 
+(ert-deftest acf-providers-set-their-variable ()
+  (let ((providers '(("gonk" :url "http://127.0.0.1:8080/v1")
+                     ("or" :url "https://x/api/v1"
+                      :key (:file "/k.json" :path ("or" "key"))
+                      :models ("a/b") :context 32000))))
+    (acf-with-file (format "(:providers %S)" providers)
+      (should (equal (alist-get 'ordo-session-providers (ordo-config-read file))
+                     providers)))))
+
+(ert-deftest acf-a-literal-provider-key-is-refused ()
+  (acf-with-file "(:providers ((\"or\" :url \"https://x/v1\" :key \"sk-123\")))"
+    (let ((msg (error-message-string (should-error (ordo-config-read file)))))
+      (should (string-match-p ":providers" msg))
+      (should (string-match-p ":file" msg))
+      (should-not (string-match-p "sk-123" msg)))))
+
+(ert-deftest acf-a-literal-key-with-another-fault-is-not-echoed ()
+  (acf-with-file "(:providers ((\"or\" :models (\"a\") :key \"sk-123\")))"
+    (let ((msg (error-message-string (should-error (ordo-config-read file)))))
+      (should (string-match-p ":providers" msg))
+      (should-not (string-match-p "sk-123" msg)))))
+
+(ert-deftest acf-a-provider-without-url-is-refused ()
+  (acf-with-file "(:providers ((\"or\" :models (\"a\"))))"
+    (should-error (ordo-config-read file))))
+
+(ert-deftest acf-an-unknown-provider-key-is-refused ()
+  (acf-with-file "(:providers ((\"or\" :urll \"https://x/v1\")))"
+    (should-error (ordo-config-read file))))
+
 (provide 'test-ordo-config)
 ;;; test-ordo-config.el ends here

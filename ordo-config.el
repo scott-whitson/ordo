@@ -20,6 +20,10 @@
 ;;    :enabled-collections ("vault" "home")
 ;;    :scopes (("everything" . (:all t))
 ;;             ("vault" . (:collections ("vault"))))
+;;    :providers (("gonk" :url "http://127.0.0.1:8080/v1")
+;;                ("or" :url "https://openrouter.ai/api/v1"
+;;                 :key (:file "/path/to/auth.json" :path ("openrouter" "key"))
+;;                 :models ("vendor/name") :context 32000))
 ;;    :embedding (:provider ollama :model "nomic-embed-text"
 ;;                :host "localhost" :port 11434 :size 768)
 ;;    :embedding (:provider openai-compatible :model "nomic-embed-text"
@@ -62,7 +66,8 @@ init file, such as a batch Emacs or a serving daemon, at a file."
     (:session-default-backend . ordo-session-default-backend)
     (:session-project-backends . ordo-session-project-backends)
     (:session-mcp-servers . ordo-session-mcp-servers)
-    (:session-default-modes . ordo-session-default-modes))
+    (:session-default-modes . ordo-session-default-modes)
+    (:providers . ordo-session-providers))
   "Configuration keys that set one variable each, verbatim.
 `:embedding' is not here: it is a description of a provider, which
 `ordo-config--provider' turns into the struct `ordo-embeddings-provider'
@@ -72,6 +77,52 @@ holds, and its `:size' sets `ordo-embedding-size' as well.")
   "Return non-nil when VALUE is a list of non-empty strings."
   (and (listp value)
        (cl-every (lambda (s) (and (stringp s) (not (string-empty-p s)))) value)))
+
+(defconst ordo-config--provider-keys '(:url :key :models :context)
+  "The keys a `:providers' entry may carry.")
+
+(defun ordo-config--provider-p (cell)
+  "Return non-nil when CELL is a valid `:providers' entry.
+A string `:key' signals its own error, so a secret pasted into the
+file is never echoed back."
+  (and (consp cell) (stringp (car cell)) (not (string-empty-p (car cell)))
+       (proper-list-p (cdr cell))
+       (cl-evenp (length (cdr cell)))
+       (let ((plist (cdr cell)) (ok t))
+         (while plist
+           (unless (memq (car plist) ordo-config--provider-keys) (setq ok nil))
+           (setq plist (cddr plist)))
+         ok)
+       (let ((url (plist-get (cdr cell) :url)))
+         (and (stringp url) (string-prefix-p "http" url)))
+       (let ((key (plist-get (cdr cell) :key)))
+         (when (stringp key)
+           (error "ordo config: :providers %S: keep the secret out of config.eld; use :key (:file FILE :path (KEY ...))"
+                  (car cell)))
+         (or (null key)
+             (and (proper-list-p key)
+                  (stringp (plist-get key :file))
+                  (let ((path (plist-get key :path)))
+                    (and path (ordo-config--string-list-p path))))))
+       (let ((models (plist-get (cdr cell) :models)))
+         (or (null models) (ordo-config--string-list-p models)))
+       (let ((context (plist-get (cdr cell) :context)))
+         (or (null context) (and (integerp context) (> context 0))))))
+
+(defun ordo-config--check-providers (value)
+  "Return t when VALUE is a valid `:providers' list, else signal.
+The error names the offending entry and never prints VALUE, which may
+hold a secret pasted as a literal `:key'."
+  (unless (proper-list-p value)
+    (error "ordo config: :providers must be a list"))
+  (dolist (cell value t)
+    (let ((name (and (consp cell) (stringp (car cell)) (car cell))))
+      (when (and name (proper-list-p (cdr cell)) (stringp (plist-get (cdr cell) :key)))
+        (error "ordo config: :providers %S: keep the secret out of config.eld; use :key (:file FILE :path (KEY ...))"
+               name))
+      (unless (ordo-config--provider-p cell)
+        (error "ordo config: :providers entry %S has the wrong shape; it needs a name, :url, and optionally :key (:file FILE :path (KEY ...)), :models, :context"
+               (or name "?"))))))
 
 (defun ordo-config--check (key value)
   "Signal unless VALUE has the shape configuration KEY requires.
@@ -102,6 +153,7 @@ instead of surfacing later as a query that matches nothing or a
                                (ordo-config--string-list-p (cdr cell))))
                         value)))
         (:session-default-backend (stringp value))
+        (:providers (ordo-config--check-providers value))
         ((or :session-project-backends :session-default-modes)
          (and (listp value)
               (cl-every (lambda (cell)
