@@ -430,12 +430,12 @@ files of the project are killed afterwards."
 ;;;; Review fixes of Task 6
 
 (ert-deftest ant-dispatch-takes-the-mode-from-the-session ()
-  ;; ordo-native.el passes no mode: whatever it passes, the session's
-  ;; mode decides, and the dispatch asks through the session itself.
+  ;; ordo-native.el passes no mode: the mode kept in ordo-native-tools.el
+  ;; decides, and the dispatch asks through the session itself.
   (ant-with (s _project)
     (ordo-session-set-status s 'idle)
     (ordo-session-set-status s 'working)
-    (setf (ordo-session-modes s) '(:currentModeId "ask"))
+    (ordo-native-tools--set-mode s "ask")
     (let (result)
       (ordo-native-tools-dispatch
        s '(:id "c1" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
@@ -446,7 +446,7 @@ files of the project are killed afterwards."
                      (ordo-native-tools-options nil)))
       (ordo-native-tools-answer (plist-get (car (ordo-session-permissions s)) :request) 'deny)
       (should (equal (plist-get result :text) "denied by the user")))
-    (setf (ordo-session-modes s) '(:currentModeId "auto"))
+    (ordo-native-tools--set-mode s "auto")
     (let (result)
       (ordo-native-tools-dispatch
        s '(:id "c2" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
@@ -457,7 +457,7 @@ files of the project are killed afterwards."
   (ant-with (s _project)
     (ordo-session-set-status s 'idle)
     (ordo-session-set-status s 'working)
-    (setf (ordo-session-modes s) '(:currentModeId "ask"))
+    (ordo-native-tools--set-mode s "ask")
     (let (result (live t))
       (ordo-native-tools-dispatch
        s '(:id "c1" :name "write" :arguments "{\"path\":\"n.el\",\"content\":\"x\"}")
@@ -495,10 +495,16 @@ files of the project are killed afterwards."
   (ant-with (s _project)
     (let ((process-environment
            (append '("MY_API_KEY=s3cr1" "GH_TOKEN=s3cr2" "db_password=s3cr3"
-                     "X_SECRET=s3cr4" "my_token=s3cr5" "ANT_KEEP=kept")
+                     "X_SECRET=s3cr4" "my_token=s3cr5" "OPENROUTER_KEY=s3cr6"
+                     "AWS_SECRET_ACCESS_KEY=s3cr7" "GITHUB_PAT=s3cr8"
+                     "DB_PASSWD=s3cr9" "X_CREDENTIALS=s3crA"
+                     "ANT_KEEP=kept" "KEYBOARD_LAYOUT=us" "HOME=/ant-home")
                    process-environment)))
       (let ((text (plist-get (ant-run s "shell" '(:command "env")) :text)))
         (should (string-match-p "ANT_KEEP=kept" text))
+        (should (string-match-p "KEYBOARD_LAYOUT=us" text))
+        (should (string-match-p "^HOME=/ant-home" text))
+        (should (string-match-p "^PATH=" text))
         (should-not (string-match-p "s3cr" text))))))
 
 (provide 'test-ordo-native-tools)

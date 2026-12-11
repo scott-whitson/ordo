@@ -98,6 +98,32 @@ names that must be given."
     (user-error "No mode %s: the modes are %s" mode
                 (mapconcat #'car ordo-native-tools-modes ", "))))
 
+(defvar ordo-native-tools--store (make-hash-table :test #'eq :weakness 'key)
+  "Each native session's permission state, a plist (:mode ID :always TOOLS).
+It is kept here, not in the session's slots, because the backend and
+the chat buffer write those: the session's `modes' object only shows
+the mode, and nothing outside this file can change what asks.")
+
+(defun ordo-native-tools--mode (session)
+  "Return SESSION's mode id, \"ask\" until one is set."
+  (or (plist-get (gethash session ordo-native-tools--store) :mode) "ask"))
+
+(defun ordo-native-tools--set-mode (session mode)
+  "Make MODE SESSION's mode, after `ordo-native-tools-check-mode' accepts it."
+  (ordo-native-tools-check-mode mode)
+  (puthash session (plist-put (gethash session ordo-native-tools--store) :mode mode)
+           ordo-native-tools--store))
+
+(defun ordo-native-tools--always (session)
+  "Return the tools SESSION's person allowed for the rest of the session."
+  (plist-get (gethash session ordo-native-tools--store) :always))
+
+(defun ordo-native-tools--allow-always (session tool)
+  "Allow TOOL for the rest of SESSION, inside the project."
+  (puthash session (plist-put (gethash session ordo-native-tools--store) :always
+                              (cons tool (ordo-native-tools--always session)))
+           ordo-native-tools--store))
+
 (defun ordo-native-tools-starting-mode (session)
   "Return the mode id SESSION starts in.
 That is the entry for its backend in `ordo-session-default-modes' when
@@ -240,7 +266,7 @@ guarded path: those ask every time, and their prompt offers no
     (error nil)))
 
 (defconst ordo-native-tools-secret-environment
-  "\\(?:_API_KEY\\|_TOKEN\\|_SECRET\\)\\'\\|PASSWORD"
+  "_KEY\\'\\|SECRET\\|TOKEN\\|PASSW\\|CREDENTIAL\\|_PAT\\'"
   "Environment variable names a tool process does not inherit.
 Matched without regard to case.  A shell command the model runs would
 otherwise read a key or token from Emacs's own environment.")
@@ -309,16 +335,6 @@ The kinds are ACP's, which the chat buffer's keys read."
      (list (list :optionId "always" :name "Always allow" :kind "allow_always")))
    (list (list :optionId "deny" :name "Deny" :kind "reject_once"))))
 
-(defun ordo-native-tools--always (session)
-  "Return the tools SESSION's person allowed for the rest of the session."
-  (plist-get (ordo-session-state session) :always))
-
-(defun ordo-native-tools--allow-always (session tool)
-  "Allow TOOL for the rest of SESSION, inside the project."
-  (setf (ordo-session-state session)
-        (plist-put (ordo-session-state session) :always
-                   (cons tool (ordo-native-tools--always session)))))
-
 (defun ordo-native-tools--call (session tool args limit done)
   "Run TOOL with ARGS for SESSION, as `ordo-native-tools-run' does.
 A crew tool reaches the crew only for a crew member, which no session is
@@ -354,11 +370,25 @@ allows this call once."
     (when parsed
       (let* ((tool (car parsed))
              (args (cdr parsed))
-             (mode (plist-get (ordo-session-modes session) :currentModeId))
-             (start (lambda ()
-                      (when run (funcall run))
-                      (let ((proc (ordo-native-tools--call session tool args limit done)))
-                        (when (and process (processp proc)) (funcall process proc))))))
+             (mode (ordo-native-tools--mode session))
+             (start
+              (lambda ()
+                ;; An error before DONE is this call's result; one after
+                ;; it comes from DONE's own work and is passed on.
+                (let ((called nil))
+                  (condition-case err
+                      (progn
+                        (when run (funcall run))
+                        (let ((proc (ordo-native-tools--call
+                                     session tool args limit
+                                     (lambda (result) (setq called t) (funcall done result)))))
+                          (when (and process (processp proc)) (funcall process proc))))
+                    (error
+                     (when called (signal (car err) (cdr err)))
+                     (funcall done (ordo-native-tools--result
+                                    (format "failed: %s" (ordo-native-tools--echo
+                                                          (error-message-string err)))
+                                    t nil))))))))
         (cond
          ((not (ordo-native-tools-call-asks-p session tool args mode))
           (funcall start))

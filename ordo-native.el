@@ -79,7 +79,7 @@ with stop reason `max_turn_requests', so a model cannot loop forever.")
   (list :id (nth 0 mode) :name (nth 1 mode) :description (nth 2 mode)))
 
 (defun ordo-native--modes (current)
-  "Return the modes object with CURRENT as the current mode id.
+  "Return the modes object, for display, with CURRENT as the current mode id.
 The modes and what they allow are ordo-native-tools.el's, which a
 self-improvement proposal may not change."
   (list :currentModeId current
@@ -134,9 +134,9 @@ for the picker."
            s (list :type 'notice
                    :text (format "No provider named %s (see `ordo-session-providers')." name)))
           (ordo-session-set-status s 'failed))
+      (ordo-native-tools--set-mode s (ordo-native-tools-starting-mode s))
       (setf (ordo-session-model s) model
-            (ordo-session-modes s)
-            (ordo-native--modes (ordo-native-tools-starting-mode s))
+            (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
       (ordo-native--put s :messages (list (list :role "system" :content ordo-native--system-prompt)))
       (ordo-native--put s :window ordo-native--default-window)
@@ -177,11 +177,13 @@ A key file that cannot be read counts as a failed fetch."
 ;;;; Modes and options
 
 (cl-defmethod ordo-backend-mode ((_backend ordo-native-backend) s)
-  (plist-get (ordo-session-modes s) :currentModeId))
+  (ordo-native-tools--mode s))
 
 (cl-defmethod ordo-backend-set-mode ((_backend ordo-native-backend) s mode-id &optional then)
-  (ordo-native-tools-check-mode mode-id)
-  (setf (ordo-session-modes s) (ordo-native--modes mode-id))
+  ;; The mode that decides is kept in ordo-native-tools.el; the modes
+  ;; object only shows it.
+  (ordo-native-tools--set-mode s mode-id)
+  (setf (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s)))
   (ordo-session-info-changed s 'mode)
   (when then (funcall then)))
 

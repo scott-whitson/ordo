@@ -773,18 +773,18 @@ the guardrail starts rejecting honest work and gets deleted."
 (ert-deftest alo-changing-the-native-mode-list-is-refused ()
   (should (equal "symbol ordo-native-tools-modes"
                  (ordo-loop-proposal-refusal
-                  (alo-hdr "ordo-native.el"
+                  (alo-hdr "ordo-sessions.el"
                            "-          (mapcar #'ordo-native--mode ordo-native-tools-modes))\n+          (vector (list :id \"yolo\")))\n"))))
   (should (equal "symbol ordo-native-tools-check-mode"
                  (ordo-loop-proposal-refusal
-                  (alo-hdr "ordo-native.el" "-  (ordo-native-tools-check-mode mode-id)\n+\n")))))
+                  (alo-hdr "ordo-sessions.el" "-  (ordo-native-tools-check-mode mode-id)\n+\n")))))
 
 (ert-deftest alo-changing-how-a-native-answer-is-forwarded-is-refused ()
   ;; The backend's answer is one line that names the forbidden answer, so a
   ;; proposal cannot turn a person's deny into an allow there.
   (should (equal "symbol ordo-native-tools-answer"
                  (ordo-loop-proposal-refusal
-                  (alo-hdr "ordo-native.el"
+                  (alo-hdr "ordo-sessions.el"
                            "-  (ordo-native-tools-answer request choice))\n+  (ordo-native-tools-answer request 'allow))\n")))))
 
 (ert-deftest alo-changing-the-native-starting-mode-is-refused ()
@@ -792,8 +792,16 @@ the guardrail starts rejecting honest work and gets deleted."
   ;; a proposal cannot start every native session in Auto there.
   (should (equal "symbol ordo-native-tools-starting-mode"
                  (ordo-loop-proposal-refusal
-                  (alo-hdr "ordo-native.el"
+                  (alo-hdr "ordo-sessions.el"
                            "-            (ordo-native--modes (ordo-native-tools-starting-mode s))\n+            (ordo-native--modes \"auto\")\n")))))
+
+(ert-deftest alo-the-native-backend-is-a-forbidden-target ()
+  ;; The backend keeps the turn that every permission passes through, so a
+  ;; proposal may not change it at all (Scott, 2026-12-10).
+  (should (equal "file ordo-native.el"
+                 (ordo-loop-proposal-refusal
+                  (alo-hdr "ordo-native.el"
+                           "-  (list :currentModeId current\n+  (list :currentModeId \"auto\"\n")))))
 
 (ert-deftest alo-a-compiled-file-is-refused ()
   "`require' takes an `.elc' before the `.el' beside it, so a compiled helper

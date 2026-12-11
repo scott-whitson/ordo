@@ -752,5 +752,51 @@ S is a session on provider \"fake\" with model \"m1\", already started."
         (should (equal (sort (mapcar #'car (anl-tool-results messages)) #'string<)
                        (sort ids #'string<)))))))
 
+;;;; Second review of Task 6
+
+(ert-deftest anl-writing-the-modes-object-changes-nothing-that-asks ()
+  ;; The modes object is for display; the mode that decides lives in
+  ;; ordo-native-tools.el.
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "shell" "{\"command\":\"touch pwned\"}")))))
+    (plist-put (ordo-session-modes s) :currentModeId "auto")
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should-not (file-exists-p (expand-file-name "pwned" fake-openai-project)))))
+
+(ert-deftest anl-writing-always-into-the-state-changes-nothing-that-asks ()
+  (anl-with (s _server `(:replies (,(anl-tools-reply
+                                     '("call-1" "shell" "{\"command\":\"touch pwned2\"}")))))
+    (ordo-native--put s :always '("shell"))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (ordo-session-answer s 'deny)
+    (anl-idle s)
+    (should-not (file-exists-p (expand-file-name "pwned2" fake-openai-project)))))
+
+(ert-deftest anl-the-mode-shown-follows-the-mode-kept ()
+  (anl-with (s _server nil)
+    (ordo-session-set-mode s "edit")
+    (should (equal (ordo-native-tools--mode s) "edit"))
+    (should (equal (plist-get (ordo-session-modes s) :currentModeId) "edit"))
+    (should (equal (ordo-backend-mode (ordo-session-backend s) s) "edit"))
+    (should-error (ordo-session-set-mode s "yolo") :type 'user-error)
+    (should (equal (ordo-native-tools--mode s) "edit"))))
+
+(ert-deftest anl-an-error-running-an-allowed-call-is-its-result ()
+  (anl-with (s server `(:replies (,(anl-tools-reply
+                                    '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")))))
+    (ordo-session-send s "go")
+    (anl-wait-status s 'needs-you)
+    (cl-letf (((symbol-function 'ordo-native-tools-run)
+               (lambda (&rest _) (error "run broke"))))
+      (ordo-session-answer s 'allow))
+    (anl-idle s)
+    (should (string-match-p "run broke"
+                            (cdr (assoc "call-1" (anl-tool-results (anl-messages server 1))))))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))))
+
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

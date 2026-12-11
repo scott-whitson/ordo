@@ -77,7 +77,8 @@ values in `temporary-file-directory' are cleared on reboot."
 
 (defconst ordo-loop-forbidden-targets
   '("ordo-loop.el" "ordo-self.el" "test/run.sh" "test/ordo-test-helpers.el"
-    "test/ordo-test-vec0.el" "test/stub-embedder.el" "ordo-native-tools.el")
+    "test/ordo-test-vec0.el" "test/stub-embedder.el" "ordo-native-tools.el"
+    "ordo-native.el")
   "Files a proposal may never change.
 `ordo-loop.el' is here because a loop that can rewrite its own gate is a
 loop whose verdicts cannot be trusted, and `ordo-self.el' because it is the
@@ -86,7 +87,9 @@ embedder every suite loads are here for the same reason: changing them
 changes what \"the suite passes\" means.  `ordo-native-tools.el' holds
 the rule for which of a native session's tool calls ask the person, paths
 outside the project among them: a session that could loosen it could let
-its own tools out (Scott, 2026-12-10).")
+its own tools out (Scott, 2026-12-10).  `ordo-native.el' is the backend
+whose turn every native permission passes through, so a proposal may not
+change the native backend at all (controller ruling, 2026-12-10).")
 
 (defconst ordo-loop-forbidden-symbols
   '(ordo-eval-set-file ordo-eval-question-split ordo-eval-split
@@ -106,7 +109,8 @@ its own tools out (Scott, 2026-12-10).")
     ordo-native-tools--always ordo-native-tools--allow-always
     ordo-native-tools--call ordo-native-tools-dispatch ordo-native-tools-answer
     ordo-native-tools--echo ordo-native-tools-secret-environment
-    ordo-native-tools--environment ordo-native-tools-starting-mode)
+    ordo-native-tools--environment ordo-native-tools-starting-mode
+    ordo-native-tools--store ordo-native-tools--mode ordo-native-tools--set-mode)
   "Symbols a proposal may never change.
 These are the grader.  `ordo-eval-question-split' is the entry that would
 otherwise look harmless: changing its hash reshuffles which questions are

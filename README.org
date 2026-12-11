@@ -302,8 +302,8 @@ write, edit and shell ask first; Edit asks only for shell, and Auto asks for
 nothing inside the project. A path outside the project asks in every mode, and
 a write to ~.git~, ~.githooks~, ~.envrc~ or ~.dir-locals.el~ asks in every mode
 but Auto; neither prompt offers "always". A tool process does not inherit
-environment variables whose names end in ~_API_KEY~, ~_TOKEN~ or ~_SECRET~ or
-contain ~PASSWORD~. Cancel kills a running tool, and
+environment variables whose names end in ~_KEY~ or ~_PAT~ or contain
+~SECRET~, ~TOKEN~, ~PASSW~ or ~CREDENTIAL~, in any case. Cancel kills a running tool, and
 steering while a prompt is open denies it and sends the steer text next. A
 turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
 ~shell~ is killed after ~ordo-native-tools-shell-timeout~ seconds (120), a new
@@ -444,9 +444,10 @@ computes every number.
 | Proposal                                                              | Verdict     |
 |-----------------------------------------------------------------------+-------------|
 | touches ~ordo-loop.el~, ~ordo-self.el~, ~test/run.sh~, a test helper, | ~refused~   |
-| ~test/stub-embedder.el~ or ~ordo-native-tools.el~, adds an =.elc=     |             |
-| file, or changes a line that names a grader symbol or a native      |             |
-| permission symbol (~ordo-native-tools-asks-p~ and the rest of        |             |
+| ~test/stub-embedder.el~, ~ordo-native-tools.el~ or ~ordo-native.el~,  |             |
+| adds an =.elc= file, or changes a line that names a grader symbol or |             |
+| a native permission symbol (~ordo-native-tools-asks-p~ and the rest  |             |
+| of                                                                    |             |
 | ~ordo-loop-forbidden-symbols~)                                        |             |
 | touches a symbolic link                                               | ~refused~   |
 | changes an existing file under =test/= in any way except by adding a  | ~needs-you~ |

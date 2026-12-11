@@ -27,6 +27,11 @@ in the next section win over anything older.
 - The native permission code (the rule that paths outside the project always
   ask, and the mode logic) is added to the self-improvement gate's forbidden
   targets (`ordo-loop-forbidden-targets`) (Scott, 2026-12-10).
+- `ordo-native.el` is a forbidden target too, next to `ordo-native-tools.el`:
+  a self-improvement proposal cannot change the native backend at all. The
+  mode that decides and the `always` list are kept only in
+  `ordo-native-tools.el` (controller ruling, 2026-12-10, completing Scott's
+  decision above).
 - `d` and `m` move a native session's resume log together with its
   transcript, so neither is orphaned.
 - The native backend never writes session status itself: status changes go
@@ -821,7 +826,8 @@ Built on 2026-12-10. What the build settled:
   - The dispatch reads the mode from the session and queues the permission request itself. It is `ordo-native-tools-dispatch` (SESSION CALL &key LIMIT LIVE DISPLAY RUN PROCESS DONE). ordo-native.el gives it only the `toolCall` display fields and a LIVE predicate, and `ordo-backend-answer` forwards to `ordo-native-tools-answer`, so a proposal that changes that line names a forbidden symbol.
   - Error results cut the model's echoed name and arguments to 200 characters.
   - Ids repeated within one reply get a suffix (`dup_2`), so each call gets its own result.
-  - Ruling (controller, 2026-12-10): a tool process does not inherit an environment variable whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, or contains `PASSWORD`, in any case. The pattern is `ordo-native-tools-secret-environment`, in the forbidden file and in `ordo-loop-forbidden-symbols`.
+  - Ruling (controller, 2026-12-10): a tool process does not inherit an environment variable whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, or contains `PASSWORD`, in any case (widened by the next ruling below). The pattern is `ordo-native-tools-secret-environment`, in the forbidden file and in `ordo-loop-forbidden-symbols`.
+- Ruling (controller, 2026-12-10, completing Scott's decision that proposals cannot loosen native permissions): the mode that decides and the `always` list live only in `ordo-native-tools--store`, a weak hash keyed by session in the forbidden file, behind `ordo-native-tools--mode`, `--set-mode`, `--always` and `--allow-always`. Dispatch and `ordo-backend-mode` read through them, and `set-mode` and start write through the setter. The session's `modes` object is for display only, rebuilt from the kept mode, and `:always` is no longer in the session state. `ordo-native.el` joins `ordo-loop-forbidden-targets`, so a proposal cannot change the native backend at all. An error while running a call after `allow` is that call's result. The environment pattern is widened to names ending in `_KEY` or `_PAT`, or containing `SECRET`, `TOKEN`, `PASSW` or `CREDENTIAL`, in any case.
 - Ruling (controller, 2026-12-10): the starting mode is chosen in the forbidden file. `ordo-native-tools-starting-mode` reads the backend's entry in `ordo-session-default-modes`, checks it with `ordo-native-tools-check-mode`, and falls back to `ask` when the entry is missing or invalid. ordo-native.el only calls it, on one line that names it, and it is in `ordo-loop-forbidden-symbols`.
 - Tests added beyond the list: `anl-always-never-covers-a-guarded-write`, `anl-a-second-call-asks-once-after-an-answer`, `anl-ending-at-a-permission-prompt-answers-it-cancelled` and `anl-tool-rounds-are-capped`. `anl-the-request-holds-system-user-and-thinking` now expects the six tools in the request.
 
