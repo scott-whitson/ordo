@@ -18,6 +18,7 @@ and whistle meet. The evidence behind it is in
 | 7: one registry in dotfiles | Not started | |
 | 8: deletions and structure | Not started | |
 | Sessions, steps 1 to 3 (agent sessions in ordo: ACP backend, chat buffer, sessions pane, file conflicts) | Done on branch `feat/sessions`, not yet merged. Step 4 (self-improvement) done on `feat/self-improvement`; first manual test in `docs/2026-11-30-self-improvement-first-test.md`. Step 5 (the crew) done on `feat/crew`; step 6 (removals) done 2026-12-05: agent-shell, acp.el, shell-maker, pi-acp and their glue removed from emanix and dotfiles | `feat/sessions`, `feat/self-improvement` |
+| Native loop, part 1 (providers, the native backend, tools, resume, compaction, native crew members) | Done on branch `native-loop` 2026-12-11, live-tested on Gonk; not yet merged | `docs/design/2026-12-10-native-loop-port.md` |
 
 The phase sections below are the plan as written. Where a decision changed, the
 decision table and phase 6 say so; the rest of the text was not rewritten.

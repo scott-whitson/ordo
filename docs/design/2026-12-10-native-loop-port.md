@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 11 built on branch `native-loop` (commits in the table below); task 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 12 built on branch `native-loop` (commits in the table below). Scott's own `config.eld` (Task 12, step 4) is not changed yet.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -86,7 +86,7 @@ and its last line is the result to report.
 | 9 | Compaction | Done in the commit `feat(native): compact the history when it nears the window` |
 | 10 | Native crew members | Done in the commit `feat(native): crew members on a provider, with the crew tools in process` |
 | 11 | Native scenarios in the chat goldens | Done in the commit `test(native): native scenarios in the chat goldens` |
-| 12 | The live test, the README, and Scott's configuration | To do |
+| 12 | The live test, the README, and Scott's configuration | Done in the commit `test(native): live sessions on Gonk, and the provider example in the README`, except step 4 (Scott's `config.eld`), left to Scott |
 
 What the port changed in tasks 1 to 3:
 
@@ -1197,6 +1197,55 @@ Port (2026-12-10): Scott's configuration is `~/.config/ordo/config.eld` on rafik
 - [ ] **Step 5: Run** `bash test/run.sh`. Expected: exit 0.
 
 - [ ] **Step 6: Commit** `docs(native): providers, modes and the native loop in the README`.
+
+Settled (2026-12-11):
+
+- The live tests are `alive-gonk-reads-and-edits` (the plan's, in Auto mode) and
+  `alive-gonk-a-session-from-start-to-compaction`, in
+  `test/test-ordo-agents-live.el`. Both skip unless `ORDO_LIVE_AGENTS=1` is set
+  and `GET http://127.0.0.1:8080/v1/models` answers within 2 seconds. Each
+  prints a `GONK REPORT` with each step's time, the usage ordo recorded and the
+  reply in brief.
+- The second test drives one session through six steps in a scratch project
+  (`AGENTS.md`, `notes.txt`, a padded `src/util.el`): a plain reply; a grep then
+  a read; an edit in Ask mode, allowed through `ordo-session-answer`; a cancel
+  while the reply streams; an end, a reload from the store and a resume from the
+  log; and a resume with `:context` set so that the next request passes 80 % of
+  the window, which compacts first.
+- Run on rafik on 2026-12-11 from a clone of the branch, with ORDO_CONFIG, the
+  database, session, crew and shell directories in scratch directories. The
+  model server was `model-server@qwen4` (Qwen4-35B-A3B UD-IQ4_XS, CPU only); it
+  was healthy 20 s after its start and was stopped after the run. Both tests
+  passed in 160 s:
+
+  | Step | Time | Usage recorded (used of window) | Reply, in brief |
+  |---|---|---|---|
+  | Plan's test: read, then edit in Auto | 13.4 s | 1,143 of 32,768 | "done"; `notes.txt` says blue |
+  | 1 Plain reply | 13.6 s | 1,020 of 32,768 | "pong" |
+  | 2 grep then read | 30.2 s | 2,911 of 32,768 | "`src/util.el` — `frobnicate` returns `x * 7`" |
+  | 3 Edit in Ask, allowed | 6.5 s | 3,058 of 32,768 | "done"; one ask, kind `edit` |
+  | 4 Cancel 1.3 s into the turn | 2.3 s | unchanged | stop reason `cancelled`, idle, no request or curl left |
+  | 5 End, reload, resume, next turn | 22.1 s | 3,371 of 32,768 | "blue"; 17 messages sent, the first prompt among them |
+  | 6 Resume at a 4,629-token window, compaction, reply | 71.6 s | 1,249 of 4,629 | "Compacted 17 earlier messages into a summary (3935 → 1416 tokens)."; the reply names `src/util.el` and blue |
+
+- The window came from `/props` (`default_generation_settings.n_ctx` 32,768;
+  the server has 4 slots). The model id from `/v1/models` is a file path, shown
+  as `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002`.
+- llama.cpp accepted every request with both thinking fields
+  (`chat_template_kwargs: {enable_thinking: true}` and
+  `reasoning: {effort: "medium"}`), so the Rulings' choice stands for it.
+  OpenRouter was not tried: Scott declined a remote endpoint for this run, so
+  that half of the ruling's check is still open.
+- Step 4 (Scott's `~/.config/ordo/config.eld` on rafik) was not done: the run
+  was told not to touch that file. The README's Gonk example is the entry to
+  add.
+- No defect was found.
+- The clone's suite on rafik ended `exit 1`, with 2 failures in
+  `test/test-ordo-shim.el` (`ash-shim-accepts-an-absolute---path-prefix` and
+  `ash-shim-reports-a-dead-socket-as-exit-2`: a dead socket gives exit 1, not
+  2). The branch does not change the shim or its tests, and rafik's `emacs` is
+  a Neomacs build whose `emacsclient` reports a dead socket differently; the
+  same tests pass on whistle.
 
 ---
 

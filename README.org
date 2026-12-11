@@ -294,7 +294,7 @@ session starts and again when it resumes. The values above are the defaults,
 apart from the project entry.
 
 ~:providers~ (variable ~ordo-session-providers~) lists the OpenAI-compatible
-model servers for the native agent loop, which is being built
+model servers for the native agent loop
 (~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
 name for ~ordo-session-new~, and its session runs in ordo itself. The model
 can call six tools (read, write, edit, shell, grep and find), and a crew
@@ -307,6 +307,11 @@ environment variables whose names end in ~_KEY~ or ~_PAT~ or contain
 ~SECRET~, ~TOKEN~, ~PASSW~ or ~CREDENTIAL~, in any case. Cancel kills a running tool, and
 steering while a prompt is open denies it and sends the steer text next. A
 turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
+The thinking level (~C-c C-t~) is ~off~, ~low~, ~medium~ (the default) or
+~high~. Every request carries it in two forms, OpenRouter's ~reasoning~ and
+llama.cpp's ~chat_template_kwargs.enable_thinking~; ~off~ turns thinking off
+in both. llama.cpp accepts a request with both fields. OpenRouter has not been
+tried with them yet.
 ~shell~ is killed after ~ordo-native-tools-shell-timeout~ seconds (120), a new
 ~defcustom~ that needs a restart the first time. Each session start asks the server for its model
 list (~GET /models~), unless the entry lists ~:models~. A session is saved
@@ -342,6 +347,28 @@ name of an agent in ~:session-backends~ (such as ~pi~), is refused, because a
 provider of that name would hide the agent. ~ordo-session-providers~
 is a new ~defcustom~, so an Emacs that loaded ordo before it existed needs a
 restart before the key is read.
+
+A local llama.cpp server needs only a name and its URL. This is the entry the
+live test uses, for a server on port 8080:
+
+#+begin_src elisp
+(:providers (("gonk" :url "http://127.0.0.1:8080/v1")))
+#+end_src
+
+It needs no ~:key~: a provider without one sends no ~Authorization~ header. It
+needs no ~:models~ either, because the session start asks ~/v1/models~ and
+takes the first model; llama.cpp reports a model as its file path, and ordo
+shows the file's base name, such as ~Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002~.
+The window comes from the server's ~/props~ (~default_generation_settings.n_ctx~,
+32,768 on the live run), so it needs no ~:context~. Pick
+the provider and model with ~C-u M-x ordo-session-new~. The live test
+(~test/test-ordo-agents-live.el~, run with ~ORDO_LIVE_AGENTS=1~ while the server
+answers) took these times on a CPU-only Qwen4-35B-A3B with thinking at
+~medium~: a one-word reply 14 s, a grep then a read 30 s, an edit 7 s, a
+resumed session's next answer 22 s, and a turn that first compacted 17 messages
+(about 3,900 estimated tokens into 1,400) 72 s. llama.cpp accepts the request
+with both thinking fields (~chat_template_kwargs.enable_thinking~ and
+~reasoning.effort~).
 
 A native session's system message is ordo's own prompt (the tools and the
 rules for editing, with the project's path), then the file named by
