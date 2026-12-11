@@ -17,7 +17,7 @@ that lets a session propose changes to ordo itself.
 | Subsystem | Files |
 |---|---|
 | Retrieval | `ordo.el`, `ordo-db.el`, `ordo-index.el`, `ordo-source*.el`, `ordo-chunk.el`, `ordo-scope.el`, `ordo-config.el`, `ordo-search*.el`, `ordo-rollup.el`, `ordo-watch.el`, `ordo-tool.el`, `ordo-serve.el`, `ordo-eval.el`, `bin/ordo`, `docs/mcp.md` |
-| Sessions | `ordo-acp*.el`, `ordo-session*.el`, `ordo-chat-queue.el`, `ordo-chat-permission.el`, `ordo-chat-elicit.el` |
+| Sessions | `ordo-acp*.el`, `ordo-native*.el`, `ordo-session*.el`, `ordo-chat-queue.el`, `ordo-chat-permission.el`, `ordo-chat-elicit.el` |
 | Chat | `ordo-chat*.el` (the rest), `ordo-shell.el`, `ordo-ui.el`, `ordo-markdown.el`, `ordo-faces.el`, `ordo-styles.el` |
 | Crew | `ordo-crew*.el`, `crew/briefs/`, `docs/crew-design.md` |
 | Self-improvement | `ordo-loop.el`, `ordo-self.el` |
