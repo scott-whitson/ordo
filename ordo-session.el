@@ -935,8 +935,9 @@ DIR defaults to today's trash under `ordo-session-trash-directory',
 where a transcript of the same name is replaced.  In any other DIR it
 never is: the move signals `file-already-exists' before a row goes.
 A native session's message log moves with the transcript, into
-`ordo-session-native-directory' under DIR, by the same rule; a log
-already there stops the delete before anything moves.
+`ordo-session-native-directory' under DIR, by the same rule.  It moves
+first, and goes back if the transcript then cannot follow, so a failed
+move leaves both files, the rows and the record where they were.
 The corpus rows for the transcript's old path go too, so the `sessions'
 collection does not keep reporting a file that is no longer there.  The
 caller asks the person first, and never calls this while the agent still
@@ -949,15 +950,14 @@ runs: see `ordo-session-running-p'."
                        (format "%s/%s/" ordo-session-trash-directory
                                (format-time-string "%F"))
                        ordo-session-directory))))
-    (when (and (not overwrite) (file-exists-p log)
-               (file-exists-p (ordo-session-native-log session dir)))
-      (signal 'file-already-exists
-              (list "File already exists" (ordo-session-native-log session dir))))
-    (when (file-exists-p file)
-      (ordo-session--move-file file dir overwrite))
-    (when (file-exists-p log)
-      (ordo-session--move-file
-       log (expand-file-name ordo-session-native-directory dir) overwrite))
+    (let ((moved (and (file-exists-p log)
+                      (ordo-session--move-file
+                       log (expand-file-name ordo-session-native-directory dir) overwrite))))
+      (condition-case err
+          (when (file-exists-p file)
+            (ordo-session--move-file file dir overwrite))
+        (error (when moved (rename-file moved log))
+               (signal (car err) (cdr err)))))
     (when-let* ((source (ordo-source-by-path file)))
       (ordo-source-delete (plist-get source :id))
       ;; This Emacs changed the corpus, so a cached count is stale.

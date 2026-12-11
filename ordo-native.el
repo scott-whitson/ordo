@@ -563,12 +563,14 @@ not stop the turn."
         (let ((coding-system-for-write 'utf-8-unix)
               (create-lockfiles nil)
               (line (concat (decode-coding-string (json-serialize record) 'utf-8) "\n")))
-          (make-directory (file-name-directory file) t)
+          ;; The log holds whole tool outputs, so only its owner reads it.
+          (unless (file-directory-p (file-name-directory file))
+            (with-file-modes #o700 (make-directory (file-name-directory file) t)))
           (unless (ordo-native--state s :log-checked)
             (ordo-native--put s :log-checked t)
             (when (ordo-native--unended-p file)
               (setq line (concat "\n" line))))
-          (write-region line nil file t 'silent))
+          (with-file-modes #o600 (write-region line nil file t 'silent)))
       (error
        (unless (ordo-native--state s :log-failed)
          (ordo-native--put s :log-failed t)
@@ -594,27 +596,50 @@ not stop the turn."
 RECORDS are its message records, (:message MSG [:failed t]), in order,
 for the entries.  HISTORY is the messages with each compaction applied,
 for the model.  A line that is not a record is skipped, and a missing
-file reads as no record."
-  (let (records history)
-    (when (file-readable-p file)
-      (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8-unix))
-          (insert-file-contents file))
-        (dolist (line (split-string (buffer-string) "\n" t))
-          (let* ((record (ignore-errors
-                           (json-parse-string line :object-type 'plist
-                                              :null-object :null :false-object :false)))
-                 (record (and (consp record) record))
-                 (message (plist-get record :message))
-                 (n (plist-get record :compact)))
-            (cond ((and (consp message) (stringp (plist-get message :role)))
-                   (push record records)
-                   (push message history))
-                  ((and (natnump n) (stringp (plist-get record :summary)))
-                   (setq history (reverse (cons (ordo-native--summary-message
-                                                 (plist-get record :summary))
-                                                (nthcdr n (reverse history)))))))))))
-    (cons (nreverse records) (nreverse history))))
+file reads as no record.
+
+A tool call whose result the log lacks gets `ordo-native--interrupted',
+as a failed result, before the next message that is not a result and at
+the end: Emacs stopped while it ran, or a write failed.  The API refuses
+a history with an unanswered call.  The repair is made at every read and
+never logged, and it adds one message per call, as the live result did,
+so a compaction's count still matches."
+  (let (records history open)
+    (cl-flet ((close-calls ()
+                (dolist (id open)
+                  (let ((m (list :role "tool" :tool_call_id id
+                                 :content ordo-native--interrupted)))
+                    (push (list :message m :failed t) records)
+                    (push m history)))
+                (setq open nil)))
+      (when (file-readable-p file)
+	(with-temp-buffer
+          (let ((coding-system-for-read 'utf-8-unix))
+            (insert-file-contents file))
+          (dolist (line (split-string (buffer-string) "\n" t))
+            (let* ((record (ignore-errors
+                             (json-parse-string line :object-type 'plist
+						:null-object :null :false-object :false)))
+                   (record (and (consp record) record))
+                   (message (plist-get record :message))
+                   (n (plist-get record :compact))
+                   (role (and (consp message) (plist-get message :role))))
+              (cond ((stringp role)
+                     (if (equal role "tool")
+			 (setq open (delete (plist-get message :tool_call_id) open))
+                       (close-calls))
+                     (push record records)
+                     (push message history)
+                     (when (equal role "assistant")
+                       (setq open (mapcar (lambda (c) (plist-get c :id))
+                                          (append (plist-get message :tool_calls) nil)))))
+                    ((and (natnump n) (stringp (plist-get record :summary)))
+                     (close-calls)
+                     (setq history (reverse (cons (ordo-native--summary-message
+                                                   (plist-get record :summary))
+                                                  (nthcdr n (reverse history)))))))))))
+      (close-calls)
+      (cons (nreverse records) (nreverse history)))))
 
 (defun ordo-native--entries (s records)
   "Return the entries of RECORDS, a log's message records, in session S.
@@ -655,20 +680,14 @@ edit's entry shows its result text, not its diff."
 (defun ordo-native--restore (s)
   "Rebuild session S's conversation from its message log.
 The entries are rebuilt as replayed and the history goes after the
-system message.  Calls the log left without a result, because Emacs
-stopped while they ran, get `ordo-native--interrupted', which is logged
-too.  As for an ACP replay, the transcript is rewritten only once the
-entries hold all it does; until then it is appended to."
+system message; `ordo-native-log-read' answers the calls the log left
+without a result.  As for an ACP replay, the transcript is rewritten
+only once the entries hold all it does; until then it is appended to."
   (pcase-let ((`(,records . ,history) (ordo-native-log-read (ordo-session-native-log s))))
     (setf (ordo-session-entries s) nil
           (ordo-session-stale s) t
           (ordo-session-appended s) nil)
     (ordo-native--put s :messages (append (ordo-native--state s :messages) history))
-    (let ((before (length (ordo-native--state s :messages))))
-      (ordo-native--answer-calls s nil ordo-native--interrupted)
-      (setq records (append records
-                            (mapcar (lambda (m) (list :message m :failed t))
-                                    (nthcdr before (ordo-native--state s :messages))))))
     (dolist (entry (ordo-native--entries s records))
       (ordo-session-add-entry s entry))
     (unless records

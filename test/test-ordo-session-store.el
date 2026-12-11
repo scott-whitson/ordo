@@ -462,6 +462,34 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
       (should (file-exists-p log))
       (should (ordo-session-get (ordo-session-id s))))))
 
+(ert-deftest ass-a-native-file-in-dir-moves-nothing ()
+  ;; The log cannot go to DIR/.native when that is a file.
+  (ass--with-store
+    (let* ((s (ass--session))
+           (log (ass--with-log s))
+           (dir (make-temp-file "ass-archive" t)))
+      (with-temp-file (expand-file-name ordo-session-native-directory dir) (insert "x"))
+      (should-error (ordo-session-delete s dir) :type 'file-error)
+      (should (file-exists-p (ordo-session-file s)))
+      (should (file-exists-p log))
+      (should-not (file-exists-p (expand-file-name (file-name-nondirectory
+                                                    (ordo-session-file s))
+                                                   dir)))
+      (should (ordo-session-get (ordo-session-id s))))))
+
+(ert-deftest ass-a-transcript-already-in-dir-leaves-the-log ()
+  ;; The log moves first; a transcript that cannot follow brings it back.
+  (ass--with-store
+    (let* ((s (ass--session))
+           (log (ass--with-log s))
+           (dir (make-temp-file "ass-archive" t)))
+      (with-temp-file (expand-file-name (file-name-nondirectory (ordo-session-file s)) dir)
+        (insert "older"))
+      (should-error (ordo-session-delete s dir) :type 'file-already-exists)
+      (should (file-exists-p log))
+      (should-not (file-exists-p (ordo-session-native-log s dir)))
+      (should (ordo-session-get (ordo-session-id s))))))
+
 (ert-deftest aidx-the-sessions-directory-is-read-when-used ()
   (let ((other (make-temp-file "ass-other" t)))
     (unwind-protect

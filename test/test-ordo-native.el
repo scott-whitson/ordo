@@ -161,11 +161,14 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (equal (plist-get summary :currency) "USD")))))
 
 (ert-deftest anl-a-refused-connection-ends-the-turn-idle ()
-  (let* ((closed (make-network-process :name "anl-closed" :server t :service t
-                                       :host "127.0.0.1" :family 'ipv4))
-         (port (process-contact closed :service)))
-    (delete-process closed)
-    (anl-with (s server nil)
+  ;; The fake starts first, so the port closed here cannot be the one it
+  ;; then takes.
+  (anl-with (s server nil)
+    (let* ((closed (make-network-process :name "anl-closed" :server t :service t
+                                         :host "127.0.0.1" :family 'ipv4))
+           (port (process-contact closed :service)))
+      (delete-process closed)
+      (should-not (= port (process-contact server :service)))
       (setq ordo-session-providers
             (list (list "fake" :url (format "http://127.0.0.1:%d/v1" port))))
       (anl-turn s "hello")
@@ -919,9 +922,36 @@ S is a session on provider \"fake\" with model \"m1\", already started."
                         results))
       (should (anl-all-calls-answered-p (anl-messages server 0))))
     (should (equal (ordo-session-stop-reason s) "end_turn"))
-    ;; The repair is logged, so a later resume needs none.
+    ;; The repair is made at each read, so it is not logged.
     (should (equal (anr-roles (anr-log-lines s))
-                   '("user" "assistant" "tool" "tool" "user" "assistant")))))
+                   '("user" "assistant" "user" "assistant")))))
+
+(ert-deftest anr-a-result-missing-mid-log-is-interrupted ()
+  ;; A log write that failed once leaves a call without its result.
+  (anl-with (s server nil)
+    (ordo-session-end s)
+    (anr-write-log
+     s '(:message (:role "user" :content "read"))
+     '(:message (:role "assistant" :content :null
+                 :tool_calls [(:id "c1" :type "function"
+                               :function (:name "read" :arguments "{\"path\":\"a.el\"}"))]))
+     '(:message (:role "user" :content "next"))
+     '(:message (:role "assistant" :content "ok")))
+    (anr-resume s)
+    (should (equal (plist-get (car (anl-tool-entries s)) :status) "failed"))
+    (anl-turn s "go on")
+    (let ((messages (anl-messages server 0)))
+      (should (equal (mapcar (lambda (m) (plist-get m :role)) messages)
+                     '("system" "user" "assistant" "tool" "user" "assistant" "user")))
+      (should (equal (cdr (car (anl-tool-results messages))) ordo-native--interrupted))
+      (should (anl-all-calls-answered-p messages)))))
+
+(ert-deftest anr-the-log-is-private ()
+  (anl-with (s _server nil)
+    (anl-turn s "hello")
+    (let ((log (ordo-session-native-log s)))
+      (should (= (file-modes log) #o600))
+      (should (= (file-modes (file-name-directory log)) #o700)))))
 
 (ert-deftest anr-a-malformed-line-is-skipped ()
   (anl-with (s _server nil)
