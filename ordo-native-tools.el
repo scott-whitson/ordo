@@ -74,9 +74,12 @@ names that must be given."
 
 ;;;; The permission rule
 ;;
-;; Everything that decides whether a call asks is in this section, and the
-;; symbols are in `ordo-loop-forbidden-symbols' as well, so a proposal can
-;; neither edit them here nor advise or redefine them from another file.
+;; Everything that decides whether a call asks is defined in this section.
+;; Every definition here is in `ordo-loop-forbidden-symbols' as well, with
+;; the helpers that bound a call's run (`ordo-native-tools--check-args',
+;; `ordo-native-tools--timeout', `ordo-native-tools--process'), so a
+;; proposal can neither edit them here nor advise or redefine them from
+;; another file.  A test checks that no definition here is left off.
 
 (define-error 'ordo-native-tools-error "Tool call refused")
 
@@ -149,14 +152,18 @@ For a FILE that does not exist yet, its nearest existing parent decides."
 
 (defun ordo-native-tools-guarded-p (file)
   "Return non-nil when FILE, or what its symlinks lead to, is guarded.
-See `ordo-native-tools-guarded'."
-  (cl-some (lambda (name)
-             (let ((parts (split-string name "/" t)))
-               (or (member (car (last parts)) (plist-get ordo-native-tools-guarded :files))
-                   (cl-intersection (butlast parts)
-                                    (plist-get ordo-native-tools-guarded :directories)
-                                    :test #'equal))))
-           (list file (ordo-native-tools--true file))))
+See `ordo-native-tools-guarded'.  Names match in any case, because a
+case-insensitive file system (drvfs, macOS) writes .GIT/config to
+.git/config.  A guarded directory name is guarded as the last component
+too: in a worktree or a submodule `.git' is a file that tells git where
+the repository is."
+  (let ((dirs (plist-get ordo-native-tools-guarded :directories))
+        (files (plist-get ordo-native-tools-guarded :files)))
+    (cl-some (lambda (name)
+               (let ((parts (split-string (downcase name) "/" t)))
+                 (or (member (car (last parts)) (append files dirs))
+                     (cl-intersection (butlast parts) dirs :test #'equal))))
+             (list file (ordo-native-tools--true file)))))
 
 (defun ordo-native-tools-paths (tool args)
   "Return the paths a call of TOOL with ARGS touches, as given.

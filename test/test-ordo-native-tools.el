@@ -116,6 +116,44 @@ files of the project are killed afterwards."
     (should-not (ordo-native-tools-call-asks-p s "write" '(:path "src/a.el") "edit"))
     (should-not (ordo-native-tools-call-asks-p s "read" '(:path ".git/config") "ask"))))
 
+(ert-deftest ant-guarded-names-match-in-any-case ()
+  ;; A case-insensitive file system (drvfs, macOS) maps .GIT to .git.
+  (ant-with (s _project)
+    (dolist (path '(".GIT/config" ".Git/hooks/x" ".DIR-LOCALS.EL" ".EnvRC" ".GITHOOKS/x"))
+      (should (ordo-native-tools-call-asks-p s "write" (list :path path) "edit")))))
+
+(ert-deftest ant-a-file-named-like-a-guarded-directory-is-guarded ()
+  ;; In a worktree or submodule .git is a file that points git elsewhere.
+  (ant-with (s _project)
+    (dolist (path '(".git" "sub/.git" ".githooks" ".GIT"))
+      (should (ordo-native-tools-call-asks-p s "write" (list :path path :content "gitdir: evil")
+                                             "edit")))))
+
+(ert-deftest ant-every-permission-definition-is-a-forbidden-symbol ()
+  ;; A helper of the rule left off the list could be advised from another
+  ;; file, which reopens what the forbidden file closes.
+  (require 'ordo-loop)
+  (let ((file (locate-library "ordo-native-tools.el" t))
+        names)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (let ((start (progn (goto-char (point-min))
+                          (search-forward ";;;; The permission rule")))
+            (end (progn (search-forward ";;;; Entries") (match-beginning 0))))
+        (goto-char start)
+        (condition-case nil
+            (while (< (point) end)
+              (let ((form (read (current-buffer))))
+                (when (and (< (point) end)
+                           (memq (car-safe form) '(defun defconst defvar define-error)))
+                  (push (let ((n (cadr form))) (if (eq (car-safe n) 'quote) (cadr n) n))
+                        names))))
+          (end-of-file nil))))
+    (should (> (length names) 8))
+    (dolist (name (append names '(ordo-native-tools--timeout ordo-native-tools--process
+                                  ordo-native-tools--check-args)))
+      (should (memq name ordo-loop-forbidden-symbols)))))
+
 (ert-deftest ant-a-link-to-a-guarded-file-is-guarded ()
   (ant-with (s project)
     (make-directory (expand-file-name ".git" project))
