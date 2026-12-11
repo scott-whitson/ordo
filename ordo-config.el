@@ -67,7 +67,8 @@ init file, such as a batch Emacs or a serving daemon, at a file."
     (:session-project-backends . ordo-session-project-backends)
     (:session-mcp-servers . ordo-session-mcp-servers)
     (:session-default-modes . ordo-session-default-modes)
-    (:providers . ordo-session-providers))
+    (:providers . ordo-session-providers)
+    (:global-instructions . ordo-native-global-instructions))
   "Configuration keys that set one variable each, verbatim.
 `:embedding' is not here: it is a description of a provider, which
 `ordo-config--provider' turns into the struct `ordo-embeddings-provider'
@@ -168,6 +169,7 @@ instead of surfacing later as a query that matches nothing or a
                         value)))
         (:session-default-backend (stringp value))
         (:providers (ordo-config--check-providers value))
+        (:global-instructions (and (stringp value) (not (string-empty-p value))))
         ((or :session-project-backends :session-default-modes)
          (and (listp value)
               (cl-every (lambda (cell)

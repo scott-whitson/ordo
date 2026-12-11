@@ -213,6 +213,14 @@ variable set after ordo loads replaces the file's."
       (should (equal (alist-get 'ordo-session-providers (ordo-config-read file))
                      providers)))))
 
+(ert-deftest acf-global-instructions-set-their-variable ()
+  (acf-with-file "(:global-instructions \"/rules.md\")"
+    (should (equal (alist-get 'ordo-native-global-instructions (ordo-config-read file))
+                   "/rules.md")))
+  (dolist (bad '("\"\"" "rules"))
+    (acf-with-file (format "(:global-instructions %s)" bad)
+      (should-error (ordo-config-read file)))))
+
 (ert-deftest acf-a-literal-provider-key-is-refused ()
   (acf-with-file "(:providers ((\"or\" :url \"https://x/v1\" :key \"sk-123\")))"
     (let ((msg (error-message-string (should-error (ordo-config-read file)))))

@@ -1,6 +1,6 @@
 # Native loop, part 1: the port record
 
-Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 7 built on branch `native-loop` (commits in the table below); tasks 8 to 12 to do.
+Date: 2026-12-10. Status: tasks 1 to 3 ported and tasks 4 to 8 built on branch `native-loop` (commits in the table below); tasks 9 to 12 to do.
 
 Before ordo was renamed from ARC, the branch `feat/native-loop` on rafik
 (`~/projects/ordo`, never pushed) held the design and a 12-task plan for the
@@ -82,7 +82,7 @@ and its last line is the result to report.
 | 5 | The six tools, and the forbidden target | Done in the commit `feat(native): read, write, edit, shell, grep and find` |
 | 6 | Tool calls in the turn: permissions, cancel and steering | Done in the commit `feat(native): tool calls with permissions by mode, cancel and steering` |
 | 7 | The message log, resume, and the log's move with the transcript | Done in the commit `feat(native): a message log per session, and resume from it` |
-| 8 | Instructions, and the window | To do |
+| 8 | Instructions, and the window | Done in the commit `feat(native): ordo's system prompt with the global and project instructions` |
 | 9 | Compaction | To do |
 | 10 | Native crew members | To do |
 | 11 | Native scenarios in the chat goldens | To do |
@@ -916,7 +916,7 @@ Port (2026-12-10): `ordo-native-global-instructions` is a new `defcustom`, so it
 - Produces: `(ordo-native-context-estimate X)` returns `(ceiling (length (json-serialize X)) 3)`.
 - Produces: `(ordo-native--fixed-size S)` returns the estimate of the system message plus the tool definitions.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `acf-global-instructions-set-their-variable`.
   - `anl-the-system-prompt-has-ordo-global-then-project`: with a global file holding `GLOBAL` and the project's `AGENTS.md` holding `PROJECT`, the system message contains ordo's prompt, `GLOBAL` and `PROJECT` in that order.
   - `anl-agents-md-wins-over-claude-md`: with both present, only the `AGENTS.md` text appears.
@@ -925,13 +925,22 @@ Port (2026-12-10): `ordo-native-global-instructions` is a new `defcustom`, so it
   - `anl-the-window-comes-from-the-server`: `:props (:n_ctx 4096)` gives `:size 4096` in the usage summary after a turn. With no props, it is 8192.
   - `anx-the-estimate-grows-with-the-text`: the estimate of a 300-character message is at least 100.
 
-- [ ] **Step 2: Run** the three suites. Expected: FAIL.
+- [x] **Step 2: Run** the three suites. Expected: FAIL.
 
-- [ ] **Step 3: Implement.** Build the system message at start and at resume, never from the log, so an edited `AGENTS.md` applies on the next resume. Check the fixed part before each request.
+- [x] **Step 3: Implement.** Build the system message at start and at resume, never from the log, so an edited `AGENTS.md` applies on the next resume. Check the fixed part before each request.
 
-- [ ] **Step 4: Run** the three suites, then `bash test/run.sh`. Expected: PASS, then exit 0.
+- [x] **Step 4: Run** the three suites, then `bash test/run.sh`. Expected: PASS, then exit 0.
 
-- [ ] **Step 5: Commit** `feat(native): ordo's system prompt with the global and project instructions`.
+- [x] **Step 5: Commit** `feat(native): ordo's system prompt with the global and project instructions`.
+
+What the build settled (2026-12-11):
+
+- `ordo-native-global-instructions` is defined in `ordo-native.el`. `ordo-config-load` binds it before the file loads, and the `defcustom` keeps that value, as for every other key. `:global-instructions` must be a non-empty string; the file itself is read at each start and resume, and a missing one is skipped.
+- `ordo-native--prompt` is a format string with the project's path. Each instruction file comes under `# Instructions from FILE`, with FILE abbreviated (`~/...`). A file that is missing, unreadable or a directory is left out. AGENTS.md wins over CLAUDE.md; an empty AGENTS.md still wins.
+- The system message is built in `ordo-native--open`, so at start and resume, and it is still never logged.
+- **Ruling: the fit check uses the window known when the request is made** (builder, 2026-12-11). The window comes from `:context`, else `/props`, which is asked at start without waiting. Until `/props` answers, the default of 8,192 applies, so a first prompt sent within moments of a start on a small llama.cpp window is checked against 8,192. The tests wait for the window. Waiting at start would make every start on a provider without `/props` wait for its 404.
+- The check runs before every request of a turn, the ones after tool results included. A stop goes through `ordo-native--failed` with code `context`: the turn ends with stop reason `error`, the session is `idle`, and steering text is kept. Only the notice's text differs, which names the tokens needed and the window.
+- `anl-the-window-comes-from-the-server` passed before any change: Task 3 already took the window from `/props` into `:size`. `anl-missing-instruction-files-are-skipped` passed too, because the placeholder prompt read no file. Both stay as guards.
 
 ---
 

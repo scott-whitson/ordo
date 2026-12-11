@@ -1055,5 +1055,86 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (equal (plist-get (ordo-session-modes s) :currentModeId) "edit"))
       (should-not (ordo-native-tools--always s)))))
 
+;;;; Instructions, and the window (Task 8)
+
+(defun ani-write (file text)
+  "Write TEXT to FILE."
+  (with-temp-file file (insert text)))
+
+(defun ani-system (server)
+  "Return the system message text of SERVER's first chat request."
+  (plist-get (car (anl-messages server 0)) :content))
+
+(defmacro ani-with-global (spec &rest body)
+  "Run BODY with `ordo-native-global-instructions' a temp file, as SPEC (VAR TEXT)."
+  (declare (indent 1))
+  `(let* ((,(car spec) (make-temp-file "ordo-global" nil ".md" ,(cadr spec)))
+          (ordo-native-global-instructions ,(car spec)))
+     (unwind-protect (progn ,@body) (delete-file ,(car spec)))))
+
+(ert-deftest anl-the-system-prompt-has-ordo-global-then-project ()
+  (ani-with-global (global "GLOBAL rules")
+    (anl-with (s server nil)
+      (ani-write (expand-file-name "AGENTS.md" fake-openai-project) "PROJECT rules")
+      ;; Built at start and at resume, so a new AGENTS.md waits for a resume.
+      (ordo-session-end s)
+      (ordo-backend-resume (ordo-session-backend s) s)
+      (anl-idle s)
+      (anl-turn s "hello")
+      (let* ((text (ani-system server))
+             (ordo (string-search "coding agent" text))
+             (g (string-search "GLOBAL rules" text))
+             (p (string-search "PROJECT rules" text)))
+        (should (and ordo g p (< ordo g p)))
+        (should (string-search fake-openai-project text))
+        (should (string-search (abbreviate-file-name global) text))
+        (should (string-search "AGENTS.md" text)))
+      ;; The system message is rebuilt, never logged.
+      (should-not (member "system" (anr-roles (anr-log-lines s)))))))
+
+(ert-deftest anl-agents-md-wins-over-claude-md ()
+  (anl-with (s server nil)
+    (ani-write (expand-file-name "AGENTS.md" fake-openai-project) "FROM AGENTS")
+    (ani-write (expand-file-name "CLAUDE.md" fake-openai-project) "FROM CLAUDE")
+    (should (string-search "FROM AGENTS" (ordo-native-system-prompt s)))
+    (should-not (string-search "FROM CLAUDE" (ordo-native-system-prompt s)))
+    (delete-file (expand-file-name "AGENTS.md" fake-openai-project))
+    (should (string-search "FROM CLAUDE" (ordo-native-system-prompt s)))
+    (ignore server)))
+
+(ert-deftest anl-missing-instruction-files-are-skipped ()
+  (let ((ordo-native-global-instructions "/nonexistent/ordo-rules.md"))
+    (anl-with (s server nil)
+      (anl-turn s "hello")
+      (let ((text (ani-system server)))
+        (should (string-search "coding agent" text))
+        (should-not (string-search "ordo-rules" text))
+        (should-not (string-search "Instructions from" text))))))
+
+(ert-deftest anl-instructions-that-do-not-fit-stop-the-turn ()
+  (ani-with-global (_global (make-string 4000 ?x))
+    (anl-with (s server '(:props (:n_ctx 500)))
+      (ordo-test-wait-until (lambda () (eql 500 (ordo-native--state s :window))))
+      ;; The turn ends before any request, so it is never seen working.
+      (ordo-session-send s "hello")
+      (should-not (fake-openai-requests server))
+      (let ((notice (ordo-session-last-entry s 'notice)))
+        (should (plist-get notice :error))
+        (should (string-match-p
+                 "instructions and tools alone need [0-9]+ tokens of a 500-token window"
+                 (plist-get notice :text))))
+      (should (eq (ordo-session-status s) 'idle))
+      (should (equal (ordo-session-stop-reason s) "error")))))
+
+(ert-deftest anl-the-window-comes-from-the-server ()
+  (let ((reply '((:text "a") (:usage (:prompt_tokens 1 :completion_tokens 1)) (:finish "stop"))))
+    (anl-with (s _server `(:props (:n_ctx 4096) :replies (,reply)))
+      (ordo-test-wait-until (lambda () (eql 4096 (ordo-native--state s :window))))
+      (anl-turn s "hello")
+      (should (= 4096 (plist-get (ordo-session-usage-summary s) :size))))
+    (anl-with (s _server `(:replies (,reply)))
+      (anl-turn s "hello")
+      (should (= 8192 (plist-get (ordo-session-usage-summary s) :size))))))
+
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

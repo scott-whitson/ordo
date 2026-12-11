@@ -29,6 +29,7 @@
 (require 'ordo-session)
 (require 'ordo-native-api)
 (require 'ordo-native-tools)
+(require 'ordo-native-context)
 
 (cl-defstruct ordo-native-backend
   "A native session backend.  NAME is the provider's name."
@@ -46,9 +47,37 @@ call id of the turn to its tool entry's id."
 A reply past it gets its calls answered \"not run\" and the turn ends
 with stop reason `max_turn_requests', so a model cannot loop forever.")
 
-(defconst ordo-native--system-prompt
-  "You are a coding agent working in a software project."
-  "The system message.  A placeholder until instructions are loaded.")
+(defcustom ordo-native-global-instructions nil
+  "A file whose text every native session's system message carries, or nil.
+It is the person's own rules for coding agents, read at each session
+start and resume, after ordo's own prompt and before the project's
+AGENTS.md.  The configuration key `:global-instructions' sets it."
+  :type '(choice (const :tag "None" nil) file) :group 'ordo)
+
+(defconst ordo-native--prompt
+  "You are a coding agent that ordo runs inside Emacs.  You work in the \
+project at %s, for the person at the keyboard.
+
+You have six tools.  Paths are relative to the project unless absolute.
+- read: read a file, or a range of its lines; lines come numbered.
+- write: create a file, or replace one whole.
+- edit: replace one exact string in a file.  It fails when the string is \
+absent or appears more than once, so quote enough to make it unique.
+- shell: run a command in the project directory, with a time limit; you \
+get its output and exit code.
+- grep: search file contents in the project.
+- find: list the project's files that match a glob.
+
+Rules for editing:
+- Read a file before you change it, and use edit, not write, for a file \
+that exists.
+- Make the smallest change that does what was asked.
+- A tool may ask the person first.  A call they deny is their answer: do \
+not repeat it, ask them instead.
+- Touching a path outside the project always asks; stay inside unless \
+the task needs otherwise.
+- When you finish, say what you changed and what you did not do."
+  "Ordo's own part of the system message.  %s is the project's path.")
 
 (defconst ordo-native--default-window 8192
   "The context window in tokens when the provider reports none.")
@@ -147,7 +176,10 @@ and before the session is ready, to load an earlier conversation."
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
-      (ordo-native--put s :messages (list (list :role "system" :content ordo-native--system-prompt)))
+      ;; Built at each start and resume, never logged, so an edited
+      ;; AGENTS.md applies at the next resume.
+      (ordo-native--put s :messages (list (list :role "system"
+                                                :content (ordo-native-system-prompt s))))
       (ordo-native--put s :window ordo-native--default-window)
       ;; A bad key file signals here; the first prompt reports it.
       (ignore-errors
@@ -183,6 +215,36 @@ A key file that cannot be read counts as a failed fetch."
   (condition-case nil
       (ordo-native-api-models provider callback)
     (error (funcall callback nil))))
+
+(defun ordo-native--instructions (file)
+  "Return FILE's text under a heading that names it, or nil.
+A FILE that is nil, missing, a directory or unreadable gives nil."
+  (when (and file (file-regular-p file) (file-readable-p file))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (format "# Instructions from %s\n\n%s"
+              (abbreviate-file-name (expand-file-name file))
+              (string-trim (buffer-string))))))
+
+(defun ordo-native-system-prompt (s)
+  "Return the text of session S's system message.
+It is ordo's own prompt (`ordo-native--prompt'), then the text of
+`ordo-native-global-instructions', then the project's AGENTS.md, else
+its CLAUDE.md, each under a heading that names its file.  A file that
+cannot be read is left out."
+  (let ((project (ordo-session-project s)))
+    (string-join
+     (delq nil (list (format ordo-native--prompt project)
+                     (ordo-native--instructions ordo-native-global-instructions)
+                     (or (ordo-native--instructions (expand-file-name "AGENTS.md" project))
+                         (ordo-native--instructions (expand-file-name "CLAUDE.md" project)))))
+     "\n\n")))
+
+(defun ordo-native--fixed-size (s)
+  "Return the estimated tokens of session S's system message and tool definitions.
+They go in every request and are never trimmed."
+  (+ (ordo-native-context-estimate (car (ordo-native--state s :messages)))
+     (ordo-native-context-estimate (vconcat (ordo-native-tools-definitions)))))
 
 ;;;; Modes and options
 
@@ -277,15 +339,16 @@ A request still running is cancelled."
     (ordo-native--append s (list :role "assistant" :content text)))
   (ordo-native--put s :turn nil))
 
-(defun ordo-native--failed (s err)
-  "End session S's turn on ERR, a (:code :message :partial) plist."
+(defun ordo-native--failed (s err &optional text)
+  "End session S's turn on ERR, a (:code :message :partial) plist.
+TEXT is the notice's text; it defaults to saying the request failed."
   (let ((message (plist-get err :message)))
     (ordo-native--close-turn s (plist-get (plist-get err :partial) :content))
     (ordo-native--keep-steer s)
     (ordo-native--usage s (plist-get (plist-get err :partial) :usage))
     (ordo-session-add-entry
      s (list :type 'notice
-             :text (format "The model request failed: %s" message)
+             :text (or text (format "The model request failed: %s" message))
              :error (list :code (plist-get err :code) :message message)))
     (ordo-session-turn-ended s "error")))
 
@@ -306,27 +369,33 @@ A request still running is cancelled."
   "Run one model request for session S's current turn.
 Steering text waiting since the last request goes in first, as user
 messages."
-  (let ((turn (ordo-native--state s :turn)))
+  (let ((turn (ordo-native--state s :turn))
+        (fixed (ordo-native--fixed-size s))
+        (window (ordo-native--state s :window)))
     (ordo-native--keep-steer s)
     (setf (ordo-native--turn-parts turn) nil)
-    (condition-case err
-        (ordo-native--put
-         s :request
-         (ordo-native-api-chat
-          (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
-          (ordo-native--request-body s (ordo-native--state s :messages)
-                                     (ordo-native-tools-definitions))
-          :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
-          :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
-          :on-done (ordo-native--live
-                    s turn (lambda (reply)
-                             (condition-case err (ordo-native--replied s turn reply)
-                               (error (ordo-native--internal-error s turn err)))))
-          :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
-      ;; A request that cannot start, such as one whose key file is
-      ;; missing, fails the turn as a failed request does.
-      (error (ordo-native--failed
-              s (list :code 'error :message (error-message-string err)))))))
+    (if (> fixed (* 0.8 window))
+        (let ((text (format "The instructions and tools alone need %d tokens of a %d-token window; shorten the instructions or use a model with a larger window."
+                            fixed window)))
+          (ordo-native--failed s (list :code 'context :message text) text))
+      (condition-case err
+          (ordo-native--put
+           s :request
+           (ordo-native-api-chat
+            (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
+            (ordo-native--request-body s (ordo-native--state s :messages)
+                                       (ordo-native-tools-definitions))
+            :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
+            :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
+            :on-done (ordo-native--live
+                      s turn (lambda (reply)
+                               (condition-case err (ordo-native--replied s turn reply)
+                                 (error (ordo-native--internal-error s turn err)))))
+            :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
+        ;; A request that cannot start, such as one whose key file is
+        ;; missing, fails the turn as a failed request does.
+        (error (ordo-native--failed
+                s (list :code 'error :message (error-message-string err))))))))
 
 (defun ordo-native--replied (s turn reply)
   "Act on REPLY, the model's whole answer in session S's TURN.
@@ -613,20 +682,20 @@ so a compaction's count still matches."
                     (push m history)))
                 (setq open nil)))
       (when (file-readable-p file)
-	(with-temp-buffer
+        (with-temp-buffer
           (let ((coding-system-for-read 'utf-8-unix))
             (insert-file-contents file))
           (dolist (line (split-string (buffer-string) "\n" t))
             (let* ((record (ignore-errors
                              (json-parse-string line :object-type 'plist
-						:null-object :null :false-object :false)))
+                                                :null-object :null :false-object :false)))
                    (record (and (consp record) record))
                    (message (plist-get record :message))
                    (n (plist-get record :compact))
                    (role (and (consp message) (plist-get message :role))))
               (cond ((stringp role)
                      (if (equal role "tool")
-			 (setq open (delete (plist-get message :tool_call_id) open))
+                         (setq open (delete (plist-get message :tool_call_id) open))
                        (close-calls))
                      (push record records)
                      (push message history)

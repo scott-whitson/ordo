@@ -342,6 +342,19 @@ provider of that name would hide the agent. ~ordo-session-providers~
 is a new ~defcustom~, so an Emacs that loaded ordo before it existed needs a
 restart before the key is read.
 
+A native session's system message is ordo's own prompt (the tools and the
+rules for editing, with the project's path), then the file named by
+~:global-instructions~ (variable ~ordo-native-global-instructions~, a file
+name), then the project's ~AGENTS.md~, else its ~CLAUDE.md~. Each file comes
+under a heading naming it, and a file that cannot be read is left out. It is
+built when a session starts and again when it resumes, so an edited
+~AGENTS.md~ applies at the next resume. When the system message and the tool
+definitions alone pass 80 % of the window, at three characters a token, the
+turn stops before any request, with a notice that names the size. Until the
+server has reported its window, 8,192 tokens is assumed.
+~ordo-native-global-instructions~ is a new ~defcustom~, so the
+~:global-instructions~ key needs a restart the first time.
+
 *** When an agent writes a file you have open
 
 An agent can write a file in two ways, and ordo handles both.
