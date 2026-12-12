@@ -1088,17 +1088,17 @@ store themselves."
       (should-error (ordo-session-distill b) :type 'user-error))
     (should-not (ordo-test-backend-methods backend 'prompt))))
 
-(ert-deftest asd-distill-refuses-a-native-session ()
+(ert-deftest asd-a-native-session-is-distilled-like-any-other ()
+  "Part 1 refused a native session, which had no MCP tools; part 2 gives
+it unidex, so `m' asks to confirm like anywhere else."
   (let* ((ordo-session--registry (make-hash-table :test #'equal))
          (ordo-session-events-functions nil)
          (ordo-session--distilling (make-hash-table :test #'eq))
          (s (ordo-session-create (make-ordo-native-backend :name "gonk") "/p/" "n")))
     (setf (ordo-session-status s) 'idle)
-    (cl-letf (((symbol-function 'y-or-n-p)
-               (lambda (&rest _) (ert-fail "asked to confirm"))))
-      (should (string-match-p "part 2"
-                              (cadr (should-error (ordo-session-distill s)
-                                                  :type 'user-error)))))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+      (should (condition-case nil (progn (ordo-session-distill s) t)
+                (user-error nil))))
     (should-not (gethash s ordo-session--distilling))))
 
 (ert-deftest asd-the-prompt-names-the-archive-path ()

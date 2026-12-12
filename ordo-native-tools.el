@@ -32,6 +32,7 @@
 (require 'subr-x)
 (require 'ordo-session)
 (require 'ordo-acp-fs)
+(require 'ordo-native-mcp)
 
 ;; The crew is not required: a session is a crew member only once
 ;; ordo-crew.el, which loads ordo-crew-rpc.el, has started it.
@@ -62,11 +63,24 @@ names that must be given."
 
 (defun ordo-native-tools-definitions (&optional session)
   "Return the six tools as OpenAI tool definitions, in a list.
-For SESSION, when it is a crew member, the crew tools follow them."
+For SESSION, when it is a crew member, the crew tools follow them, and
+the tools of its MCP servers come last."
   (append
    (ordo-native-tools--six)
    (and session (ordo-native-tools-crew-identity session)
-        (ordo-native-tools--crew-definitions))))
+        (ordo-native-tools--crew-definitions))
+   (and session (ordo-native-mcp-definitions session))))
+
+(defconst ordo-native-tools-mcp-prefix "mcp__"
+  "The prefix an MCP server's tool is offered under.
+`ordo-native-mcp--full-name' builds one, and `ordo-native-mcp-call'
+resolves it back to the server's own name.")
+
+(defun ordo-native-tools-mcp-p (tool)
+  "Return non-nil when TOOL is a name an MCP server's tool is offered as.
+The name is only a name: whether the session has that tool is decided
+when the call runs, which answers an unknown one with an error result."
+  (and (stringp tool) (string-prefix-p ordo-native-tools-mcp-prefix tool)))
 
 (defun ordo-native-tools--six ()
   "Return the six tools as OpenAI tool definitions, in a list."
@@ -244,8 +258,10 @@ names none."
 OUTSIDE non-nil means the call touches a path outside the project, which
 asks in every mode.  GUARDED non-nil means a write or edit of a guarded
 path (`ordo-native-tools-guarded'), which asks in every mode but Auto.
-The crew tools of `ordo-native-tools-crew-tools' never ask.  An unknown
-mode asks like `ask'."
+The crew tools of `ordo-native-tools-crew-tools' never ask, and a
+`shell' command and an MCP tool follow the same rule as each other, for
+the same reason: what they run can do anything their program can.  An
+unknown mode asks like `ask'."
   (cond
    ((member tool ordo-native-tools-crew-tools) nil)
    (outside t)
@@ -253,6 +269,9 @@ mode asks like `ask'."
    ((member tool '("write" "edit"))
     (if guarded (not (equal mode "auto")) (not (member mode '("edit" "auto")))))
    ((equal tool "shell") (not (equal mode "auto")))
+   ;; An MCP tool can do anything its server can, so it follows the shell
+   ;; rule; `ordo-native-tools-call-asks-p' exempts a trusted server.
+   ((ordo-native-tools-mcp-p tool) (not (equal mode "auto")))
    (t t)))
 
 (defun ordo-native-tools--exposure (session tool args)
@@ -275,12 +294,21 @@ counts as both outside and guarded."
 It resolves the call's paths and applies `ordo-native-tools-asks-p'.  A
 call whose paths cannot be resolved, a remote one say, does not ask:
 `ordo-native-tools-run' answers it with an error and touches nothing.
-Any other error asks: the rule fails closed."
-  (condition-case nil
-      (let ((exposure (ordo-native-tools--exposure session tool args)))
-        (ordo-native-tools-asks-p tool mode (car exposure) (cdr exposure)))
-    (ordo-native-tools-error nil)
-    (error t)))
+Any other error asks: the rule fails closed.
+
+An MCP tool of a trusted server does not ask in any mode, ask included
+(Scott, 2026-12-11), because automatic remembering would otherwise stop
+for a question on every memory.  Only a server the configuration marks
+`:trust t' is trusted, and only its own tools are: a name it does not
+offer asks, so the answer can only ever skip a question."
+  (cond
+   ((ordo-native-mcp-trusted-p session tool) nil)
+   (t
+    (condition-case nil
+        (let ((exposure (ordo-native-tools--exposure session tool args)))
+          (ordo-native-tools-asks-p tool mode (car exposure) (cdr exposure)))
+      (ordo-native-tools-error nil)
+      (error t)))))
 
 (defun ordo-native-tools-always-covers-p (session tool args)
   "Return non-nil when an `always' answer may cover SESSION's call of TOOL.
@@ -331,11 +359,12 @@ VALUE is the model's own output, which may be of any length."
 (defun ordo-native-tools-parse (call)
   "Return (TOOL . ARGS) for CALL, a reply's (:id ID :name NAME :arguments JSON).
 ARGS is the arguments object as a plist.  Signal `ordo-native-tools-error'
-for a NAME that is neither one of the six tools nor a crew tool, and for
-arguments that are not a JSON object."
+for a NAME that is none of the six tools, a crew tool or an MCP tool's
+offered name, and for arguments that are not a JSON object."
   (let ((name (plist-get call :name)))
     (unless (or (member name (ordo-native-tools--names))
-                (member name ordo-native-tools-crew-tools))
+                (member name ordo-native-tools-crew-tools)
+                (ordo-native-tools-mcp-p name))
       (signal 'ordo-native-tools-error
               (list (format "Unknown tool %s; the tools are %s"
                             (ordo-native-tools--echo name) (string-join (ordo-native-tools--names) ", ")))))
@@ -499,6 +528,7 @@ The kinds and `:rawInput' are ACP's, so the chat buffer draws them as it
 draws a Claude tool call."
   (let ((path (plist-get args :path)))
     (list :title (pcase tool
+                   ((pred ordo-native-tools-mcp-p) tool)
                    ("read" (format "Read %s" path))
                    ("write" (format "Write %s" path))
                    ("edit" (format "Edit %s" path))
@@ -722,38 +752,44 @@ relative to SESSION's project.  `.git' is skipped."
     (ordo-native-tools--result (if hits (string-join (sort hits #'string<) "\n") "No files.")
                                nil limit)))
 
-(defun ordo-native-tools--check-args (tool args)
+(defun ordo-native-tools--check-args (session tool args)
   "Signal `ordo-native-tools-error' unless ARGS fit TOOL's definition.
-Each required argument must be a string, and so must an optional `path'
-or `glob' that is given; `offset' and `limit' must be integers."
-  (let ((def (cl-find tool (ordo-native-tools-definitions)
+The definitions are SESSION's, so an MCP tool of one of its servers is
+found too.  Each required argument must be a string, and so must an
+optional `path' or `glob' that is given; `offset' and `limit' must be
+integers.  An MCP tool's own schema is not applied here: its server
+checks its arguments and answers with an error result when they are
+wrong, and its schema may require what is not a string."
+  (let ((def (cl-find tool (ordo-native-tools-definitions session)
                       :key (lambda (d) (plist-get (plist-get d :function) :name))
                       :test #'equal)))
     (unless def
       (signal 'ordo-native-tools-error (list (format "No tool named %s" tool))))
-    (dolist (name (append (plist-get (plist-get (plist-get def :function) :parameters) :required)
-                          nil))
-      (unless (stringp (plist-get args (intern (concat ":" name))))
-        (signal 'ordo-native-tools-error (list (format "%s needs %s as a string" tool name)))))
-    (dolist (key '(:path :glob))
-      (unless (or (null (plist-get args key)) (stringp (plist-get args key)))
-        (signal 'ordo-native-tools-error (list (format "%s must be a string" key)))))
-    (dolist (key '(:offset :limit))
-      (unless (or (null (plist-get args key)) (integerp (plist-get args key)))
-        (signal 'ordo-native-tools-error (list (format "%s must be an integer" key)))))))
+    (unless (ordo-native-tools-mcp-p tool)
+      (dolist (name (append (plist-get (plist-get (plist-get def :function) :parameters) :required)
+                            nil))
+        (unless (stringp (plist-get args (intern (concat ":" name))))
+          (signal 'ordo-native-tools-error (list (format "%s needs %s as a string" tool name)))))
+      (dolist (key '(:path :glob))
+        (unless (or (null (plist-get args key)) (stringp (plist-get args key)))
+          (signal 'ordo-native-tools-error (list (format "%s must be a string" key)))))
+      (dolist (key '(:offset :limit))
+        (unless (or (null (plist-get args key)) (integerp (plist-get args key)))
+          (signal 'ordo-native-tools-error (list (format "%s must be an integer" key))))))))
 
 (defun ordo-native-tools-run (session tool args limit done)
   "Run TOOL with ARGS for SESSION, and call DONE once with its result.
 The result is (:text STRING :failed BOOL :content ITEMS), with TEXT cut
 to LIMIT characters.  Return the process for `shell', `grep' and `find'
-when one runs, else nil.  The caller has checked the permission.
+when one runs, else nil; an MCP call has none, and calls DONE from its
+server's own answer.  The caller has checked the permission.
 Malformed arguments, an unknown tool and a remote path are an error
 result, never a Lisp error.  An error raised after DONE was called comes
 from DONE's own work, so it is passed on and DONE is not called again."
   (let ((called nil))
     (condition-case err
         (progn
-          (ordo-native-tools--check-args tool args)
+          (ordo-native-tools--check-args session tool args)
           (ordo-native-tools--run session tool args limit
                                   (lambda (result) (setq called t) (funcall done result))))
       (error
@@ -771,6 +807,12 @@ from DONE's own work, so it is passed on and DONE is not called again."
          (file (and path (ordo-native-tools-resolve session path)))
          (rg (ordo-native-tools--rg)))
     (pcase tool
+      ((pred ordo-native-tools-mcp-p)
+       (ordo-native-mcp-call
+        session tool args
+        (lambda (result)
+          (funcall done (ordo-native-tools--result (car result) (cdr result) limit))))
+       nil)
       ("read" (funcall done (ordo-native-tools--read file args limit)) nil)
       ("write"
        (ordo-native-tools--write session file (ordo-native-tools--old-text file)

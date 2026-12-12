@@ -44,10 +44,17 @@
 
 (defcustom ordo-session-mcp-servers
   '((:name "ordo" :command "ordo" :args ("mcp") :env (("ORDO_SOCKET" . "ordo"))))
-  "MCP servers every new ACP session offers its agent.
+  "MCP servers every new session offers its agent.
 Each element is a plist (:name STRING :command STRING :args (STRING...)
-:env ((NAME . VALUE)...)).  The default gives the agent ordo's own search
-tools; `ordo' must be on PATH.
+:env ((NAME . VALUE)...) :trust BOOL).  The default gives the agent
+ordo's own search tools; `ordo' must be on PATH.
+
+A Claude or pi session hands the list to its agent, which starts the
+servers; a native session starts them itself (ordo-native-mcp.el).  A
+server marked `:trust t' has its tools run without asking in every mode,
+ask included, so only a server whose tools write to something of the
+person's own rather than to his files should carry it (Scott,
+2026-12-11).
 
 A server that cannot start here is left out of the session rather than
 handed to the agent to fail on: its command must be on PATH, and an

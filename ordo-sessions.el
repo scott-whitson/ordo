@@ -41,8 +41,6 @@
 (require 'cl-lib)
 (require 'subr-x)
 
-(declare-function ordo-native-backend-p "ordo-native" (object))
-
 (defun ordo-session--root (dir)
   "Return DIR as an absolute directory name with a trailing slash."
   (file-name-as-directory (expand-file-name dir)))
@@ -603,10 +601,6 @@ fails or is cancelled archives nothing."
                            (bound-and-true-p ordo-chat--session))
                          (user-error "No session here"))))
   (let ((title (ordo-session-title session)))
-    (when (and (featurep 'ordo-native)
-               (ordo-native-backend-p (ordo-session-backend session)))
-      (user-error "Session %s is native, and distill needs MCP, which native sessions get in part 2"
-                  title))
     (when (memq (ordo-session-status session) '(working needs-you))
       (user-error "Session %s is busy; distill it once its turn is over" title))
     (when (gethash session ordo-session--distilling)

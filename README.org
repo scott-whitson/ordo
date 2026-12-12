@@ -307,6 +307,18 @@ environment variables whose names end in ~_KEY~ or ~_PAT~ or contain
 ~SECRET~, ~TOKEN~, ~PASSW~ or ~CREDENTIAL~, in any case. Cancel kills a running tool, and
 steering while a prompt is open denies it and sends the steer text next. A
 turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
+
+A native session also starts the MCP servers in ~:session-mcp-servers~, the
+same list Claude and pi sessions are handed, and offers their tools beside the
+six as ~mcp__<server>__<tool>~. Only ~initialize~, ~tools/list~ and
+~tools/call~ are used. A server that cannot start, or that does not list its
+tools within ten seconds, is left out for that session with one notice. An MCP
+tool follows the shell rule; a server entry carrying ~:trust t~ has its tools
+run without asking in every mode, ask included, which is what lets a session
+remember without stopping for a question. When a server is named ~unidex~, the
+session recalls the project's beliefs at its start, and up to two that match
+each prompt, sent with that request alone and never stored; its system message
+tells the agent to call ~unidex_remember~ as it goes.
 The thinking level (~C-c C-t~) is ~off~, ~low~, ~medium~ (the default) or
 ~high~. Every request carries it in two forms, OpenRouter's ~reasoning~ and
 llama.cpp's ~chat_template_kwargs.enable_thinking~; ~off~ turns thinking off
@@ -324,8 +336,8 @@ offers the saved model. It starts in the ~:session-default-modes~ mode, and an
 crash left without a result gets the result "interrupted". A session with no
 log resumes with a notice and no history, and a transcript picked up with
 neither a row nor a log opens read-only. ~d~ moves the log with the
-transcript, into ~.native/~ beside it. ~m~ (distill) refuses a native session
-until part 2 adds the MCP client. A resumed ACP session asks its agent for the saved model.
+transcript, into ~.native/~ beside it. ~m~ (distill) works on a native session
+as it does on any other. A resumed ACP session asks its agent for the saved model.
 A model the server no longer lists is replaced by its first, with a notice.
 Each entry is a name, a ~:url~, and optionally a ~:key~,
 ~:models~ and ~:context~:

@@ -186,7 +186,8 @@ variable set after ordo loads replaces the file's."
   (acf-with-file "(:session-backends ((\"pi\" \"pi-bolt\" \"--acp\") (\"x\" \"x-agent\"))
  :session-default-backend \"x\"
  :session-project-backends ((\"/p/\" . \"x\"))
- :session-mcp-servers ((:name \"ordo\" :command \"ordo\" :args (\"mcp\")))
+ :session-mcp-servers ((:name \"ordo\" :command \"ordo\" :args (\"mcp\"))
+                      (:name \"unidex\" :command \"unidex\" :args (\"mcp\") :trust t))
  :session-default-modes ((\"claude\" . \"auto\")))"
     (let ((settings (ordo-config-read file)))
       (should (equal (alist-get 'ordo-session-default-modes settings) '(("claude" . "auto"))))
@@ -197,7 +198,17 @@ variable set after ordo loads replaces the file's."
                      '(("/p/" . "x"))))
       (should (equal (plist-get (car (alist-get 'ordo-session-mcp-servers settings))
                                 :name)
-                     "ordo")))))
+                     "ordo"))
+      ;; `:trust' is accepted, and survives the read: it is what lets a
+      ;; server's tools skip the permission question.
+      (should (eq (plist-get (cadr (alist-get 'ordo-session-mcp-servers settings))
+                             :trust)
+                  t)))))
+
+(ert-deftest acf-a-trust-that-is-not-a-boolean-is-refused ()
+  (acf-with-file "(:session-mcp-servers ((:name \"unidex\" :command \"unidex\" :trust \"yes\")))"
+    (let ((err (should-error (ordo-config-read file))))
+      (should (string-match-p ":session-mcp-servers" (error-message-string err))))))
 
 (ert-deftest acf-a-bad-backend-command-is-named ()
   (acf-with-file "(:session-backends ((\"pi\")))"

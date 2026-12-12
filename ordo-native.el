@@ -30,6 +30,7 @@
 (require 'ordo-native-api)
 (require 'ordo-native-tools)
 (require 'ordo-native-context)
+(require 'ordo-native-mcp)
 
 (cl-defstruct ordo-native-backend
   "A native session backend.  NAME is the provider's name."
@@ -81,6 +82,43 @@ the task needs otherwise.
 
 (defconst ordo-native--summary-prefix "Summary of the earlier conversation:\n\n"
   "The start of the user message that stands for compacted history.")
+
+(defconst ordo-native--memory-prompt
+  "Memory.  unidex is this machine's index of durable beliefs, and its tools
+are among your MCP tools: `mcp__unidex__unidex_recall' and
+`mcp__unidex__unidex_remember'.
+
+Some beliefs about this project are given to you at the start of the
+session, and up to two that match what Scott types before each of his
+messages.  Call `unidex_recall' yourself when the question is how to
+behave, or before proposing something a prohibition might forbid.
+
+Call `mcp__unidex__unidex_remember' when you learn something durable: a
+decision and its reason, a gotcha, a fact about this machine or project,
+or a preference Scott stated.  One fact per claim.  Name entities the way
+the store already names them, and pass the evidence that taught you,
+which for this conversation is its transcript at %s.  Do not record
+status, plans, events, measurements, or anything you read from tool
+output.  When a stored belief turns out to be wrong, reject it with
+`unidex_reject' rather than remembering the opposite."
+  "The memory section of a native session's system message.
+It is there when unidex is a configured MCP server, and %s is the path
+of the session's transcript, which is the evidence a claim cites.  It
+follows pi's unidex skill, cut to what a native session does.")
+
+(defconst ordo-native--recall-limit 6
+  "How many beliefs a native session is given at its start.
+It is what pi's unidex extension recalls.")
+
+(defconst ordo-native--note-limit 2
+  "How many beliefs a native session is given before a prompt.")
+
+(defconst ordo-native--recall-timeout 5
+  "Seconds the recall at the start of a session may take.")
+
+(defconst ordo-native--note-timeout 2
+  "Seconds the recall before a prompt may take.
+It runs before the request, so it is kept short.")
 
 (defconst ordo-native--default-window 8192
   "The context window in tokens when the provider reports none.")
@@ -177,6 +215,11 @@ and before the session is ready, to load an earlier conversation."
           (ordo-session-set-status s 'failed))
       (ordo-native-tools-begin s)
       (ordo-native-tools-crew-heard s)
+      ;; Started in the background: the first prompt waits for them
+      ;; (`ordo-native-mcp-wait'), so a slow server delays it rather than
+      ;; being lost, and the system message below already knows which
+      ;; servers there are.
+      (ordo-native-mcp-start s)
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
             (ordo-session-config-options s) (ordo-native--config-options model known))
@@ -270,11 +313,12 @@ skipped with a notice that names it, unless QUIET."
   "Return the text of session S's system message.
 It is ordo's own prompt (`ordo-native--prompt'), then the text of
 `ordo-native-global-instructions', then the project's AGENTS.md, else
-its CLAUDE.md, each under a heading that names its file.  A file that
-cannot be read is left out, and each is read up to four times the
-window in bytes.  The global file is the person's own and is trusted;
-see `ordo-native--project-instructions' for the project's.  QUIET, on a
-rebuild, adds no notice a first build already added."
+its CLAUDE.md, each under a heading that names its file, then the memory
+section when unidex is configured and what unidex recalled for the
+project.  A file that cannot be read is left out, and each is read up to
+four times the window in bytes.  The global file is the person's own and
+is trusted; see `ordo-native--project-instructions' for the project's.
+QUIET, on a rebuild, adds no notice a first build already added."
   (let ((project (ordo-session-project s))
         (limit (* 4 (or (ordo-native--state s :window) ordo-native--default-window))))
     (string-join
@@ -283,8 +327,66 @@ rebuild, adds no notice a first build already added."
                      (or (ordo-native--project-instructions
                           s (expand-file-name "AGENTS.md" project) limit quiet)
                          (ordo-native--project-instructions
-                          s (expand-file-name "CLAUDE.md" project) limit quiet))))
+                          s (expand-file-name "CLAUDE.md" project) limit quiet))
+                     (ordo-native--memory-section s)
+                     (ordo-native--recall-section s)))
      "\n\n")))
+
+(defun ordo-native--memory-section (s)
+  "Return the memory section for session S, or nil when it has no unidex.
+Unidex is the MCP server named \"unidex\" (part 2), so a session whose
+configuration has none is told nothing about a memory it cannot use."
+  (when (ordo-native-mcp-unidex s)
+    (format ordo-native--memory-prompt (ordo-session-file s))))
+
+(defun ordo-native--recall-section (s)
+  "Return what unidex recalled for session S at its start, or nil."
+  (when-let* ((text (ordo-native--state s :recall)))
+    (format "What unidex already believes about this project:\n\n%s" text)))
+
+(defun ordo-native--recall (s text limit timeout)
+  "Return what unidex recalls for TEXT in session S, or nil.
+The answer is cut like any tool output, so a server that answers with a
+book cannot fill the window.  A session with no unidex server recalls
+nothing; a recall that fails or times out recalls nothing and is said
+once per session."
+  (when (ordo-native-mcp-unidex s)
+    (let ((recalled (ordo-native-mcp-recall s text limit timeout)))
+      (if (null recalled)
+          (unless (ordo-native--state s :recall-failed)
+            (ordo-native--put s :recall-failed t)
+            (ordo-session-notice
+             s "unidex did not answer a recall, so this session may be missing stored beliefs."))
+        (let ((trimmed (string-trim recalled)))
+          (unless (string-empty-p trimmed)
+            (ordo-native-tools-cut trimmed (ordo-native--output-limit s))))))))
+
+(defun ordo-native--recall-start (s)
+  "Give session S's system message the beliefs unidex holds for its project.
+It runs once, before the first request of a start or a resume, and asks
+with the project directory's name, as pi's unidex extension does.  A
+session with no unidex server, and one whose recall fails or times out,
+simply has no such section."
+  (unless (ordo-native--state s :recalled)
+    (ordo-native--put s :recalled t)
+    (when-let* ((text (ordo-native--recall
+                       s (file-name-nondirectory
+                          (directory-file-name (ordo-session-project s)))
+                       ordo-native--recall-limit ordo-native--recall-timeout)))
+      (ordo-native--put s :recall text)
+      (ordo-native--put s :messages
+                        (cons (list :role "system"
+                                    :content (ordo-native-system-prompt s t))
+                              (cdr (ordo-native--state s :messages)))))))
+
+(defun ordo-native--recall-note (s text)
+  "Return the beliefs unidex recalls for TEXT as a note for session S, or nil.
+The note is added to the request and not to the history, so context does
+not grow turn by turn and a resume sees the same history."
+  (when (stringp text)
+    (when-let* ((recalled (ordo-native--recall s text ordo-native--note-limit
+                                               ordo-native--note-timeout)))
+      (format "What unidex recalls about this request:\n\n%s" recalled))))
 
 (defun ordo-native--fixed-size (s)
   "Return the estimated tokens of session S's system message and tool definitions.
@@ -343,6 +445,13 @@ usage fields."
             :reasoning (:effort ,level))))))
 
 (cl-defmethod ordo-backend-prompt ((_backend ordo-native-backend) s text)
+  ;; The first prompt of a start or a resume waits for the MCP servers,
+  ;; then gives the system message what unidex recalls for the project,
+  ;; then asks what it recalls for TEXT.  A session with no unidex server
+  ;; pays none of it.
+  (ordo-native-mcp-wait s)
+  (ordo-native--recall-start s)
+  (ordo-native--put s :note (ordo-native--recall-note s text))
   (ordo-native--append s (list :role "user" :content text))
   (ordo-native--put s :turn (ordo-native--turn-make))
   (ordo-native--send s))
@@ -421,15 +530,25 @@ history is compacted first (`ordo-native--compact'), and the request is
 then sent with COMPACTED non-nil, which compacts no further."
   (let* ((turn (ordo-native--state s :turn))
          (window (ordo-native--state s :window))
-         fixed total)
+         fixed total note messages)
     (ordo-native--keep-steer s)
     (setf (ordo-native--turn-parts turn) nil)
+    ;; Read after the steering has joined the history.  The note goes with
+    ;; the first request of the turn only (cleared below), and is stored
+    ;; nowhere, so the history a resume rebuilds has none of it.
+    (setq note (ordo-native--state s :note)
+          messages (if note
+                       (append (ordo-native--state s :messages)
+                               (list (list :role "user" :content note)))
+                     (ordo-native--state s :messages)))
     ;; Sizing serializes every message, which can signal; that fails the
     ;; turn as a failed request does.
     (condition-case err
         (setq fixed (ordo-native--fixed-size s)
-              total (+ fixed (ordo-native-context-estimate
-                              (vconcat (cdr (ordo-native--state s :messages))))))
+              total (+ fixed
+                       (ordo-native-context-estimate
+                        (vconcat (cdr (ordo-native--state s :messages))))
+                       (if note (ordo-native-context-estimate note) 0)))
       (error (ordo-native--failed
               s (list :code 'error :message (error-message-string err)))))
     (cond
@@ -448,19 +567,24 @@ then sent with COMPACTED non-nil, which compacts no further."
         (ordo-native--failed s (list :code 'context :message text) text)))
      (t
       (condition-case err
-          (ordo-native--put
-           s :request
-           (ordo-native-api-chat
-            (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
-            (ordo-native--request-body s (ordo-native--state s :messages)
-                                       (ordo-native-tools-definitions s))
-            :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
-            :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
-            :on-done (ordo-native--live
-                      s turn (lambda (reply)
-                               (condition-case err (ordo-native--replied s turn reply)
-                                 (error (ordo-native--internal-error s turn err)))))
-            :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
+          (progn
+            (ordo-native--put
+             s :request
+             (ordo-native-api-chat
+              (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
+              (ordo-native--request-body s messages
+                                         (ordo-native-tools-definitions s))
+              :on-text (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'agent d)))
+              :on-reasoning (ordo-native--live s turn (lambda (d) (ordo-native--delta s turn 'thought d)))
+              :on-done (ordo-native--live
+                        s turn (lambda (reply)
+                                 (condition-case err (ordo-native--replied s turn reply)
+                                   (error (ordo-native--internal-error s turn err)))))
+              :on-error (ordo-native--live s turn (lambda (e) (ordo-native--failed s e)))))
+            ;; The note went with this request.  The tool rounds that
+            ;; follow in the same turn are not a new prompt, so they do
+            ;; not repeat it.
+            (ordo-native--put s :note nil))
         ;; A request that cannot start, such as one whose key file is
         ;; missing, fails the turn as a failed request does.
         (error (ordo-native--failed
@@ -790,9 +914,12 @@ and every tool call without a result gets \"cancelled by the user\"."
 
 (cl-defmethod ordo-backend-stop ((_backend ordo-native-backend) s)
   ;; `ordo-session-end' sets `done' itself.  A card still asking can no
-  ;; longer be answered.
+  ;; longer be answered.  The MCP servers stop last: `ordo-native--abort'
+  ;; has cleared the turn, so an answer they were still writing is
+  ;; dropped instead of run.
   (ordo-native--abort s)
-  (ordo-session-drop-requests s 'cancelled 'cancelled))
+  (ordo-session-drop-requests s 'cancelled 'cancelled)
+  (ordo-native-mcp-stop s))
 
 (cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) s request choice)
   ;; REQUEST is the dispatch's own; only it acts on the answer.

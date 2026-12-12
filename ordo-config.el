@@ -181,7 +181,11 @@ instead of surfacing later as a query that matches nothing or a
               (cl-every (lambda (server)
                           (and (proper-list-p server)
                                (stringp (plist-get server :name))
-                               (stringp (plist-get server :command))))
+                               (stringp (plist-get server :command))
+                               ;; `:trust' is the one key that decides
+                               ;; whether a tool asks; a value that is not
+                               ;; a boolean is a mistake, not a yes.
+                               (memq (plist-get server :trust) '(nil t))))
                         value))))
     (error "ordo config: %S has the wrong shape: %S" key value)))
 

@@ -29,6 +29,10 @@ Role \"dev\" has the brief \"Dev brief text.\" and the protocol is
               (,root (let ((d (expand-file-name "my-app/" (make-temp-file "crew-root" t))))
                        (make-directory d t) d))
               (ordo-session-directory (make-temp-file "crew-sessions" t))
+              ;; A native member takes the global MCP list as its own
+              ;; (ordo-crew.el); these tests are about the crew's tools, so
+              ;; it starts none.
+              (ordo-session-mcp-servers nil)
               (ordo-crew--members (make-hash-table :test #'equal))
               (ordo-crew--sleepers nil)
               (ordo-crew--wake-queue nil)
