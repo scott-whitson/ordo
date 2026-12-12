@@ -359,12 +359,15 @@ and nil is returned."
 
 ;;;; Prompts
 
-(defun ordo-session-send (session text)
-  "Prompt SESSION with TEXT, or queue it while the agent is not free."
+(defun ordo-session-send (session text &optional props)
+  "Prompt SESSION with TEXT, or queue it while the agent is not free.
+PROPS go on the user entry when TEXT is sent at once, and are dropped
+when it is queued instead: the queue holds text, and what joins it later
+is a different entry."
   (if (memq (ordo-session-status session) '(starting working needs-you))
       (setf (ordo-session-queue session)
             (append (ordo-session-queue session) (list text)))
-    (ordo-session--prompt session text nil)))
+    (ordo-session--prompt session text props)))
 
 (defun ordo-session--prompt (session text props)
   "Prompt SESSION with TEXT now; PROPS go on its user entry."
@@ -891,6 +894,90 @@ storage is appended to, and so has that line rewritten in place."
     (ordo-session-info-changed session))
   title)
 
+;;;; Naming a session after its first prompt
+;;
+;; A title starts as the project directory's name and changes when the
+;; agent names the session, which is ACP's `session_info_update': Claude
+;; sends one, and pi sends one only once `/name' has been used.  A
+;; session nothing names is therefore called after its directory, and
+;; every session of one project shares that name, which says nothing in
+;; the pane.  The first prompt names it instead, unless the title is
+;; already someone's choice.
+
+(defconst ordo-session-name-length 48
+  "The most characters a session name taken from a prompt may hold.
+Long enough for a sentence's gist and short enough for the pane.")
+
+(defconst ordo-session--name-markers "[[:space:]>#*+`-]"
+  "Leading markdown and list markers a name taken from a prompt drops.")
+
+(defconst ordo-session--name-number "\\`[0-9]+[.)][[:space:]]+"
+  "A numbered list marker a name taken from a prompt drops.")
+
+(defun ordo-session--name-cut (text)
+  "Return TEXT cut to `ordo-session-name-length', at a word boundary."
+  (if (<= (length text) ordo-session-name-length)
+      text
+    (let* ((cut (substring text 0 ordo-session-name-length))
+           (trimmed (string-trim-right cut "[[:space:]]")))
+      (cond
+       ;; The cut landed on a space, so the last whole word fits.
+       ((< (length trimmed) (length cut)) trimmed)
+       ;; Otherwise drop the word the cut ran into.
+       ((string-match "[[:space:]][^[:space:]]*\\'" trimmed)
+        (string-trim-right (substring trimmed 0 (match-beginning 0)) "[[:space:]]"))
+       ;; A first word longer than the whole name has no boundary to cut at.
+       (t trimmed)))))
+
+(defun ordo-session--name-from-text (text)
+  "Return TEXT as a session name, or nil when it has nothing to name.
+The name is TEXT's first line that has anything on it once leading
+markdown and list markers are gone, with its runs of whitespace closed
+to one space and cut to `ordo-session-name-length' at a word boundary.
+A prompt that is blank, or nothing but markers, gives nil."
+  (when (stringp text)
+    (cl-loop for line in (split-string text "\n")
+             for cleaned = (string-trim
+                            (replace-regexp-in-string
+                             ordo-session--name-number ""
+                             (replace-regexp-in-string
+                              (concat "\\`" ordo-session--name-markers "+") ""
+                              (string-trim line))))
+             when (not (string-empty-p cleaned))
+             return (ordo-session--name-cut
+                     (replace-regexp-in-string "[[:space:]]+" " " cleaned)))))
+
+(defun ordo-session--name-from-prompt (session event entry)
+  "Hook function: name SESSION after its first prompt, when nothing else has.
+The title starts as the project directory's name and stays that until an
+agent names the session, which pi does only when asked to.  A session
+nothing names is called after its directory, so every session of one
+project shares a name and the pane says nothing.  This takes the prompt
+instead.  Three things leave the title alone: a title that is not the
+directory's name, which is already someone's choice, the agent's or the
+person's; a prompt ordo sent itself, which is not the person speaking;
+and any prompt but the session's first, so the name is chosen once and a
+later prompt never replaces it."
+  (when (and (eq event 'entry-added)
+             (eq (plist-get entry :type) 'user)
+             (not (plist-get entry :distill))
+             ;; A `starting' session's user entries are its replay, whose
+             ;; transcript already carries whatever name it has.
+             (not (eq (ordo-session-status session) 'starting))
+             (eq 1 (cl-count 'user (ordo-session-entries session)
+                             :key (lambda (e) (plist-get e :type)))))
+    (when (equal (ordo-session-title session)
+                 (file-name-nondirectory
+                  (directory-file-name (ordo-session-project session))))
+      (when-let* ((name (ordo-session--name-from-text (plist-get entry :text))))
+        ;; Naming must not take the prompt down with it: a full disk is
+        ;; what `ordo-session--save-safely' exists for, and this save is
+        ;; not one the person asked for.
+        (condition-case err
+            (ordo-session-rename session name)
+          (error (message "ordo-session: could not name %s: %s"
+                          (ordo-session-id session) (error-message-string err))))))))
+
 (defconst ordo-session-trash-directory ".trash"
   "Dotted directory under `ordo-session-directory' holding deleted transcripts.
 Dotted, so the walker that indexes the `sessions' collection never sees
@@ -988,7 +1075,11 @@ is saved when it is whole."
                              (not (eq (ordo-session-status session) 'starting)))))
     (ordo-session--save-safely session)))
 
+;; `add-hook' puts a function at the front, so the naming one is added
+;; last and runs before `ordo-session--persist': the first save of a
+;; session then already carries the name its prompt gave it.
 (add-hook 'ordo-session-events-functions #'ordo-session--persist)
+(add-hook 'ordo-session-events-functions #'ordo-session--name-from-prompt)
 
 ;;;; The agent cache
 ;;

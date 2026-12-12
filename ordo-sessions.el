@@ -143,8 +143,9 @@ used last; before any, with the project's backend (see
 With prefix argument PICK, choose an agent and model, then a directory.
 BACKEND, a name in `ordo-session-backends', with MODEL, a model id or nil
 for the agent's default, and PROJECT, a directory, override the choices.
-The title is the project's directory name until the agent names the
-session.  Return the chat buffer."
+The title is the project's directory name until the first prompt names the
+session, or until the agent sends a title of its own; see
+`ordo-session--name-from-prompt'.  Return the chat buffer."
   (interactive "P")
   (let* ((choice (cond (backend (cons backend model))
                        (pick (ordo-session--pick-agent))))
@@ -674,7 +675,10 @@ when SESSION is idle."
        (format ordo-session-distill-prompt (plist-get job :archive)
                (if-let* ((text (plist-get job :transcript)))
                    (concat "\n\nThe conversation is this transcript:\n\n" text)
-                 ""))))))
+                 ""))
+       ;; Marked, so the naming hook does not take this instruction for the
+       ;; person's first prompt and name the session after it.
+       '(:distill t)))))
 
 (defun ordo-session--distill-fresh (job)
   "Distill JOB's origin in a fresh session of its agent, given its transcript.

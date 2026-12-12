@@ -157,8 +157,11 @@ the first model the server lists. ordo keeps the model
 lists and the last choice in ~.agents.eld~ under ~ordo-session-directory~, so
 they survive a restart.
 
-The session's title is the project's directory name until the agent sends a
-title of its own.
+The session's title is the project's directory name until something names it:
+its first prompt, or a title the agent sends of its own. A prompt's first line
+becomes the name, cut at a word boundary to 48 characters. An agent's title and
+a name you set with ~R~ both win over the prompt, and a later prompt never
+replaces them.
 
 ~M-x ordo-sessions~ shows a side pane on the left and selects it. Its first two
 rows start a session: "New session" in the current project and "New home

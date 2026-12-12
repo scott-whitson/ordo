@@ -530,5 +530,85 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
   (should (equal ordo-session-directory (ordo-collection-directory "sessions")))
   (should-not (member "sessions" ordo-enabled-collections)))
 
+;;;; Naming a session after its first prompt
+
+(defun ass--named (title entries &optional status)
+  "Return the title a session gets after ENTRIES, its prompts.
+The session starts in /proj/my-app/ with TITLE and STATUS, `idle' by
+default, and only the naming hook runs: these tests say nothing about
+saving.  Each of ENTRIES is a prompt's text, or a plist for an entry that
+is more than its text."
+  (ass--with-store
+    (let ((ordo-session-events-functions (list #'ordo-session--name-from-prompt))
+          (s (ordo-session-create (make-ordo-test-backend) "/proj/my-app/" title)))
+      (setf (ordo-session-status s) (or status 'idle))
+      (dolist (entry entries)
+        (ordo-session-add-entry s (if (stringp entry)
+                                      (list :type 'user :text entry)
+                                    (append (list :type 'user) entry))))
+      (ordo-session-title s))))
+
+(ert-deftest ass-the-naming-hook-is-installed ()
+  (should (memq #'ordo-session--name-from-prompt ordo-session-events-functions)))
+
+(ert-deftest ass-a-first-prompt-names-a-session-called-after-its-directory ()
+  (should (equal (ass--named "my-app" '("Fix the parser bug in ordo"))
+                 "Fix the parser bug in ordo")))
+
+(ert-deftest ass-a-title-someone-chose-is-left-alone ()
+  ;; The agent's own title, and the person's `R', both win over the prompt.
+  (should (equal (ass--named "My title" '("Fix the parser bug")) "My title"))
+  (should (equal (ass--named "dev@my-app" '("Fix the parser bug")) "dev@my-app")))
+
+(ert-deftest ass-a-later-prompt-never-replaces-the-name ()
+  ;; Including the one case the title alone cannot tell: the first prompt
+  ;; naming the session after its own directory.
+  (should (equal (ass--named "my-app" '("Fix the parser bug" "And again"))
+                 "Fix the parser bug"))
+  (should (equal (ass--named "my-app" '("my-app" "Fix the parser bug"))
+                 "my-app")))
+
+(ert-deftest ass-a-prompt-with-nothing-to-name-leaves-the-title ()
+  (should (equal (ass--named "my-app" '("   \n\t \n")) "my-app"))
+  (should (equal (ass--named "my-app" '("###")) "my-app")))
+
+(ert-deftest ass-a-prompt-ordo-sent-itself-names-nothing ()
+  ;; `m' distills with a prompt of its own, which is not the person speaking.
+  (should (equal (ass--named "my-app" '((:text "Record only what will stay true"
+                                          :distill t)))
+                 "my-app")))
+
+(ert-deftest ass-a-replayed-prompt-names-nothing ()
+  ;; A `starting' session's user entries are its replay, and its transcript
+  ;; already carries whatever name it has.
+  (should (equal (ass--named "my-app" '("Fix the parser bug") 'starting) "my-app")))
+
+(ert-deftest ass-a-name-is-one-line-with-its-markers-gone ()
+  (should (equal (ass--named "my-app" '("## Plan\n\nDo the thing")) "Plan"))
+  (should (equal (ass--named "my-app" '(">   Two    spaces  here")) "Two spaces here"))
+  (should (equal (ass--named "my-app" '("1. Numbered step")) "Numbered step")))
+
+(ert-deftest ass-a-long-prompt-is-cut-at-a-word-boundary ()
+  (let ((name (ass--named "my-app"
+                          '("Please refactor the parser so that it handles the new syntax"))))
+    (should (<= (length name) ordo-session-name-length))
+    (should (equal name "Please refactor the parser so that it handles"))
+    (should-not (string-suffix-p " " name)))
+  ;; A first word longer than the whole name is cut anyway, rather than lost.
+  (let ((name (ass--named "my-app" (list (make-string 60 ?x)))))
+    (should (= (length name) ordo-session-name-length))))
+
+(ert-deftest ass-the-transcript-carries-the-name-the-prompt-gave ()
+  (ass--with-store
+    (let ((ordo-session-events-functions (list #'ordo-session--name-from-prompt))
+          (s (ordo-session-create (make-ordo-test-backend) "/proj/my-app/" "my-app")))
+      (setf (ordo-session-status s) 'idle)
+      (ordo-session-add-entry s '(:type user :text "Fix the parser bug"))
+      (with-temp-buffer
+        (insert-file-contents (ordo-session-file s))
+        (goto-char (point-min))
+        (should (equal (buffer-substring-no-properties (point-min) (line-end-position))
+                       "# Fix the parser bug"))))))
+
 (provide 'test-ordo-session-store)
 ;;; test-ordo-session-store.el ends here
