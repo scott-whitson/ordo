@@ -90,7 +90,15 @@ in the server's own `web-search.json`. This part does not pretend otherwise.
   the environment variables the server's README documents as its key source
   never arrive. An entry's own `:env` does arrive, and is the other way to
   pass one, but it would put a literal secret in `config.eld`, which this
-  configuration keeps secrets out of. `web-search.json` is the answer.
+  configuration keeps secrets out of.
+
+  The file it reads is `web-search.json`, and the package looks for it in
+  `$PI_CODING_AGENT_DIR`, else `$XDG_CONFIG_HOME/pi/`, else `~/.pi/agent/`.
+  Two of those three name pi in a path. That is a name rather than a
+  dependency -- nothing needs pi installed to read
+  `~/.config/pi/web-search.json` -- but it is the package's directory, not
+  ordo's, and the design should say so rather than imply the coupling is
+  gone.
 - **`:trust` is unidex's by convention, not by code.** `ordo-config.el`
   accepts `:trust` on any entry and checks only that it is a boolean, and
   the lookup trusts by entry, never by name. What reserves it is the comment
@@ -135,18 +143,28 @@ ordo's own and unidex:
 
     (:name "pi-web-access" :command "npx" :args ("-y" "pi-web-access"))
 
-or, to skip the download, the bin pi already installed:
+`npx` is the README's own form and fetches from npm, so what the session
+depends on is Node and the package. The server's README says it needs no Pi
+install, and that is the property this part must keep: pi is on its way out
+of the loop, so nothing here may point at it.
+
+Naming the copy pi happens to have installed, which skips the download, was
+this design's first recommendation:
 
     (:name "pi-web-access" :command "node"
            :args ("/home/scott/.pi/agent/npm/node_modules/pi-web-access/dist/mcp-cli.js"))
 
-`npx` is the README's own form and keeps itself current, at the cost of a
-download the first time it runs on a machine. A cold download can outlast
-part 2's ten-second startup bound, and the server is then left out for that
-session with a notice, which reads as a failure and is not one. The
-installed path has no such cost but pins pi's own directory. My call is the
-installed path, with `npx` as the fallback when pi's copy is gone: a session
-should not pay a download to start.
+It is wrong. That path is inside pi's installation, so removing pi would
+remove a native session's web access, which is the dependency this whole
+part exists to end. To skip the download without naming pi's directory,
+install the package on its own: `npm i -g pi-web-access` puts
+`pi-web-access-mcp` on PATH, and that is a dependency on npm and the
+package, as `npx` is.
+
+A cold download can outlast part 2's ten-second startup bound, and the
+server is then left out for that session with a notice, which reads as a
+failure and is not one. That is the price of the independent command, and
+it is paid once per machine.
 
 **Permission.** The web tools ask in ask and edit modes and run freely in
 auto, which is what part 2's shell rule already does with every MCP tool.
