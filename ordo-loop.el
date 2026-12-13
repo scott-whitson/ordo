@@ -115,8 +115,11 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-native-tools-begin ordo-native-tools-crew-identity
     ordo-native-tools--crew-definitions ordo-native-tools-crew-heard
     ordo-native-tools--crew ordo-native-tools-mcp-p
-    ordo-native-tools-mcp-prefix
+    ordo-native-tools-mcp-prefix ordo-native-tools--eight
     ordo-native-mcp-trusted-p ordo-native-mcp-call ordo-native-mcp-definitions
+    ordo-native-web-fetch ordo-native-web-search
+    ordo-native-web--refused-address-p ordo-native-web--refused-ipv4-p
+    ordo-native-web--refused-ipv6-p ordo-native-web--resolve
     ordo-native-mcp-wait ordo-native-mcp-start ordo-native-mcp-stop
     ordo-native-mcp-servers ordo-native-mcp-unidex ordo-native-mcp-recall
     ordo-session-request-permission ordo-session--show-permission
@@ -135,7 +138,10 @@ change that names one is refused for that reason.  The `ordo-native-mcp-'
 symbols are the MCP client's: `ordo-native-mcp-trusted-p' is the only
 thing that can let an MCP tool skip the question, and
 `ordo-native-mcp-call' is where such a call runs, so neither may be
-edited from outside its own file.  The `ordo-session-'
+edited from outside its own file.  The `ordo-native-web-' symbols are the
+web tools': the two range predicates and the address predicate are the
+whole of what keeps a fetch away from this machine and the local network,
+and `ordo-native-web-fetch' is where they are applied.  The `ordo-session-'
 and `ordo-backend-' symbols are the permission and mode path every
 backend shares, ACP's included (Scott, 2026-12-11).
 

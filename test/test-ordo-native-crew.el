@@ -116,7 +116,8 @@ Role \"dev\" has the brief \"Dev brief text.\" and the protocol is
         (should (string-match-p "Protocol text\\." intro))
         (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
                                (plist-get first :tools))
-                       (append '("read" "write" "edit" "shell" "grep" "find")
+                       (append '("read" "write" "edit" "shell" "grep" "find"
+                                 "web_fetch" "web_search")
                                ordo-native-tools-crew-tools)))
         (should (equal (json-parse-string (cdr (assoc "c1" results)) :object-type 'alist)
                        '((done . t))))

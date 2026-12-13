@@ -33,6 +33,7 @@
 (require 'ordo-session)
 (require 'ordo-acp-fs)
 (require 'ordo-native-mcp)
+(require 'ordo-native-web)
 
 ;; The crew is not required: a session is a crew member only once
 ;; ordo-crew.el, which loads ordo-crew-rpc.el, has started it.
@@ -62,11 +63,11 @@ names that must be given."
                                           :required (vconcat required)))))
 
 (defun ordo-native-tools-definitions (&optional session)
-  "Return the six tools as OpenAI tool definitions, in a list.
+  "Return the eight tools as OpenAI tool definitions, in a list.
 For SESSION, when it is a crew member, the crew tools follow them, and
 the tools of its MCP servers come last."
   (append
-   (ordo-native-tools--six)
+   (ordo-native-tools--eight)
    (and session (ordo-native-tools-crew-identity session)
         (ordo-native-tools--crew-definitions))
    (and session (ordo-native-mcp-definitions session))))
@@ -82,8 +83,8 @@ The name is only a name: whether the session has that tool is decided
 when the call runs, which answers an unknown one with an error result."
   (and (stringp tool) (string-prefix-p ordo-native-tools-mcp-prefix tool)))
 
-(defun ordo-native-tools--six ()
-  "Return the six tools as OpenAI tool definitions, in a list."
+(defun ordo-native-tools--eight ()
+  "Return the eight tools as OpenAI tool definitions, in a list."
   (let ((path '(:type "string" :description "File or directory; relative to the project, or absolute")))
     (list
      (ordo-native-tools--def
@@ -105,7 +106,15 @@ when the call runs, which answers an unknown one with an error result."
       `(:pattern (:type "string") :path ,path :glob (:type "string")) '("pattern"))
      (ordo-native-tools--def
       "find" "List files whose names match GLOB, such as *.el or src/*.c."
-      `(:glob (:type "string") :path ,path) '("glob")))))
+      `(:glob (:type "string") :path ,path) '("glob"))
+     (ordo-native-tools--def
+      "web_fetch" "Read a web page as text.  URL is its address; http and https only."
+      '(:url (:type "string" :description "The page's address")) '("url"))
+     (ordo-native-tools--def
+      "web_search" "Search the web.  Returns titles, URLs and a passage from each."
+      '(:query (:type "string")
+        :count (:type "integer" :description "How many results, 1 to 10"))
+      '("query")))))
 
 ;;;; The permission rule
 ;;
@@ -272,6 +281,11 @@ unknown mode asks like `ask'."
    ;; An MCP tool can do anything its server can, so it follows the shell
    ;; rule; `ordo-native-tools-call-asks-p' exempts a trusted server.
    ((ordo-native-tools-mcp-p tool) (not (equal mode "auto")))
+   ;; The web tools follow the shell rule too, which is a loosening: the
+   ;; default below asks in every mode, `auto' included.  What they reach
+   ;; is outside the project and no path in the call says where, and a
+   ;; session reading documentation would otherwise ask on every page.
+   ((member tool '("web_fetch" "web_search")) (not (equal mode "auto")))
    (t t)))
 
 (defun ordo-native-tools--exposure (session tool args)
@@ -346,7 +360,7 @@ See `ordo-native-tools-secret-environment'."
 ;; in this section is in `ordo-loop-forbidden-symbols'; a test checks.
 
 (defun ordo-native-tools--names ()
-  "Return the names of the six tools."
+  "Return the names of ordo's own tools."
   (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
           (ordo-native-tools-definitions)))
 
@@ -433,13 +447,15 @@ crew.  A session that is not a crew member gets an error result."
     (ordo-native-tools--result
      (format "%s is a crew tool, and this session is not a crew member" tool) t nil)))
 
-(defun ordo-native-tools--call (session tool args limit done)
+(defun ordo-native-tools--call (session tool args limit done &optional process)
   "Run TOOL with ARGS for SESSION, as `ordo-native-tools-run' does.
 A crew tool of `ordo-native-tools-crew-tools' goes to the crew, as
-`ordo-native-tools--crew' says, and returns no process."
+`ordo-native-tools--crew' says, and returns no process.  PROCESS is called
+with each process the tool starts, so that a fetch's second hop is
+cancellable as its first is."
   (if (member tool ordo-native-tools-crew-tools)
       (progn (funcall done (ordo-native-tools--crew session tool args limit)) nil)
-    (ordo-native-tools-run session tool args limit done)))
+    (ordo-native-tools-run session tool args limit done process)))
 
 (cl-defun ordo-native-tools-dispatch (session call &key limit live display run process done)
   "Run CALL, a model's tool call, for SESSION; ask first if need be.
@@ -476,7 +492,8 @@ allows this call once."
                         (when run (funcall run))
                         (let ((proc (ordo-native-tools--call
                                      session tool args limit
-                                     (lambda (result) (setq called t) (funcall done result)))))
+                                     (lambda (result) (setq called t) (funcall done result))
+                                     process)))
                           (when (and process (processp proc)) (funcall process proc))))
                     (error
                      (when called (signal (car err) (cdr err)))
@@ -529,6 +546,8 @@ draws a Claude tool call."
   (let ((path (plist-get args :path)))
     (list :title (pcase tool
                    ((pred ordo-native-tools-mcp-p) tool)
+                   ("web_fetch" (format "Fetch %s" (plist-get args :url)))
+                   ("web_search" (format "Search the web for %s" (plist-get args :query)))
                    ("read" (format "Read %s" path))
                    ("write" (format "Write %s" path))
                    ("edit" (format "Edit %s" path))
@@ -540,7 +559,7 @@ draws a Claude tool call."
                   ("read" "read")
                   ((or "write" "edit") "edit")
                   ("shell" "execute")
-                  ((or "grep" "find") "search")
+                   ((or "grep" "find" "web_search") "search")
                   (_ "other"))
           :rawInput args
           :locations (condition-case nil
@@ -773,16 +792,17 @@ wrong, and its schema may require what is not a string."
       (dolist (key '(:path :glob))
         (unless (or (null (plist-get args key)) (stringp (plist-get args key)))
           (signal 'ordo-native-tools-error (list (format "%s must be a string" key)))))
-      (dolist (key '(:offset :limit))
+      (dolist (key '(:offset :limit :count))
         (unless (or (null (plist-get args key)) (integerp (plist-get args key)))
           (signal 'ordo-native-tools-error (list (format "%s must be an integer" key))))))))
 
-(defun ordo-native-tools-run (session tool args limit done)
+(defun ordo-native-tools-run (session tool args limit done &optional process)
   "Run TOOL with ARGS for SESSION, and call DONE once with its result.
 The result is (:text STRING :failed BOOL :content ITEMS), with TEXT cut
 to LIMIT characters.  Return the process for `shell', `grep' and `find'
 when one runs, else nil; an MCP call has none, and calls DONE from its
-server's own answer.  The caller has checked the permission.
+server's own answer, as the web tools do.  PROCESS, when given, is called
+with each process the tool starts.  The caller has checked the permission.
 Malformed arguments, an unknown tool and a remote path are an error
 result, never a Lisp error.  An error raised after DONE was called comes
 from DONE's own work, so it is passed on and DONE is not called again."
@@ -791,7 +811,8 @@ from DONE's own work, so it is passed on and DONE is not called again."
         (progn
           (ordo-native-tools--check-args session tool args)
           (ordo-native-tools--run session tool args limit
-                                  (lambda (result) (setq called t) (funcall done result))))
+                                  (lambda (result) (setq called t) (funcall done result))
+                                  process))
       (error
        (when called (signal (car err) (cdr err)))
        (funcall done (ordo-native-tools--result
@@ -801,12 +822,21 @@ from DONE's own work, so it is passed on and DONE is not called again."
                       t nil))
        nil))))
 
-(defun ordo-native-tools--run (session tool args limit done)
+(defun ordo-native-tools--run (session tool args limit done &optional process)
   "Run TOOL with ARGS, checked, for SESSION; see `ordo-native-tools-run'."
   (let* ((path (plist-get args :path))
          (file (and path (ordo-native-tools-resolve session path)))
-         (rg (ordo-native-tools--rg)))
+         (rg (ordo-native-tools--rg))
+         (answer (lambda (result)
+                   (funcall done (ordo-native-tools--result
+                                  (car result) (cdr result) limit)))))
     (pcase tool
+      ("web_fetch"
+       (ordo-native-web-fetch (plist-get args :url) answer process))
+      ("web_search"
+       (ordo-native-web-search (plist-get args :query)
+                               (or (plist-get args :count) 5)
+                               answer process))
       ((pred ordo-native-tools-mcp-p)
        (ordo-native-mcp-call
         session tool args

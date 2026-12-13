@@ -216,10 +216,11 @@ files of the project are killed afterwards."
   (should (equal (ordo-native-tools-paths "find" '(:glob "*" :path "/etc")) '("/etc")))
   (should-not (ordo-native-tools-paths "shell" '(:command "ls"))))
 
-(ert-deftest ant-the-definitions-name-six-tools ()
+(ert-deftest ant-the-definitions-name-the-eight-tools ()
   (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
                          (ordo-native-tools-definitions))
-                 '("read" "write" "edit" "shell" "grep" "find")))
+                 '("read" "write" "edit" "shell" "grep" "find"
+                   "web_fetch" "web_search")))
   ;; They serialize as the API wants them.
   (should (stringp (json-serialize (vconcat (ordo-native-tools-definitions))))))
 
