@@ -90,12 +90,11 @@ jobs:
             (dolist (p '(llm plz async transient consult))
               (unless (package-installed-p p) (package-install p))))"
       - name: Install bubblewrap
-        # The crew gate and the self-improvement loop run their checks in a
-        # bubblewrap sandbox and are `gated-out' without it.  Five suites
-        # exercise that path and fail rather than skip when it is missing.
-        # Ubuntu 24.04 and later restrict unprivileged user namespaces, which
-        # bwrap needs, so the sysctl is part of the install; the last line
-        # proves bwrap works rather than assuming it.
+        # The runner already ships bwrap -- the sandbox suites skip without
+        # it and they do not skip -- so this installs nothing.  It is here to
+        # state the dependency, to lift Ubuntu's restriction on unprivileged
+        # user namespaces, which bwrap needs, and to fail here rather than in
+        # a suite on a runner that refuses bwrap.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap

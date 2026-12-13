@@ -611,6 +611,16 @@ this function must never return."
            "--setenv" "PATH" (concat (file-name-directory ordo-loop-emacs) ":"
                                      (or (getenv "PATH") "")))
      (funcall ro (expand-file-name package-user-dir))
+     ;; HOME is SCRATCH in here, so the child Emacs that runs the suite looks
+     ;; for its packages in `$HOME/.emacs.d/elpa' and finds nothing: the mount
+     ;; above is at the host path, which is not under SCRATCH.  On a machine
+     ;; whose Emacs wrapper puts the packages on `EMACSLOADPATH' they arrive
+     ;; anyway and this is redundant; in CI, where they live only in the
+     ;; operator's `package-user-dir', it is the difference between the gate
+     ;; running and every proposal being `gated-out'.
+     (let ((packages (expand-file-name package-user-dir)))
+       (when (file-directory-p packages)
+         (list "--ro-bind" packages (expand-file-name ".emacs.d/elpa" scratch))))
      (funcall ro ordo-sqlite-vec-path)
      (when-let* ((config (and ordo-config-file (expand-file-name ordo-config-file)))
                  ((file-exists-p config)))
