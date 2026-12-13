@@ -92,7 +92,7 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
                              (plist-get body :tools))
                      '("read" "write" "edit" "shell" "grep" "find"
-                       "web_fetch" "web_search"))))))
+                       "web_fetch" "web_search" "delegate"))))))
 
 (ert-deftest anl-thinking-off-maps-to-both-dialects ()
   (anl-with (s server nil)

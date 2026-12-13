@@ -115,7 +115,10 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-native-tools-begin ordo-native-tools-crew-identity
     ordo-native-tools--crew-definitions ordo-native-tools-crew-heard
     ordo-native-tools--crew ordo-native-tools-mcp-p
-    ordo-native-tools-mcp-prefix ordo-native-tools--eight
+    ordo-native-tools-mcp-prefix ordo-native-tools--nine
+    ordo-native-tools--delegated ordo-native-tools-delegated-p
+    ordo-native-tools-mark-delegated
+    ordo-native-delegate-cancel
     ordo-native-mcp-trusted-p ordo-native-mcp-call ordo-native-mcp-definitions
     ordo-native-web-fetch ordo-native-web-search
     ordo-native-web--refused-address-p ordo-native-web--refused-ipv4-p
@@ -143,7 +146,10 @@ web tools': the two range predicates and the address predicate are the
 whole of what keeps a fetch away from this machine and the local network,
 and `ordo-native-web-fetch' is where they are applied.  The `ordo-session-'
 and `ordo-backend-' symbols are the permission and mode path every
-backend shares, ACP's included (Scott, 2026-12-11).
+backend shares, ACP's included (Scott, 2026-12-11).  The delegate marker
+symbols decide whether a session may delegate at all, and
+`ordo-native-delegate-cancel' is the seam that ends a parent's children
+when its turn is aborted, so neither may be changed either.
 
 Checked as a regular expression over the diff text, so this is a cheap
 first refusal and not the protection: a name built at run time walks past

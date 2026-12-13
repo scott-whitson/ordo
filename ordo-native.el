@@ -29,6 +29,7 @@
 (require 'ordo-session)
 (require 'ordo-native-api)
 (require 'ordo-native-tools)
+(require 'ordo-native-delegate)
 (require 'ordo-native-context)
 (require 'ordo-native-mcp)
 
@@ -59,7 +60,7 @@ AGENTS.md.  The configuration key `:global-instructions' sets it."
   "You are a coding agent that ordo runs inside Emacs.  You work in the \
 project at %s, for the person at the keyboard.
 
-You have six tools.  Paths are relative to the project unless absolute.
+You have nine tools.  Paths are relative to the project unless absolute.
 - read: read a file, or a range of its lines; lines come numbered.
 - write: create a file, or replace one whole.
 - edit: replace one exact string in a file.  It fails when the string is \
@@ -68,6 +69,10 @@ absent or appears more than once, so quote enough to make it unique.
 get its output and exit code.
 - grep: search file contents in the project.
 - find: list the project's files that match a glob.
+- web_fetch: read a web page as text; http and https only.
+- web_search: search the web; titles, URLs and a passage from each.
+- delegate: hand a task to a second session in its own worktree, and \
+wait for its answer.
 
 Rules for editing:
 - Read a file before you change it, and use edit, not write, for a file \
@@ -905,6 +910,8 @@ and every tool call without a result gets \"cancelled by the user\"."
     (ordo-native--close-turn
      s (and turn (cdr (alist-get 'agent (ordo-native--turn-parts turn)))))
     (ordo-native--put s :tool-process nil)
+    ;; A delegation has no process; ending its child is the seam.
+    (ordo-native-delegate-cancel s)
     (when (process-live-p proc)
       (delete-process proc))
     (dolist (conflict (ordo-session-pending-conflicts s))

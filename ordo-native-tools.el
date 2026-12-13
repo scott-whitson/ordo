@@ -3,9 +3,9 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;; Commentary:
 
-;; The six tools a native session's model can call -- read, write, edit,
-;; shell, grep and find -- and the rule that decides which calls ask the
-;; person first.
+;; The nine tools a native session's model can call -- read, write, edit,
+;; shell, grep, find, web_fetch, web_search and delegate -- and the rule
+;; that decides which calls ask the person first.
 ;;
 ;; The rule lives here, whole: `ordo-native-tools-asks-p' holds the mode
 ;; table, and `ordo-native-tools-outside-p' decides what is outside the
@@ -40,6 +40,7 @@
 (declare-function ordo-crew-session-identity "ordo-crew" (session))
 (declare-function ordo-crew--mcp-call "ordo-crew-rpc" (actor root params))
 (declare-function ordo-crew--rpc-call "ordo-crew-rpc" (function &rest args))
+(declare-function ordo-native-delegate "ordo-native-delegate" (session args limit done))
 (defvar ordo-crew--mcp-tools)
 (defvar ordo-crew-rpc-heard-function)
 
@@ -63,11 +64,15 @@ names that must be given."
                                           :required (vconcat required)))))
 
 (defun ordo-native-tools-definitions (&optional session)
-  "Return the eight tools as OpenAI tool definitions, in a list.
+  "Return the nine tools as OpenAI tool definitions, in a list.
 For SESSION, when it is a crew member, the crew tools follow them, and
-the tools of its MCP servers come last."
+the tools of its MCP servers come last.  A session started as another
+session's delegate is offered the other eight: a child cannot delegate."
   (append
-   (ordo-native-tools--eight)
+   (if (and session (ordo-native-tools-delegated-p session))
+       (cl-remove "delegate" (ordo-native-tools--nine)
+                  :key (lambda (d) (plist-get (plist-get d :function) :name)) :test #'equal)
+     (ordo-native-tools--nine))
    (and session (ordo-native-tools-crew-identity session)
         (ordo-native-tools--crew-definitions))
    (and session (ordo-native-mcp-definitions session))))
@@ -83,8 +88,8 @@ The name is only a name: whether the session has that tool is decided
 when the call runs, which answers an unknown one with an error result."
   (and (stringp tool) (string-prefix-p ordo-native-tools-mcp-prefix tool)))
 
-(defun ordo-native-tools--eight ()
-  "Return the eight tools as OpenAI tool definitions, in a list."
+(defun ordo-native-tools--nine ()
+  "Return the nine tools as OpenAI tool definitions, in a list."
   (let ((path '(:type "string" :description "File or directory; relative to the project, or absolute")))
     (list
      (ordo-native-tools--def
@@ -114,7 +119,12 @@ when the call runs, which answers an unknown one with an error result."
       "web_search" "Search the web.  Returns titles, URLs and a passage from each."
       '(:query (:type "string")
         :count (:type "integer" :description "How many results, 1 to 10"))
-      '("query")))))
+      '("query"))
+     (ordo-native-tools--def
+      "delegate" "Hand a task to a second session, which works in its own git worktree, and wait for its answer.  TASK is the work to hand over; WAIT names a delegation already running, to wait for it again."
+      '(:task (:type "string" :description "The task to hand to a second session")
+        :wait (:type "string" :description "The name of a delegation already running"))
+      '()))))
 
 ;;;; The permission rule
 ;;
@@ -165,6 +175,20 @@ the mode, and nothing outside this file can change what asks.")
   (puthash session (plist-put (gethash session ordo-native-tools--store) :always
                               (cons tool (ordo-native-tools--always session)))
            ordo-native-tools--store))
+
+(defvar ordo-native-tools--delegated (make-hash-table :test #'eq :weakness 'key)
+  "Sessions started as another session's delegate.
+`ordo-native-tools-definitions' leaves `delegate' out for them, so a
+child cannot start a child of its own.")
+
+(defun ordo-native-tools-delegated-p (session)
+  "Return non-nil when SESSION was started as another session's delegate."
+  (gethash session ordo-native-tools--delegated))
+
+(defun ordo-native-tools-mark-delegated (session)
+  "Mark SESSION as another session's delegate.
+See `ordo-native-tools-delegated-p'."
+  (puthash session t ordo-native-tools--delegated))
 
 (defun ordo-native-tools-starting-mode (session)
   "Return the mode id SESSION starts in.
@@ -268,9 +292,9 @@ OUTSIDE non-nil means the call touches a path outside the project, which
 asks in every mode.  GUARDED non-nil means a write or edit of a guarded
 path (`ordo-native-tools-guarded'), which asks in every mode but Auto.
 The crew tools of `ordo-native-tools-crew-tools' never ask, and a
-`shell' command and an MCP tool follow the same rule as each other, for
-the same reason: what they run can do anything their program can.  An
-unknown mode asks like `ask'."
+`shell' command, a `delegate' and an MCP tool follow the same rule as
+each other, for the same reason: what they run can do anything their
+program can.  An unknown mode asks like `ask'."
   (cond
    ((member tool ordo-native-tools-crew-tools) nil)
    (outside t)
@@ -278,6 +302,9 @@ unknown mode asks like `ask'."
    ((member tool '("write" "edit"))
     (if guarded (not (equal mode "auto")) (not (member mode '("edit" "auto")))))
    ((equal tool "shell") (not (equal mode "auto")))
+   ;; A delegation starts a child that can write and run commands, so it
+   ;; follows the shell rule: it asks in Ask and Edit, and not in Auto.
+   ((equal tool "delegate") (not (equal mode "auto")))
    ;; An MCP tool can do anything its server can, so it follows the shell
    ;; rule; `ordo-native-tools-call-asks-p' exempts a trusted server.
    ((ordo-native-tools-mcp-p tool) (not (equal mode "auto")))
@@ -373,7 +400,7 @@ VALUE is the model's own output, which may be of any length."
 (defun ordo-native-tools-parse (call)
   "Return (TOOL . ARGS) for CALL, a reply's (:id ID :name NAME :arguments JSON).
 ARGS is the arguments object as a plist.  Signal `ordo-native-tools-error'
-for a NAME that is none of the six tools, a crew tool or an MCP tool's
+for a NAME that is none of the nine tools, a crew tool or an MCP tool's
 offered name, and for arguments that are not a JSON object."
   (let ((name (plist-get call :name)))
     (unless (or (member name (ordo-native-tools--names))
@@ -849,6 +876,9 @@ from DONE's own work, so it is passed on and DONE is not called again."
                                  (plist-get args :content) done)
        nil)
       ("edit" (ordo-native-tools--edit session file args done) nil)
+      ;; The child is another session, not a process, so the delegate
+      ;; answers DONE itself; see ordo-native-delegate.el.
+      ("delegate" (ordo-native-delegate session args limit done) nil)
       ("shell"
        (let ((timeout (ordo-native-tools--timeout (plist-get args :timeout))))
          (ordo-native-tools--process
