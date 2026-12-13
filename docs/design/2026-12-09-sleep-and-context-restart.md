@@ -1,10 +1,10 @@
 # Context restart and sleeping members
 
-Status: proposed for ordo, 2026-12-09. The behaviour was designed and agreed
-with Scott on 2026-10-13 for agent-shell-crew
+Status: built for ordo, 2026-12-09 (`ddfeda9`, `8e910e2`). The behaviour was
+designed and agreed with Scott on 2026-10-13 for agent-shell-crew
 (`~/docs/dev-process/agent-shell-crew/docs/plans/2026-10-13-context-restart-and-sleep.md`)
-and never built, because ordo replaced that package first. This record ports
-it to ordo. Where the two differ, this one governs.
+and was never built there, because ordo replaced that package first. This
+record ports it to ordo. Where the two differ, this one governs.
 
 ## Intent
 
@@ -80,11 +80,11 @@ already exist), and a mid-turn steer was rejected for interrupting edits.
   These are the agreed values and are set in Pearl's profile, not the
   package.
 
-## Left to the builder
+## As built
 
-- Where the sleep list and the wake queue live (in-memory variables keyed by
-  root), and their names.
-- How "a member the human wakes" is told apart: the crew list's RET calls a
-  wake with a flag that skips the queue.
-- Tests for every "Done when" line in the agreed design, adapted to ordo's
-  test fixtures.
+- The sleep list is `ordo-crew--sleepers` and the wake queue
+  `ordo-crew--wake-queue`, both in-memory in `ordo-crew.el` and keyed by root;
+  `ordo-crew--wake-expected` holds the wakes a restart still has to make.
+- The crew list's RET calls `ordo-crew-wake` with `'human`, which skips the
+  queue and still counts towards `:max-awake`.
+- The tests are in `test/test-ordo-crew-list.el` and `test/test-ordo-crew.el`.
