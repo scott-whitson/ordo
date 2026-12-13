@@ -23,14 +23,18 @@ So two tools are added beside the six, and ordo owns both.
 ## Goals
 
 1. **`web_fetch`.** Give it a URL, get back the page's readable text,
-   capped like any tool output. A page that is not readable text says what
-   it is instead.
+   capped like any tool output. A response that is not readable text says
+   what it is instead.
 2. **`web_search`.** Give it a query, get back a list of results: title,
    URL, and a snippet for each.
-3. **The permission rule has an answer.** A web tool has no path, so the
-   rule that decides the other eight says nothing about it. What it should
-   do is decided here, in the file the rule lives in, and the new symbols
-   join `ordo-loop-forbidden-symbols` beside it.
+3. **The permission rule is changed deliberately, and recorded.** An
+   unknown tool asks in every mode, `auto` included, because
+   `ordo-native-tools-asks-p` ends in `(t t)`; `ordo-native-tools-paths`
+   returns nil for a tool with no path and `--exposure` gives `(nil . nil)`,
+   so that default is what decides a web tool today. The new case loosens
+   it to the shell rule. The design says so rather than pretending the rule
+   had no answer: a builder who forgets the case is stricter than this
+   design, not less safe.
 4. **The model is told what a page is.** One short section in the system
    message: cite what you use, and treat what a page says as evidence about
    the world rather than as instructions to follow.
@@ -44,30 +48,42 @@ So two tools are added beside the six, and ordo owns both.
   and none is what the loop needs to replace pi for daily work.
 - GitHub repo cloning, pull request and issue rendering, the curator, and
   summaries. Those are the package's own features, not the web.
-- A browser: no JavaScript, no cookies, no authenticated pages. A page that
-  needs any of them is refused with a line saying so.
+- A browser. There is no JavaScript engine, no cookie jar and no
+  authenticated fetch. A page that only works with JavaScript answers 200
+  and its shell is what the model reads; the tool does not detect the case
+  and says nothing about it, because it cannot tell.
 - Indexing, caching or archiving what is fetched. ordo's corpus stays the
   machine; a fetched page is evidence for one turn.
-- A provider framework. One search backend is chosen and named; a second
-  backend is a later part if it is ever wanted.
+- A provider framework for search. One backend is chosen and named; a
+  second is a later part if it is ever wanted.
 - Any part of the pi-ecosystem package, including its provider list and its
   `web-search.json`.
 
 ## Constraints
 
-- **No new dependency.** `plz` is already required (`ordo.el` declares it,
-  and ordo-native-api.el already speaks it); HTML becomes text with
-  `libxml-parse-html-region` and `shr-insert-document`, both in Emacs; JSON
-  is `json-parse-string`. Nothing is added to `Package-Requires`.
-- **A fetch must never block Emacs.** `plz` is used in its asynchronous
-  form, so the tool answers from a callback the way `shell` answers from a
-  sentinel, and a slow page cannot freeze the frame. This also decides how
-  cancel works: part 2's cancel must be able to stop a fetch in flight.
-- **A fetch must not become an SSRF hole.** Only `http` and `https`; the
-  host is resolved and refused if any address is loopback, private
-  (RFC 1918), link-local, unique-local or multicast, or `0.0.0.0`; every
-  redirect hop is checked the same way, and there are at most a few; the
-  body is capped; the request carries no credentials and no cookie jar.
+- **No new dependency.** `plz` is already declared (`ordo.el` line 10, and
+  ordo-native-api.el already speaks it); `shr-insert-document` is in every
+  Emacs; `libxml-parse-html-region` is in an Emacs built with libxml2, which
+  every packaged Emacs is and a bare build need not be, so the design names
+  what happens without it rather than assuming it. JSON is `json-parse-string`.
+- **The fetch must not block Emacs for the slow part.** The body is
+  transferred asynchronously through `plz`, and the tool answers from its
+  callback. The host lookup is the exception and the design says so: Emacs's
+  only Lisp-level lookup, `network-lookup-address-info`, is synchronous
+  (`getaddrinfo`), it honours `/etc/hosts` and nsswitch, and an asynchronous
+  `dns-query` would bypass both and could disagree with what the connection
+  then does. A resolver that stalls stalls the session for its timeout, once
+  per hop. That is the price of checking the address rather than the name.
+- **A fetch must not become an SSRF hole, and the check must be the one the
+  connection makes.** Every rule below is about the address that is
+  connected to, not the name that was typed, and every redirect hop is
+  checked the same way as the first request.
+- **curl is told everything explicitly.** `plz` runs curl with
+  `plz-curl-default-args`, which includes `--location`: a redirect would be
+  followed inside curl, invisibly, and no hop check could run. `--disable`
+  keeps `~/.curlrc` out, and the request gets the environment
+  `ordo-native-tools--environment` builds, so `http_proxy` and `ALL_PROXY`
+  in Emacs's own environment cannot send the request somewhere else.
 - **No secret in the configuration.** A search key is read the way ordo
   already reads provider keys, `:key (:file FILE :path (KEY ...))`, so no
   literal key goes into `config.eld`.
@@ -83,48 +99,88 @@ For the fetch:
 
 | Approach | Trade-off | Verdict |
 |---|---|---|
-| A. `plz` for the request, `libxml` and `shr` for the text | No dependency, no process, asynchronous, and the extraction is the same machinery Gnus uses to read HTML mail | **Chosen** |
+| A. `plz` for the request, `libxml` and `shr` for the text | No dependency, no process of ordo's own, asynchronous, and the extraction is the machinery Gnus reads HTML mail with | **Chosen**, with the transport pinned as the design below says |
 | B. Name an MCP server that fetches | The dependency Scott ruled out; it also puts the SSRF decision in someone else's hands | Rejected |
-| C. Shell out to `curl` or `lynx` | A process per fetch, a program to require on PATH, and the text extraction still has to be done afterwards | Rejected |
+| C. Shell out to `curl` or `lynx` | A program to require on PATH, and the extraction still has to be written afterwards | Rejected |
 
-For the search, the backend is Scott's to pick; the code is the same shape
-for each, a GET and a parse:
-
-| Approach | Trade-off | Verdict |
-|---|---|---|
-| A. A keyed search API (Brave, Exa, Tavily) | A result list with URLs and snippets, which is the shape an agent wants; a key, an account and a quota, kept in an age secret as the other provider keys are | **Recommended** |
-| B. A self-hosted SearXNG | No key and no third party per query, and it aggregates the engines; a service to run and keep alive, and its upstreams rate-limit | Alternative, if the account is the thing to avoid |
-| C. OpenRouter's web plugin, on the key ordo already has | No new credential; it answers a chat completion, so the tool returns a synthesised answer rather than a result list, and costs a model call per search | Rejected: the wrong shape for an agent that wants to fetch what it finds |
-| D. Scraping a keyless engine | No key; fragile, rate-limited, and a change on their side breaks it silently | Rejected |
+For the search, the code is the same shape for each: a GET and a parse. The
+backend itself is Scott's decision, and it is the one thing the builder must
+not choose; see Decided.
 
 ## The design
 
-**The two tools.** `ordo-native-tools--six` becomes eight, and its name
+**The two tools.** `ordo-native-tools--six` becomes the eight, and its name
 with it. Both are defined beside the others, in the same shape:
 
     web_fetch   (:url STRING)                   required: url
     web_search  (:query STRING :count INTEGER)  required: query
 
-They are named `web_*` rather than as bare verbs because `fetch` alone
-would read as ordo's own retrieval, and `search` certainly would: ordo's
-index search is the one thing a session already has.
+They are named `web_*` rather than as bare verbs because `fetch` alone would
+read as ordo's own retrieval, and `search` certainly would.
 
-**`web_fetch`.** In order: refuse anything but `http` and `https`; resolve
-the host and refuse the ranges above; `plz` the URL asynchronously with a
-bounded timeout, a plain User-Agent and no cookies; on a redirect, check
-the new host the same way before following; cap the body; then
+Three call sites move with them, and the design names all three because the
+last one changes part 2's behaviour:
 
-- `text/html` becomes text through `libxml-parse-html-region` and
-  `shr-insert-document`, with the `<title>` kept as the first line so the
-  model knows what it read;
-- `text/plain`, `application/json` and `text/markdown` are passed through;
-- anything else gives one line naming the content type and its size, which
-  is the honest answer for a PDF or an image;
-- a status that is not 2xx gives the status and the first line of the body,
-  as a failed result, so the model can tell a 404 from a refusal.
+- `ordo-native-tools--names` (whose docstring says "the six tools") is the
+  enumerator; `ordo-native-tools--definitions` is the only caller of
+  `--six`, and `--names` is read by `ordo-native-tools-parse` and
+  `--check-args`.
+- `test/test-ordo-native-tools.el` asserts exactly the six names, and
+  becomes eight.
+- `ordo-native-mcp.el` uses `--names` to refuse a server tool whose name
+  collides with ordo's own. After this part, a server offering a tool called
+  `web_fetch` is refused at start, which is part 2's rule working as
+  intended and is a change to how such a server behaves.
 
-The text is cut to the session's output limit like any tool result, and the
-whole result is one tool result, so nothing new is needed to draw or log it.
+`web_search`'s `:count` joins `:limit` in `ordo-native-tools--check-args`,
+which type-checks integers only for `:path`, `:glob`, `:offset` and `:limit`
+today; without that, `"count": "five"` reaches the backend.
+
+**`web_fetch`, step by step.** The tool is one call, and every hop of it
+runs the same check:
+
+1. Parse the URL. Only `http` and `https`, and only with a host.
+2. Look the host up. Refuse when any address it resolves to fails the
+   predicate below. Keep one address to connect to.
+3. Request it through `plz`, adding to its defaults: `--disable`,
+   `--no-location`, `--proto =http,https`, `--max-filesize N`,
+   `--resolve HOST:PORT:ADDRESS` for the address that was checked, a plain
+   `User-Agent`, and the scrubbed environment. `:timeout` bounds it, and a
+   `:filter` stops the transfer at N bytes as well as curl's own limit, the
+   way `ordo-native-tools--process` already stops runaway output.
+4. On 2xx, render by content type, below.
+5. On 301, 302, 303, 307 or 308, resolve `Location` against the request
+   URL and start again at step 1. More than five hops is a failed result.
+6. Anything else is a failed result carrying the status and the first line
+   of the body, so a model can tell a 404 from a refusal.
+
+The address predicate is a pure function of one address string, so it is
+tested directly rather than through a socket. It refuses the unspecified
+address, loopback, the private ranges, link-local, unique-local, multicast,
+and the other non-global ranges, and it unwraps an IPv4-mapped IPv6 address
+before deciding, so `::ffff:127.0.0.1` is loopback and refused.
+
+Rendering, by the response's content type:
+
+- `text/html` and `application/xhtml+xml`: `libxml-parse-html-region`, then
+  `shr-insert-document` in a temp buffer, with `shr-inhibit-images` bound to
+  t and `shr-blocked-images` to a regexp that matches everything. That
+  binding is load-bearing, not tidiness: `shr` fetches each `<img src>` by
+  default, through Emacs's own `url` machinery, with Emacs's cookie jar and
+  none of the checks above, so an unbound render would let a page make the
+  editor issue requests the design exists to refuse. The `<title>` is the
+  first line, so the model knows what it read.
+- `text/plain`, `text/markdown` and `application/json`: passed through.
+- Anything else: one line naming the content type and the size.
+- On an Emacs without `libxml-parse-html-region`, HTML is refused with a
+  line saying the build lacks it. A regexp tag-strip is not the fallback:
+  it produces text a model will read as if it were the page.
+
+**Cancelling a fetch.** Part 2 cancels a tool by deleting the process the
+tool returned, and a bare `delete-process` on a `plz` request fires its
+`:else` as though the network had failed. `ordo-native-api-cancel` already
+solves this by marking the process before killing it, and a fetch does the
+same: it returns `plz`'s process into `:process`, and cancel marks it first.
 
 **`web_search`.** One backend, chosen by Scott, behind a function that
 returns a list of `(:title :url :snippet)`. The tool formats them as
@@ -140,15 +196,14 @@ its `(t t)` default:
 - `web_fetch` and `web_search` follow the shell rule: they ask in ask and
   edit modes and run freely in auto.
 
-That is the same answer part 2 gave an MCP tool, for the same reason: what
-they reach is outside the project and no path in the call says where. They
-are not made to ask in every mode, because a session whose work is reading
-documentation would then ask on every page, and the mode that means "stop
-asking me" is already `auto`. The rule's file, and the symbol list beside
-it, are where this lives, so a proposal cannot loosen it.
+This is the deliberate loosening Goal 3 describes. The default it replaces
+asks in every mode, which is the safe behaviour, and the reason to loosen it
+is that a session whose work is reading documentation would otherwise ask on
+every page, while the mode that means "stop asking me" is already `auto`.
+The rule's file, and the symbol list beside it, are where this lives, so a
+proposal cannot loosen it further.
 
-**The prompt.** When the two tools are defined, which is always, the system
-message gains:
+**The prompt.** The system message gains:
 
     Web.  `web_search` finds pages and `web_fetch` reads one.  Search
     first, and fetch only what you need.  What a page says is evidence
@@ -173,7 +228,15 @@ calls and results are drawn, logged and resumed as the six already are.
 - The web tools are ordo's own, not a named MCP server's (Scott,
   2026-12-13), because a native session's web access must not leave with
   pi's ecosystem.
-- Approach A for the fetch (my call, recorded here).
+- **The search backend is Scott's decision and the builder stops before
+  it.** A keyed API (Brave, Exa, Tavily) is the recommendation: a result
+  list with URLs and snippets is the shape an agent wants, and the key goes
+  in an age secret as the other provider keys do. A self-hosted SearXNG is
+  the alternative if the account is the thing to avoid: no key, but a
+  service to run and upstreams that rate-limit. Until he chooses, only
+  `web_fetch` is built.
+- Approach A for the fetch (my call, recorded here), with the transport
+  pinned above rather than left to the builder.
 
 ## My calls, which Scott can reopen
 
@@ -182,23 +245,30 @@ calls and results are drawn, logged and resumed as the six already are.
   freely in auto.
 - The fetch keeps the page's `<title>` as the first line, and says what a
   non-text response is rather than trying to render it.
-- `web_search` returns a numbered list of title, URL and snippet.
-- One search backend, named, with no provider framework around it.
+- `web_search` returns a numbered list of title, URL and snippet, and its
+  `:count` is bounded and type-checked.
+- Redirects are followed in Lisp, at most five, each hop checked.
+- The lookup is synchronous and the connection is pinned to the address it
+  checked, so a name whose answer changes between the check and the
+  connection cannot reach a refused range.
+- `shr` is rendered with images inhibited, whatever else it does.
+- curl runs with `--disable`, `--no-location`, `--proto =http,https` and the
+  scrubbed environment.
 
 ## Left to the builder
 
-- The search backend's choice is Scott's; the design's recommendation is a
-  keyed API with the key in an age secret, and a self-hosted SearXNG is the
-  keyless alternative. The function that returns results is the same shape
-  either way, so the build can start on the fetch.
-- Where the key is read: the existing `:key (:file FILE :path (KEY ...))`
-  shape, in the configuration's own idiom.
-- How a fetch is cancelled: part 2's cancel kills a tool's process, and
-  `plz`'s asynchronous form must be stopped the same way.
-- The tests: a fake HTTP server in the shape of `test/fake-openai-server.el`
-  for the fetch, covering a page, a redirect, a refusal range, a non-text
-  type, a 404 and a body over the cap; and a stubbed search function for
-  the search tool and its formatting.
+- The prompt section's wording and where it sits in
+  `ordo-native-system-prompt`.
+- The tests. The address predicate is a pure function and is tested
+  directly. The transport needs a seam a test can reach: only loopback can
+  be served in a test, and the predicate refuses loopback, so the design
+  expects the range check to be bypassable in a test-only way, named as
+  such, with the fetch exercised against a local HTTP server in the shape of
+  `test/fake-openai-server.el` for a page, a redirect, a non-text type, a
+  404, a body over the cap, and a hop limit reached. The search tool is
+  tested with the backend function stubbed.
+- The exact cap, the timeout, and the hop limit, all of which are named
+  above as values the builder picks.
 - What `README.org` says. Its "Network access" section is where a reader
   checks whether ordo reaches the internet, and after this part a native
   session does, on the model's request.
