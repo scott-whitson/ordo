@@ -52,7 +52,9 @@ Created like `jsonrpc-process-connection': :name, :process,
 :request-dispatcher, :notification-dispatcher and :on-shutdown.")
 
 (cl-defmethod initialize-instance :after ((conn ordo-acp-connection) _slots)
-  ;; The parent installs `jsonrpc--process-filter' (Content-Length framing).
+  "Replace the parent's Content-Length `jsonrpc--process-filter'.
+The parent installs `jsonrpc--process-filter' (Content-Length framing),
+and this connection frames one JSON object per line instead."
   (set-process-filter (jsonrpc--process conn) #'ordo-acp-connection--filter)
   (set-process-coding-system (jsonrpc--process conn) 'binary 'binary))
 

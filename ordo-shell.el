@@ -224,7 +224,7 @@ as the agent's reply.  The live prompt stays editable independently, via
 the prompt marker's own `rear-nonsticky' (see `ordo-shell--output-filter').
 
 Also removes the `mouse-face'/`help-echo' comint adds so old input can
-be mouse-2 re-inserted: submitted prompts are immutable here, so the
+be re-inserted with the mouse: submitted prompts are immutable here, so the
 hover highlight (the `highlight' face, `:extend t', painting the whole
 line) is just noise.
 
@@ -232,7 +232,7 @@ Drops the undo history too.  Its entries describe the input that was
 just frozen, so undo could only fail on read-only text (or, once the
 reply pushes things around, delete the wrong text).  Only the live
 prompt is meant to be undoable.  Buffers with undo disabled
-(`buffer-disable-undo') are left alone."
+\(`buffer-disable-undo') are left alone."
   (when (and comint-last-input-start comint-last-input-end
              (< (marker-position comint-last-input-start)
                 (marker-position comint-last-input-end)))

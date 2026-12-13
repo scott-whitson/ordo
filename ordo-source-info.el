@@ -13,6 +13,13 @@
 ;; own identity via :info-node, which is what an [[info:]] link needs.
 ;; `ordo--info-valid-p' and `ordo-get-builtin-manuals' are ELISA's, moved
 ;; here unchanged.
+
+;;; Commentary:
+;;
+;; The Info manuals on this machine are sources too.  This file parses a
+;; manual into its nodes and hands each node to the indexer as an
+;; `info-node' source, so a citation can be rendered as an `info:' link.
+
 ;;; Code:
 
 (require 'info)

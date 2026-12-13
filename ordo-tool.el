@@ -42,14 +42,14 @@ having run the fused query."
   (pcase arm
     ((or 'nil 'fused) 'fused)
     ((or 'keyword 'exact) arm)
-    (_ (error "ordo: unknown arm %S (try: keyword, fused, exact)" arm))))
+    (_ (error "ordo: Unknown arm %S (try: keyword, fused, exact)" arm))))
 
 (defun ordo-tool--scope (name)
   "Return the scope plist NAME names in `ordo-scope-presets', or signal."
   (if (or (null name) (string-empty-p name))
       (ordo-scope-normalize nil)
     (or (alist-get name ordo-scope-presets nil nil #'equal)
-        (error "ordo: unknown scope %S (try: %s)" name
+        (error "ordo: Unknown scope %S (try: %s)" name
                (string-join (mapcar #'car ordo-scope-presets) ", ")))))
 
 (defconst ordo-tool-schema-version 1
@@ -137,7 +137,7 @@ rules are nil."
   "Validate and return search LIMIT, applying the configured default."
   (let ((limit (or limit ordo-search-limit)))
     (unless (and (integerp limit) (> limit 0))
-      (error "ordo: search limit must be a positive integer, got %S" limit))
+      (error "ordo: Search limit must be a positive integer, got %S" limit))
     limit))
 
 (defun ordo-tool--preview-limit (limit)
@@ -146,20 +146,20 @@ rules are nil."
     (unless (and (integerp limit)
                  (> limit 0)
                  (<= limit ordo-tool-preview-max-limit))
-      (error "ordo: preview limit must be an integer from 1 to %d"
+      (error "ordo: Preview limit must be an integer from 1 to %d"
              ordo-tool-preview-max-limit))
     limit))
 
 (defun ordo-tool--preview-source (source-id)
   "Return the source row for SOURCE-ID, or signal a clear error."
   (unless (and (integerp source-id) (> source-id 0))
-    (error "ordo: source id must be a positive integer, got %S" source-id))
+    (error "ordo: Source id must be a positive integer, got %S" source-id))
   (or (car (sqlite-select
             (ordo-db)
             (format "SELECT kind, path, org_id, option_name, info_node,
                             hash, mtime, indexed_at, tags
                      FROM sources WHERE id = %d;" source-id)))
-      (error "ordo: source id %d not found" source-id)))
+      (error "ordo: Source id %d not found" source-id)))
 
 (defun ordo-tool-preview (source-id &optional limit)
   "Return source metadata and up to LIMIT ordered passages as JSON.
@@ -233,23 +233,23 @@ before any SQL or elisp form is constructed.  This is the validation
 boundary for both in-Emacs callers and `bin/ordo'."
   (when filters
     (unless (listp filters)
-      (error "ordo: filters must be a plist, got %S" filters))
+      (error "ordo: Filters must be a plist, got %S" filters))
     (let ((rest filters) (seen nil) (normalized nil))
       (while rest
         (unless (and (consp rest) (keywordp (car rest)) (cdr rest))
-          (error "ordo: filters must contain key/value pairs, got %S" filters))
+          (error "ordo: Filters must contain key/value pairs, got %S" filters))
         (let ((key (pop rest))
               (value (pop rest)))
           (unless (memq key ordo-tool--filter-keys)
-            (error "ordo: unknown filter %S (try: collections, kinds, tags, path-prefix)"
+            (error "ordo: Unknown filter %S (try: collections, kinds, tags, path-prefix)"
                    key))
           (when (memq key seen)
-            (error "ordo: duplicate filter dimension %S" key))
+            (error "ordo: Duplicate filter dimension %S" key))
           (push key seen)
           (pcase key
             (:path-prefix
              (unless (and (stringp value) (not (string-empty-p value)))
-               (error "ordo: path-prefix must be a non-empty string"))
+               (error "ordo: Path-prefix must be a non-empty string"))
              ;; Sources store ABSOLUTE paths and the predicate is a prefix
              ;; match on that column, so a relative prefix matches nothing --
              ;; silently, and indistinguishably from a prefix whose documents
@@ -258,7 +258,7 @@ boundary for both in-Emacs callers and `bin/ordo'."
              ;; trap closed only in the CLI would still be open where it
              ;; matters most.
              (unless (string-prefix-p "/" value)
-               (error "ordo: path-prefix must be an absolute path, got %S (stored paths are absolute; a relative prefix matches nothing)" value)))
+               (error "ordo: Path-prefix must be an absolute path, got %S (stored paths are absolute; a relative prefix matches nothing)" value)))
             (_
              (unless (and (listp value) value
                           (cl-every (lambda (v) (and (stringp v)
@@ -268,7 +268,7 @@ boundary for both in-Emacs callers and `bin/ordo'."
           (when (eq key :kinds)
             (dolist (kind value)
               (unless (member kind ordo-kind-list)
-                (error "ordo: unknown source kind %S (try: %s)"
+                (error "ordo: Unknown source kind %S (try: %s)"
                        kind (string-join ordo-kind-list ", ")))))
           (setq normalized (cons value (cons key normalized)))))
       (nreverse normalized))))
@@ -289,7 +289,7 @@ passing a scope that constrains no collections."
     (if named
         (dolist (key ordo-tool--filter-keys)
           (when (and (plist-get scope key) (plist-get filters key))
-            (error "ordo: filter %S duplicates the %S preset dimension; choose one"
+            (error "ordo: Filter %S duplicates the %S preset dimension; choose one"
                    key scope-name)))
       (when (plist-get filters :collections)
         (setq scope nil)))
@@ -304,7 +304,8 @@ passing a scope that constrains no collections."
 
 (defun ordo-tool--search-json (query scope-name limit arm filters)
   "Run the validated search and return its JSON wire representation.
-ARM is already normalised by the caller."
+QUERY, SCOPE-NAME, LIMIT, ARM and FILTERS are those of
+`ordo-tool-search-filtered'.  ARM is already normalised by the caller."
   (let* ((filters (ordo-tool--normalize-filters filters))
          (scope (ordo-tool--compose-scope scope-name filters))
          (limit (ordo-tool--search-limit limit))
@@ -327,7 +328,9 @@ ARM is already normalised by the caller."
 
 (defun ordo-tool-search-filtered (query &optional scope-name limit arm filters)
   "Search QUERY with preset SCOPE-NAME intersected by typed FILTERS.
-FILTERS is a plist accepted by `ordo-tool--normalize-filters'.  This
+LIMIT caps the results and ARM picks the retrieval arm; both are
+normalised here.  FILTERS is a plist accepted by
+`ordo-tool--normalize-filters'.  This
 agent/CLI-facing entry point accepts only `keyword', `fused' and
 `exact'.  `keyword' and `exact' never embed.
 `fused', the default and the MCP default, does: it embeds QUERY with
@@ -351,7 +354,7 @@ unbounded dump of a large home corpus."
   (let ((limit (or limit ordo-tool-lifecycle-default-limit)))
     (unless (and (integerp limit) (> limit 0)
                  (<= limit ordo-tool-lifecycle-max-limit))
-      (error "ordo: lifecycle limit must be an integer from 1 to %d"
+      (error "ordo: Lifecycle limit must be an integer from 1 to %d"
              ordo-tool-lifecycle-max-limit))
     limit))
 
@@ -626,7 +629,7 @@ PARAMS that is not an object (an array, say) has no keys."
   "Return required string KEY from PARAMS, or signal an argument error."
   (let ((value (ordo-tool--mcp-param params key)))
     (unless (and (stringp value) (not (string-empty-p value)))
-      (error "ordo MCP: %s must be a non-empty string" key))
+      (error "ordo-mcp: %s must be a non-empty string" key))
     value))
 
 (defun ordo-tool--mcp-optional-integer (params key)
@@ -634,21 +637,21 @@ PARAMS that is not an object (an array, say) has no keys."
   (let ((value (ordo-tool--mcp-param params key)))
     (when value
       (unless (integerp value)
-        (error "ordo MCP: %s must be an integer" key)))
+        (error "ordo-mcp: %s must be an integer" key)))
     value))
 
 (defun ordo-tool--mcp-filters (value)
-  "Convert MCP FILTERS alist to ordo's validated plist.
+  "Convert the MCP FILTERS alist VALUE to ordo's validated plist.
 Unknown keys are rejected here rather than silently ignored."
   (when value
-    (unless (listp value) (error "ordo MCP: filters must be an object"))
+    (unless (listp value) (error "ordo-mcp: Filters must be an object"))
     (let (result)
       (dolist (cell value)
         (let* ((raw-key (car cell))
                (key (if (symbolp raw-key) (symbol-name raw-key) raw-key))
                (val (cdr cell)))
           (unless (member key '("collections" "kinds" "tags" "path_prefix"))
-            (error "ordo MCP: unknown filter %s" key))
+            (error "ordo-mcp: Unknown filter %s" key))
           (push (intern (concat ":" (if (equal key "path_prefix")
                                          "path-prefix" key))) result)
           ;; A JSON array is a vector here; the filter helpers take lists.
@@ -702,16 +705,16 @@ result.  NAME is already known to be one of `ordo-tool--mcp-tools'."
                    ("keyword" 'keyword)
                    ("fused" 'fused)
                    ("exact" 'exact)
-                   (_ (error "ordo MCP: arm must be keyword, fused or exact"))))
+                   (_ (error "ordo-mcp: Arm must be keyword, fused or exact"))))
             (filters (ordo-tool--mcp-filters
                       (ordo-tool--mcp-param arguments "filters"))))
        (unless (or (null scope) (stringp scope))
-         (error "ordo MCP: scope must be a string"))
+         (error "ordo-mcp: Scope must be a string"))
        (ordo-tool-search-filtered query scope limit arm filters)))
     ("ordo_preview"
      (let ((source-id (ordo-tool--mcp-optional-integer arguments "source_id"))
            (limit (ordo-tool--mcp-optional-integer arguments "limit")))
-       (unless source-id (error "ordo MCP: source_id is required"))
+       (unless source-id (error "ordo-mcp: A source_id is required"))
        (ordo-tool-preview source-id limit)))
     ("ordo_scopes" (ordo-tool-scopes))
     ("ordo_stats" (ordo-tool-stats))
@@ -719,7 +722,7 @@ result.  NAME is already known to be one of `ordo-tool--mcp-tools'."
      (ordo-tool-lifecycle (ordo-tool--mcp-optional-integer arguments "limit")))))
 
 (defun ordo-tool--mcp-call (id params)
-  "Dispatch MCP `tools/call' PARAMS and return a JSON-RPC response.
+  "Dispatch MCP `tools/call' ID and PARAMS and return a JSON-RPC response.
 A missing or non-string tool name, non-object arguments and an unknown
 tool are protocol errors (-32602, invalid params): the call never
 reached a tool.  Anything the tool itself signals becomes an `isError'
@@ -731,9 +734,9 @@ error."
         (arguments (ordo-tool--mcp-param params "arguments")))
     (cond
      ((not (and (stringp name) (not (string-empty-p name))))
-      (ordo-tool--mcp-error id -32602 "ordo MCP: name must be a non-empty string"))
+      (ordo-tool--mcp-error id -32602 "ordo-mcp: name must be a non-empty string"))
      ((not (listp arguments))
-      (ordo-tool--mcp-error id -32602 "ordo MCP: arguments must be an object"))
+      (ordo-tool--mcp-error id -32602 "ordo-mcp: arguments must be an object"))
      ((not (seq-find (lambda (tool) (equal (plist-get tool :name) name))
                      ordo-tool--mcp-tools))
       (ordo-tool--mcp-error id -32602 (format "unknown tool %s" name)))

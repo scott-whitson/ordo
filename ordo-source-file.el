@@ -13,6 +13,14 @@
 ;; path component, not just the whole relative path), and a leading-slash
 ;; anchor -- were silently inert.  Content hashing and line-tracked chunk
 ;; attachment are new.
+
+;;; Commentary:
+;;
+;; The files under a collection's directory are its sources.  This file
+;; decides which of them are indexable -- the ignore files, the secret
+;; denylist and the binary probe all apply -- and builds each source's
+;; plist, with its content hash and its chunks.
+
 ;;; Code:
 
 (require 'ordo-chunk)
@@ -108,7 +116,7 @@ directories with real video files in them.
 
 The honest cost: a genuine multi-megabyte TEXT file -- a giant log, a
 generated data dump -- silently drops out of the corpus rather than
-slowly indexing it. That trade is deliberate: nothing ordo chunks at
+slowly indexing it.  That trade is deliberate: nothing ordo chunks at
 4000 characters benefits from a document this large staying whole
 anyway, and the alternative is the hang this ceiling exists to stop."
   :type 'natnum :group 'ordo)
@@ -116,7 +124,7 @@ anyway, and the alternative is the hang this ceiling exists to stop."
 (defcustom ordo-text-file-probe-size (* 64 1024)
   "Bytes read from the start of a candidate file to decide if it is text.
 `ordo--text-file-p' reads at most this many bytes -- decoded, not
-literal, see its docstring -- rather than the whole file. A null byte
+literal, see its docstring -- rather than the whole file.  A null byte
 or an undecodable byte (a raw-byte character once decoded) anywhere in
 that prefix is a reliable binary signal: real prose does not contain
 either, so there is no need to read further once one turns up.
@@ -124,27 +132,27 @@ either, so there is no need to read further once one turns up.
 The honest cost is the converse: a file that is ordinary text for its
 first N bytes and something else after -- a text header glued to a
 binary payload, say -- is admitted as text on the strength of the
-prefix alone, because nothing past it is ever read to check. 64 KiB is
+prefix alone, because nothing past it is ever read to check.  64 KiB is
 comfortably larger than any format's magic-number/header region while
 staying far below `ordo-text-file-size-ceiling'."
   :type 'natnum :group 'ordo)
 
 (defconst ordo--utf8-max-tail-bytes 3
-  "Extra bytes read past `ordo-text-file-probe-size' so a multi-byte
-UTF-8 character starting inside the probe window, but extending past
-it, can still be decoded to completion rather than cut off mid-
-sequence.  A UTF-8 character is at most 4 bytes, so once its first
-byte is known to be in the window, at most 3 more can still be
-missing; reading this many further guarantees that.  Characters this
+  "Extra bytes read past `ordo-text-file-probe-size'.
+They let a multi-byte UTF-8 character starting inside the probe
+window, but extending past it, be decoded to completion rather than
+cut off mid-sequence.  A UTF-8 character is at most 4 bytes, so once
+its first byte is known to be in the window, at most 3 more can still
+be missing; reading this many further guarantees that.  Characters this
 margin resolves are still excluded from the budget check below --
 `ordo--decoded-window-marks-binary-p' only reads them to tell a
 genuinely undecodable byte apart from one that only looks that way
 because the window ended mid-character.")
 
 (defun ordo--decoded-window-marks-binary-p (decoded budget)
-  "Non-nil if DECODED holds a null byte or an undecodable byte within
-its first BUDGET original bytes.  DECODED is a file's bytes decoded as
-UTF-8, and may extend a little past BUDGET bytes' worth (see
+  "Non-nil if DECODED holds a null byte or an undecodable byte.
+Only the first BUDGET original bytes count.  DECODED is a file's bytes
+decoded as UTF-8, and may extend a little past BUDGET bytes' worth (see
 `ordo--utf8-max-tail-bytes') so a character starting right at the
 boundary decodes correctly instead of being cut off.  This walks
 DECODED once, tracking how many original bytes have been accounted
@@ -154,7 +162,7 @@ keeps a read-boundary artifact from ever being mistaken for a genuine
 undecodable byte, and, symmetrically, keeps a genuine undecodable byte
 that truly sits at the edge of the window from being excluded along
 with it: only content past the boundary is ever dropped, never
-content actually within it. A run of plain, non-null ASCII -- the
+content actually within it.  A run of plain, non-null ASCII -- the
 common case for ordinary text -- is skipped in one `string-match'
 rather than character by character, since every such character always
 costs exactly one original byte; only a null byte or a non-ASCII
@@ -219,7 +227,7 @@ producing Emacs's internal `eight-bit' raw-byte characters in the
 chunked text.  Those cannot be JSON-encoded for the embeddings API, so
 indexing crashed on the first such file it met -- far from FILENAME,
 and far from this function.  A null byte OR any undecodable byte
-(surfacing as a raw-byte character once decoded) now both mark
+\(surfacing as a raw-byte character once decoded) now both mark
 FILENAME binary, exactly as they did then -- see
 `ordo--decoded-window-marks-binary-p' for how a byte right at the probe
 boundary is told apart from one that only looks undecodable because
@@ -292,8 +300,8 @@ from a regular file (it is nil for both); `file-regular-p' does."
 (defcustom ordo-secret-denylist
   '("*.age" "*.gpg" "*.pem" "*.key" "*_ed25519" "id_rsa" "id_ed25519" ".env"
     "*.sqlite" "*.sqlite-wal" "*.sqlite-shm")
-  "Path/extension patterns always excluded from `ordo--file-list',
-regardless of what any ignore file says or does not say.
+  "Path/extension patterns always excluded from `ordo--file-list'.
+They apply regardless of what any ignore file says or does not say.
 `ordo--text-file-p' already keeps a WHOLLY BINARY secret (an agenix
 `.age' file's usual ciphertext payload, say) out of the corpus as a
 side effect of its undecodable-byte check, but that is a content
@@ -358,10 +366,12 @@ false-excluding any path containing the two characters `$.'."
   (ordo--relative-path-indexable-p (file-relative-name file root) file ignore-regexps))
 
 (defun ordo--relative-path-indexable-p (relative absolute ignore-regexps)
-  "Return non-nil when RELATIVE, ABSOLUTE's path under its collection
-root, passes every path rule.  The body of `ordo--path-indexable-p',
-split out so `ordo--directory-descendable-p' can ask the same rules
-about a probe string that is not a real file name."
+  "Return non-nil when RELATIVE passes every path rule.
+RELATIVE is ABSOLUTE's path under its collection root, and
+IGNORE-REGEXPS is the list of ignore patterns it is matched against.
+The body of `ordo--path-indexable-p', split out so
+`ordo--directory-descendable-p' can ask the same rules about a probe
+string that is not a real file name."
   (and (not (seq-some (lambda (regexp) (string-match-p regexp relative))
                       ignore-regexps))
        (not (and ordo-ignore-invisible-files
@@ -443,7 +453,7 @@ character, and `secure-hash' then ENCODES the buffer to hash it -- which
 consults `select-safe-coding-system'.  That function normally chooses
 silently, but it QUERIES the user when its choice is inconsistent with
 what `find-auto-coding' would take from the file's own coding cookie
-(`<meta charset=...>', `-*- coding: -*-').  A query is fatal to an
+\(`<meta charset=...>', `-*- coding: -*-').  A query is fatal to an
 unattended walk: in the daemon it blocks the session on a modal
 minibuffer, and in batch Emacs it dies with `end-of-file', reading an
 answer from a stdin nothing is attached to.  Found live: one HTML template

@@ -389,9 +389,10 @@ its parent's, so the child inherits it."
 (defun ordo-crew--insert-item (root actor title brief owner evidence ref parent
                                     status branch base base-branch request)
   "Write a new item into the current queue buffer and return its id.
-The arguments are those of `ordo-crew-queue-create', which see.  A
-hand-off calls this inside its own write, so closing the source and
-opening the new item are one save."
+ROOT, ACTOR, TITLE, BRIEF, OWNER, EVIDENCE, REF, PARENT, STATUS,
+BRANCH, BASE, BASE-BRANCH and REQUEST are those of
+`ordo-crew-queue-create', which see.  A hand-off calls this inside its
+own write, so closing the source and opening the new item are one save."
   (unless (ordo-crew--blank-p parent)
     (let ((pos (or (org-find-property "CREW_ID" parent)
                    (ordo-crew--fail "No crew item %s to be the parent" parent))))
@@ -788,7 +789,7 @@ one, which its owner claimed and is working.  Nothing above any of them
 can be finished while they are open, so the walk stops there, as it does
 at a parent the queue no longer holds.  A cycle in the parent links,
 which nothing should be able to make, is bounded rather than followed
-for ever."
+for ever.  ACTOR is the member that closed ID."
   (let ((current id) (closed nil) (guard 0) (walking t))
     (while (and walking (< (setq guard (1+ guard)) 100))
       ;; Read afresh: closing an ancestor changes what the next step of

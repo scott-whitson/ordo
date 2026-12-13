@@ -77,8 +77,8 @@ NAME is its display name; COMMAND is the argument list `make-process' runs."
   name command)
 
 (defvar ordo-acp--sessions (make-hash-table :test #'eq :weakness 'key)
-  "The session each connection serves, so a callback given only a
-connection can find it.")
+  "The session each connection serves.
+A callback given only a connection can find it.")
 
 ;;;; State
 
@@ -282,7 +282,7 @@ Nil OPTIONS changes nothing."
     (ordo-session-info-changed session)))
 
 (defun ordo-acp--keep-info (session result)
-  "Keep the `modes', legacy `models' and `configOptions' of RESULT.
+  "Keep SESSION's `modes', legacy `models' and `configOptions' from RESULT.
 RESULT is the reply to `session/new' or `session/load'."
   (when-let* ((models (plist-get result :models)))
     (setf (ordo-session-models session) models))
@@ -362,21 +362,26 @@ ON-ERROR is as for `ordo-acp--ask'."
                 then on-error))
 
 (cl-defmethod ordo-backend-name ((backend ordo-acp-backend))
+  "Return BACKEND's display name."
   (ordo-acp-backend-name backend))
 
 (cl-defmethod ordo-backend-mode ((_backend ordo-acp-backend) session)
+  "Return SESSION's current ACP mode id, or nil."
   (plist-get (ordo-session-modes session) :currentModeId))
 
 (cl-defmethod ordo-backend-set-mode ((_backend ordo-acp-backend) session mode-id
                                     &optional then)
+  "Set SESSION's ACP mode to MODE-ID, then call THEN."
   (ordo-acp--set-mode session mode-id then))
 
 (cl-defmethod ordo-backend-set-model ((_backend ordo-acp-backend) session model-id
                                      &optional then)
+  "Set SESSION's ACP model to MODEL-ID, then call THEN."
   (ordo-acp--set-config session (ordo-acp--model-id session) model-id then))
 
 (cl-defmethod ordo-backend-set-config-option ((_backend ordo-acp-backend) session id value
                                              &optional then)
+  "Set SESSION's ACP config option ID to VALUE, then call THEN."
   (ordo-acp--set-config session id value then))
 
 (defun ordo-acp--launch (backend session on-ready)
@@ -446,6 +451,7 @@ differ only in what they ask the agent next."
         (error (ordo-acp--fail session (error-message-string err))))))))
 
 (cl-defmethod ordo-backend-start ((backend ordo-acp-backend) session)
+  "Start BACKEND's ACP agent for SESSION."
   (ordo-acp--launch backend session #'ordo-acp--open-session))
 
 ;;;; Resuming
@@ -453,7 +459,7 @@ differ only in what they ask the agent next."
 (defun ordo-acp--can-load-p (session)
   "Return non-nil when SESSION's agent can load a stored session.
 The advertised value is `:json-false' for an agent that cannot, which is
-non-nil in Lisp, so it is compared with `t'."
+non-nil in Lisp, so it is compared with t."
   (eq (plist-get (ordo-acp-capabilities session) :loadSession) t))
 
 (defun ordo-acp--load-session (session)
@@ -514,7 +520,8 @@ live."
                      (ordo-acp--apply-defaults session wanted))))))
 
 (cl-defmethod ordo-backend-resume ((backend ordo-acp-backend) session)
-  ;; `starting' makes a prompt sent meanwhile wait in the queue.
+  "Resume SESSION's agent on BACKEND.
+`starting' makes a prompt sent meanwhile wait in the queue."
   (ordo-session-set-status session 'starting)
   (ordo-acp--launch backend session #'ordo-acp--load-session))
 
@@ -562,6 +569,7 @@ marked `cancelled', and its reply goes nowhere."
 ;;;; Prompts and cancelling
 
 (cl-defmethod ordo-backend-prompt ((_backend ordo-acp-backend) session text)
+  "Send TEXT to SESSION's ACP agent."
   (if (not (ordo-acp--live-p session))
       (progn (ordo-session-notice session "The agent is not running.")
              (ordo-session-set-status session 'failed))
@@ -615,8 +623,9 @@ disk nor buffer."
     (funcall (plist-get entry :resolve) 'cancelled)))
 
 (cl-defmethod ordo-backend-cancel ((_backend ordo-acp-backend) session)
-  ;; The agent waits on each held request, and will not read the cancel
-  ;; until they are answered.
+  "Cancel SESSION's ACP turn.
+The agent waits on each held request, and will not read the cancel
+until they are answered."
   (ordo-acp--cancel-held session)
   (ordo-acp--cancel-conflicts session)
   (when (and (ordo-acp--live-p session) (ordo-session-backend-id session))
@@ -624,10 +633,11 @@ disk nor buffer."
                     (list :sessionId (ordo-session-backend-id session)))))
 
 (cl-defmethod ordo-backend-stop ((_backend ordo-acp-backend) session)
-  ;; A live agent's buffers are killed by `ordo-acp--shutdown', once the
-  ;; process sentinel has logged its last line.  A dead one has no sentinel
-  ;; left to run, so its buffers, the stderr buffer a failure kept
-  ;; included, go here.
+  "Stop SESSION's ACP agent.
+A live agent's buffers are killed by `ordo-acp--shutdown', once the
+process sentinel has logged its last line.  A dead one has no sentinel
+left to run, so its buffers, the stderr buffer a failure kept
+included, go here."
   (let ((live (ordo-acp--live-p session)))
     (ordo-acp--kill session)
     (unless live
@@ -694,6 +704,7 @@ An elicitation in `url' mode has no form here, so it is declined at once."
                    :toolCallId (plist-get params :toolCallId)))))
 
 (cl-defmethod ordo-backend-answer ((_backend ordo-acp-backend) session request choice)
+  "Answer SESSION's REQUEST with CHOICE."
   (let* ((options (plist-get request :options))
          (kind (pcase choice
                  ('allow "allow_once") ('always "allow_always") (_ "reject_once")))
@@ -712,6 +723,7 @@ An elicitation in `url' mode has no form here, so it is declined at once."
 
 (cl-defmethod ordo-backend-answer-elicitation ((_backend ordo-acp-backend)
                                                session request action content)
+  "Answer SESSION's elicitation REQUEST with ACTION and CONTENT."
   (let ((id (plist-get request :id)))
     (ordo-acp--put session :held-elicitations
                    (delq id (ordo-acp--get session :held-elicitations)))

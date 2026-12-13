@@ -518,7 +518,7 @@ KIND is `check', `trunk', `bisect', `alone' or `after'."
   (cadr (assoc key (ordo-crew-gate--cache-alist root))))
 
 (defun ordo-crew-gate--cache-dir (root key)
-  "The run directory that produced the result cached for KEY, or nil."
+  "The run directory under ROOT that produced the result cached for KEY, or nil."
   (caddr (assoc key (ordo-crew-gate--cache-alist root))))
 
 (defun ordo-crew-gate--cache-put (root key code &optional run-dir)
@@ -544,7 +544,8 @@ RUN-DIR is the run that produced CODE; a hit hands back its output."
           (split-string (or (ordo-crew-gate--prop bundle "ITEMS") ""))))
 
 (defun ordo-crew-gate--ignored-p (root bundle config)
-  "Non-nil when every file BUNDLE changes starts with a :check-ignore prefix."
+  "Non-nil when every file BUNDLE changes in ROOT starts with a CONFIG prefix.
+The prefix is a `:check-ignore' entry of CONFIG."
   (when-let* ((prefixes (plist-get config :check-ignore))
               (res (ordo-crew-gate--git (ordo-crew-gate--tree root) "diff" "--name-only" "--no-renames"
                                         (ordo-crew-gate--prop bundle "TRUNK")
@@ -570,7 +571,8 @@ RUN-DIR is the run that produced CODE; a hit hands back its output."
   "Non-nil while a result read from the cache is acted on.")
 
 (defun ordo-crew-gate--summary (root bundle-id &optional run-dir)
-  "Write BUNDLE-ID's summary for the human in its run directory; return the file.
+  "Write BUNDLE-ID's summary for the human in its ROOT run directory.
+Return the file.
 RUN-DIR is the run whose output passed the check; nil means
 :check-ignore passed it without a run."
   (let* ((bundle (ordo-crew-queue-get root bundle-id))
@@ -753,7 +755,7 @@ commit instead of calling it bad.")
 The human asked for the run again.  `ordo-crew-gate--run-cached' clears it.")
 
 (defun ordo-crew-gate--run-cached (root bundle-id state key argv)
-  "Act on the result cached for KEY, else start ARGV for BUNDLE-ID's STATE."
+  "Act on ROOT's result cached for KEY, else start ARGV for BUNDLE-ID's STATE."
   (if-let* (((not (prog1 ordo-crew-gate--fresh (setq ordo-crew-gate--fresh nil))))
             (cached (ordo-crew-gate--cache-get root key)))
       (let ((ordo-crew-gate--cached t))
@@ -828,7 +830,8 @@ unit systemd no longer runs.  RUN-DIR holds the run."
                (not (ordo-crew-gate--exit run-dir)))))))
 
 (defun ordo-crew-gate--step (root bundle-id state)
-  "Advance BUNDLE-ID in STATE, one that runs; return non-nil when it moved on."
+  "Advance ROOT's BUNDLE-ID in STATE, one that runs.
+Return non-nil when it moved on."
   (let ((bundle (ordo-crew-queue-get root bundle-id)))
     (if-let* ((runner (ordo-crew-gate--prop bundle "RUNNER")))
         (let* ((run-dir (ordo-crew-gate--run-dir root bundle-id (ordo-crew-gate--prop bundle "RUN")))
@@ -867,7 +870,8 @@ So it is when the gate was not loaded, or stopped, as the human decided."
                        (or (car (last (plist-get bundle :log))) ""))))
 
 (defun ordo-crew-gate--advance (root bundle-id)
-  "Run BUNDLE-ID's transitions until it waits on a run, the human, or closes."
+  "Run ROOT's BUNDLE-ID transitions until it waits or closes.
+The wait is on a run or on the human; a closed bundle ends the walk."
   (let (bundle state)
     (while (and (setq bundle (ordo-crew-queue-get root bundle-id))
                 (member (plist-get bundle :state) ordo-crew--open-states)

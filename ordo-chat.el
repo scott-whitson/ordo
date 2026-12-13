@@ -51,6 +51,10 @@
 
 (require 'cl-lib)
 (require 'comint)
+;; `image-supported-file-p' is autoloaded only in a build with image
+;; support, so a batch compile on one without it reports it as not known to
+;; be defined.
+(require 'image)
 (require 'json)
 (require 'map)
 (require 'seq)
@@ -230,7 +234,7 @@ Cells are joined by SEPARATOR and rows by JOINER, as
                rows joiner)))
 
 (cl-defun ordo-chat--make-button (&key text help action keymap kind properties (boxed t))
-  "Return TEXT acting as a button: RET or mouse-1 call ACTION.
+  "Return TEXT acting as a button: RET or a mouse click calls ACTION.
 HELP is its help echo, KIND its `button' property and PROPERTIES more
 text properties.  KEYMAP is the parent of its keys.  BOXED draws it as
 a button; nil leaves TEXT verbatim, as for a link whose text is also
@@ -368,7 +372,9 @@ Point keeps its place in the text."
            (set-marker ,here nil))))))
 
 (cl-defun ordo-chat--render-markdown (&key (render-images t) (external-renderers t) complete)
-  "Render markdown in the narrowed buffer, as `agent-shell--render-markdown'."
+  "Render markdown in the narrowed buffer, as `agent-shell--render-markdown'.
+RENDER-IMAGES and COMPLETE are passed to `ordo-markdown-replace-markup';
+EXTERNAL-RENDERERS enables the registered render functions."
   (let ((ordo-markdown-render-functions (when external-renderers
                                          ordo-markdown-render-functions)))
     (ordo-markdown-replace-markup :render-images render-images
@@ -946,7 +952,7 @@ Each has :old, :new, :file and, when known, :line."
       text)))
 
 (defun ordo-chat--propertize-title (title kind)
-  "Return TITLE faced `default', a read's line range dimmed."
+  "Return TITLE faced `default'; when KIND is read, its line range is dimmed."
   (let ((title (propertize title 'font-lock-face 'default)))
     (when (and (equal kind "read")
                (string-match "([0-9]+ *- *[0-9]+)\\s-*\\'" title))

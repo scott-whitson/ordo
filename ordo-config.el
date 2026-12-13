@@ -113,17 +113,17 @@ never echoed back."
 The error names the offending entry and never prints VALUE, which may
 hold a secret pasted as a literal `:key'."
   (unless (proper-list-p value)
-    (error "ordo config: :providers must be a list"))
+    (error "ordo-config: :providers must be a list"))
   (dolist (cell value t)
     (let ((name (and (consp cell) (stringp (car cell)) (car cell))))
       (when (and name (proper-list-p (cdr cell)) (stringp (plist-get (cdr cell) :key)))
-        (error "ordo config: :providers %S: keep the secret out of config.eld; use :key (:file FILE :path (KEY ...))"
+        (error "ordo-config: :providers %S: keep the secret out of config.eld; use :key (:file FILE :path (KEY ...))"
                name))
       (unless (ordo-config--provider-p cell)
-        (error "ordo config: :providers entry %S has the wrong shape; it needs a name, :url, and optionally :key (:file FILE :path (KEY ...)), :models, :context"
+        (error "ordo-config: :providers entry %S has the wrong shape; it needs a name, :url, and optionally :key (:file FILE :path (KEY ...)), :models, :context"
                (or name "?")))
       (when (> (cl-count name value :key #'car-safe :test #'equal) 1)
-        (error "ordo config: :providers names %S twice" name)))))
+        (error "ordo-config: :providers names %S twice" name)))))
 
 (defconst ordo-config-default-session-backends
   '(("pi" "pi-bolt" "--acp") ("claude" "claude-agent-acp"))
@@ -136,7 +136,7 @@ it before ordo-session.el, which defines that variable, has loaded.")
 A provider is looked up first, so it would hide the ACP agent."
   (dolist (cell providers)
     (when (assoc (car cell) backends)
-      (error "ordo config: :providers %S has the name of an agent in :session-backends; rename one of them"
+      (error "ordo-config: :providers %S has the name of an agent in :session-backends; rename one of them"
              (car cell)))))
 
 (defun ordo-config--check (key value)
@@ -187,7 +187,7 @@ instead of surfacing later as a query that matches nothing or a
                                ;; a boolean is a mistake, not a yes.
                                (memq (plist-get server :trust) '(nil t))))
                         value))))
-    (error "ordo config: %S has the wrong shape: %S" key value)))
+    (error "ordo-config: %S has the wrong shape: %S" key value)))
 
 ;; Declared rather than required at load time: `llm-openai' prints a licence
 ;; warning when it is loaded, and only an `openai-compatible' provider needs
@@ -222,17 +222,17 @@ no `:size', and the provider's own defaults fill in the rest."
          (allowed (cdr (assq provider ordo-config--embeddings-keys)))
          (rest spec) seen)
     (unless allowed
-      (error "ordo config: :embedding :provider must be one of %s, got %S"
+      (error "ordo-config: :embedding :provider must be one of %s, got %S"
              (mapconcat (lambda (cell) (symbol-name (car cell)))
                         ordo-config--embeddings-keys ", ")
              provider))
     (while rest
       (let ((key (car rest)))
         (unless (and (memq key (cons :provider allowed)) (cdr rest))
-          (error "ordo config: :embedding for %s takes %s, not %S"
+          (error "ordo-config: :embedding for %s takes %s, not %S"
                  provider (mapconcat #'symbol-name allowed ", ") key))
         (when (memq key seen)
-          (error "ordo config: duplicate :embedding key %S" key))
+          (error "ordo-config: Duplicate :embedding key %S" key))
         (push key seen)
         (setq rest (cddr rest))))
     (let ((model (plist-get spec :model))
@@ -241,15 +241,15 @@ no `:size', and the provider's own defaults fill in the rest."
           (url (plist-get spec :url))
           (size (plist-get spec :size)))
       (unless (and (stringp model) (not (string-empty-p model)))
-        (error "ordo config: :embedding :model must be a non-empty string"))
+        (error "ordo-config: :embedding :model must be a non-empty string"))
       (unless (or (null size) (and (natnump size) (> size 0)))
-        (error "ordo config: :embedding :size must be a positive integer"))
+        (error "ordo-config: :embedding :size must be a positive integer"))
       (pcase provider
         ('ollama
          (unless (or (null host) (and (stringp host) (not (string-empty-p host))))
-           (error "ordo config: :embedding :host must be a non-empty string"))
+           (error "ordo-config: :embedding :host must be a non-empty string"))
          (unless (or (null port) (and (natnump port) (< 0 port 65536)))
-           (error "ordo config: :embedding :port must be an integer from 1 to 65535"))
+           (error "ordo-config: :embedding :port must be an integer from 1 to 65535"))
          (cons (apply #'make-llm-ollama
                       :embedding-model model
                       (append (and host (list :host host))
@@ -257,7 +257,7 @@ no `:size', and the provider's own defaults fill in the rest."
                size))
         ('openai-compatible
          (unless (and (stringp url) (string-prefix-p "http" url))
-           (error "ordo config: :embedding :url must be an http(s) URL, got %S" url))
+           (error "ordo-config: :embedding :url must be an http(s) URL, got %S" url))
          ;; `llm-openai' is not free software, which is why ordo does not
          ;; require it for the default provider; a llama-server endpoint is the
          ;; reason to load it at all, and the model is local either way.
@@ -280,24 +280,24 @@ run on defaults the operator thought were replaced."
                 ;; shape checks below, and they run while `ordo-db' loads.
                 (let* ((read-circle nil)
                        (form (condition-case nil (read (current-buffer))
-                              (end-of-file (error "ordo config: %s is empty" file)))))
+                              (end-of-file (error "ordo-config: %s is empty" file)))))
                   (when (condition-case nil (progn (read (current-buffer)) t)
                           (end-of-file nil))
-                    (error "ordo config: %s holds more than one form" file))
+                    (error "ordo-config: %s holds more than one form" file))
                   form)))
         settings seen)
     (unless (and (proper-list-p form) (cl-evenp (length form)))
-      (error "ordo config: %s must hold one plist" file))
+      (error "ordo-config: %s must hold one plist" file))
     (while form
       (let ((key (pop form))
             (value (pop form)))
         (unless (or (eq key :embedding) (assq key ordo-config--keys))
-          (error "ordo config: unknown key %S in %s (known: %s)" key file
+          (error "ordo-config: Unknown key %S in %s (known: %s)" key file
                  (mapconcat #'symbol-name
                             (append (mapcar #'car ordo-config--keys) '(:embedding))
                             ", ")))
         (when (memq key seen)
-          (error "ordo config: duplicate key %S in %s" key file))
+          (error "ordo-config: Duplicate key %S in %s" key file))
         (push key seen)
         (if (eq key :embedding)
             (let ((provider (ordo-config--provider value)))

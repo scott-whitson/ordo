@@ -347,8 +347,9 @@ sessions that need you, so a request is not hidden."
                   ""))))
 
 (defun ordo-sessions--rows ()
-  "Return the pane's entries: the two start rows, then a heading row per
-project followed by its sessions, then the Crews heading.  A start row's
+  "Return the pane's entries.
+The entries are the two start rows, then a heading row per project
+followed by its sessions, then the Crews heading.  A start row's
 id is `new' or `new-home', a heading's id is the project directory, the
 Crews heading's id is `crews', a session row's id the session.
 Projects come first by their newest change; inside a project, newest
@@ -617,7 +618,7 @@ fails or is cancelled archives nothing."
         (ordo-sessions--wake session)))))
 
 (defun ordo-session--distill-event (session event _entry)
-  "Hook function: move SESSION's distill on when its status changes."
+  "Hook function: move SESSION's distill on when EVENT changes its status."
   (when-let* ((job (and (eq event 'status-changed)
                         (gethash session ordo-session--distilling))))
     (pcase (list (plist-get job :phase) (ordo-session-status session))

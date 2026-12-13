@@ -131,7 +131,7 @@ rebuild silently changes what is searchable."
       ;; `%S' renders the quote escaped, so compare the whole rendered
       ;; message rather than a substring of the raw prompt.
       (should (equal (error-message-string err)
-                     (format-message "ordo: unmatched double quote in query %S" prompt))))))
+                     (format-message "ordo: Unmatched double quote in query %S" prompt))))))
 
 (ert-deftest afl-an-unquoted-query-is-still-or-joined ()
   "The measured default must not move: unquoted words stay OR'd."

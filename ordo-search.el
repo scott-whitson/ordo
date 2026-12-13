@@ -82,30 +82,30 @@ A rule's query and source matcher values are strings, its boost is positive,
 and all matchers on the rule are ANDed.  Signal a descriptive error for
 unknown keys or malformed data so a typo cannot silently alter ranking."
   (unless (and (listp rule) (zerop (% (length rule) 2)))
-    (error "ordo: priority rule must be an even-length plist: %S" rule))
+    (error "ordo: Priority rule must be an even-length plist: %S" rule))
   (let ((allowed (append '(:query :boost) ordo-search--priority-matcher-keys)))
     (cl-loop for (key _value) on rule by #'cddr
              unless (memq key allowed)
-             do (error "ordo: unknown priority rule key %S" key)))
+             do (error "ordo: Unknown priority rule key %S" key)))
   (let ((query (plist-get rule :query))
         (boost (plist-get rule :boost)))
     (unless (and (stringp query) (not (string-empty-p query)))
-      (error "ordo: priority rule :query must be a non-empty regexp: %S" query))
+      (error "ordo: Priority rule :query must be a non-empty regexp: %S" query))
     (condition-case err
         (string-match-p query "")
       (invalid-regexp
-       (error "ordo: priority rule :query is not a valid regexp %S: %s"
+       (error "ordo: Priority rule :query is not a valid regexp %S: %s"
               query (error-message-string err))))
     (unless (and (numberp boost) (> boost 0))
-      (error "ordo: priority rule :boost must be positive: %S" boost)))
+      (error "ordo: Priority rule :boost must be positive: %S" boost)))
   (unless (cl-some (lambda (key) (plist-member rule key))
                    ordo-search--priority-matcher-keys)
-    (error "ordo: priority rule needs a source matcher: %S" rule))
+    (error "ordo: Priority rule needs a source matcher: %S" rule))
   (dolist (key ordo-search--priority-matcher-keys)
     (when (plist-member rule key)
       (unless (and (stringp (plist-get rule key))
                    (not (string-empty-p (plist-get rule key))))
-        (error "ordo: priority rule %S matcher must be a non-empty string: %S"
+        (error "ordo: Priority rule %S matcher must be a non-empty string: %S"
                key (plist-get rule key)))))
   rule)
 

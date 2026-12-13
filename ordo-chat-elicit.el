@@ -296,7 +296,7 @@ out rather than guessed."
   (throw ordo-chat-elicit--prompt-tag t))
 
 (defun ordo-chat-elicit--read (reader)
-  "Call READER, a minibuffer reader, with C-c C-d deferring the form."
+  "Call READER, a minibuffer reader, with \\[ordo-chat-elicit--defer] deferring the form."
   (minibuffer-with-setup-hook
       (lambda ()
         (let ((map (copy-keymap (current-local-map))))
@@ -532,7 +532,7 @@ its keys still to be substituted."
 
 (defun ordo-chat-elicit--check ()
   "Prompt for the oldest question the selected window's buffer shows.
-A deferred question waits for C-c C-e."
+A deferred question waits for \\[ordo-chat-elicit-answer]."
   (setq ordo-chat-elicit--timer nil)
   (unless ordo-chat-elicit--current
     (when-let* ((item (ordo-chat-elicit--next ordo-chat-elicit--queue

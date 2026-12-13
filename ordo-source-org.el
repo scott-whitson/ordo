@@ -130,7 +130,8 @@ The id comes from `ordo--org-file-id', so either the `:ID:' drawer or the
                 :chunks (ordo--org-node-chunks text)))))))
 
 (defun ordo--org-heading-nodes (path)
-  "Return node plists for every ID-carrying heading in the current buffer."
+  "Return node plists for every ID-carrying heading in the current buffer.
+PATH is the file the buffer holds, hashed into each node."
   (let ((hash (ordo-file-hash path))
         nodes)
     (org-map-entries

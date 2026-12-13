@@ -80,7 +80,7 @@ and this repo is public.  See `ordo-eval-sample-file' for the shape."
 (defun ordo-eval-read-set (file)
   "Read the question set in FILE.  Signal a `user-error' if it is unusable."
   (unless (file-exists-p file)
-    (user-error "ordo-eval: no question set at %s (see `ordo-eval-set-file')" file))
+    (user-error "ordo-eval: No question set at %s (see `ordo-eval-set-file')" file))
   (let ((set (with-temp-buffer
                (insert-file-contents file)
                (goto-char (point-min))
@@ -89,7 +89,7 @@ and this repo is public.  See `ordo-eval-sample-file' for the shape."
       (user-error "ordo-eval: %s does not contain a non-empty list" file))
     (dolist (q set)
       (unless (stringp (plist-get q :question))
-        (user-error "ordo-eval: an entry has no :question string: %S" q))
+        (user-error "ordo-eval: An entry has no :question string: %S" q))
       (if (plist-get q :negative)
           (when (plist-get q :expect)
             (user-error "ordo-eval: %S is :negative and also has :expect clauses"
@@ -149,16 +149,18 @@ question set would otherwise read as a retrieval failure forever."
                     (:path        (equal want (plist-get source :path)))
                     (:path-suffix (let ((p (plist-get source :path)))
                                     (and p (string-suffix-p want p))))
-                    (_ (error "ordo-eval: unknown :expect key %S" key)))))
+                    (_ (error "ordo-eval: Unknown :expect key %S" key)))))
 
 (defun ordo-eval--rank-of (expect sources)
-  "Return the 1-based position of the first SOURCE matching EXPECT, or nil."
+  "Return the 1-based position of the first SOURCE matching EXPECT, or nil.
+SOURCES is the ranked list to search."
   (cl-loop for s in sources
            for i from 1
            when (ordo-eval--source-matches-p s expect) return i))
 
 (defun ordo-eval--group-rank (group sources)
-  "Return the 1-based position of the first SOURCE matching any of GROUP."
+  "Return the 1-based position of the first SOURCE matching any of GROUP.
+SOURCES is the ranked list to search."
   (cl-loop for s in sources
            for i from 1
            when (cl-some (lambda (e) (ordo-eval--source-matches-p s e)) group)
@@ -176,7 +178,7 @@ question set would otherwise read as a retrieval failure forever."
                       (:path        (format "path = %s" (ordo--sql-quote want)))
                       (:path-suffix (format "path LIKE %s"
                                             (ordo--sql-quote (concat "%" want))))
-                      (_ (error "ordo-eval: unknown :expect key %S" key))))
+                      (_ (error "ordo-eval: Unknown :expect key %S" key))))
    " AND "))
 
 (defun ordo-eval-validate (&optional set sources)
@@ -293,7 +295,7 @@ passed through to `ordo-eval--retrieve'."
      set)))
 
 (defun ordo-eval-arms (&optional set)
-  "Return ((ARM . RESULTS) ...) for the fused query and each arm alone.
+  "Return ((ARM . RESULTS) ...) over SET, for the fused query and each arm alone.
 This is the diagnosis that turns \"retrieval is bad\" into \"the keyword
 arm is not contributing\": if fused recall barely beats one arm, the
 other arm is dead weight, and if fused is WORSE than an arm alone, the
@@ -362,7 +364,8 @@ retrieved chunks; this asks whether it appears among k retrieved
 documents, which is what a reader of search results actually sees.  The
 question set needs no change to support it: an `:expect' clause already
 names source identity -- `:kind', `:option-name', `:path-suffix' -- and
-never a chunk."
+never a chunk.  ARM, when non-nil, restricts the search to that
+retrieval arm."
   (let ((hits 0) (n 0))
     (dolist (q set)
       (setq n (1+ n))
@@ -482,7 +485,8 @@ above for the definitions."
 
 (defun ordo-eval-run-documents (&optional set arm)
   "Like `ordo-eval-run', but over the DOCUMENTS `ordo-search-documents' returns.
-Each result carries :ranks per :expect element against the top
+SET and ARM are as for `ordo-eval-run'.  Each result carries :ranks per
+:expect element against the top
 max(`ordo-eval-k') documents, so `ordo-eval-metrics' scores it the same
 way.  Priority rules are bound off, as in `ordo-eval-document-recall'."
   (let* ((set (or set (ordo-eval-read-set ordo-eval-set-file)))
@@ -664,7 +668,7 @@ SCORES is a list of (ID . RAW), higher better.  METHOD is `minmax',
                   ('dbsf (lambda (x)
                            (if (zerop sd) 1.0
                              (max 0.0 (min 1.0 (/ (- x (- mean (* 3 sd))) (* 6 sd)))))))
-                  (_ (error "ordo-eval: unknown normalization %S" method)))))
+                  (_ (error "ordo-eval: Unknown normalization %S" method)))))
         (dolist (cell scores) (puthash (car cell) (funcall f (cdr cell)) table))
         (cons table (if (eq method 'zscore) (funcall f lo) 0.0))))))
 
@@ -701,7 +705,7 @@ fully determined."
                 (lambda (id)
                   (+ (* w (gethash id (car sn) (cdr sn)))
                      (* (- 1.0 w) (gethash id (car kn) (cdr kn)))))))
-             (m (error "ordo-eval: unknown fusion method %S" m)))))
+             (m (error "ordo-eval: Unknown fusion method %S" m)))))
       (mapcar (lambda (row) (cons (nth 0 row) (nth 1 row)))
               (sort (mapcar (lambda (id) (list id (funcall score id)
                                                (gethash id srank most-positive-fixnum)
@@ -873,6 +877,7 @@ put something first.  It cannot carry a threshold; the distance can."
 
 (defun ordo-eval-threshold-table (cache thresholds)
   "Return, for each of THRESHOLDS, what refusing above it would do.
+CACHE is the evaluation cache whose entries carry the distances.
 A row is (THRESHOLD NEGATIVES-REFUSED NEGATIVES POSITIVES-REFUSED
 POSITIVES): a question is refused when its nearest semantic distance
 exceeds THRESHOLD, which is the check `ordo-retrieval-max-distance'

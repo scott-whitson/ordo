@@ -82,7 +82,7 @@ and WHY, when non-nil, is why the server was left out."
   "Return the MCP server entries SESSION starts, in configuration order.
 That is SESSION's own list, else `ordo-session-mcp-servers', minus the
 servers that cannot start, each said once
-(`ordo-acp--usable-mcp-servers').  A native crew member's own list
+\(`ordo-acp--usable-mcp-servers').  A native crew member's own list
 already leaves out the crew's server (part 1)."
   (ordo-acp--usable-mcp-servers (or (ordo-session-mcp-servers session)
                                     ordo-session-mcp-servers)))
@@ -110,7 +110,7 @@ It is `mcp__<server>__<tool>', cleaned, and cut to
       (member name ordo-native-tools-crew-tools)))
 
 (defun ordo-native-mcp--collide (session server)
-  "Drop SERVER's tools whose offered name another server already offers.
+  "Drop SERVER's tools from SESSION when another server already offers the name.
 A name that is one of ordo's own is dropped too, which cannot happen
 while every MCP name begins `mcp__'; the check is here so that it stays
 true.  Each dropped name is said once."
@@ -133,7 +133,7 @@ true.  Each dropped name is said once."
 (defun ordo-native-mcp--environment (server)
   "Return the environment SERVER's process gets.
 That is Emacs's own with the secret-looking names removed
-(`ordo-native-tools--environment'), then SERVER's own `:env' entries,
+\(`ordo-native-tools--environment'), then SERVER's own `:env' entries,
 which win because the first of two entries for a name is the one used."
   (append (mapcar (lambda (kv) (format "%s=%s" (car kv) (cdr kv)))
                   (ordo-native-mcp--server-env server))
@@ -143,7 +143,7 @@ which win because the first of two entries for a name is the one used."
   "Refuse a request from an MCP server, METHOD naming it.
 Part 2 calls `initialize', `tools/list' and `tools/call', and serves
 nothing: sampling and roots are what this refuses."
-  (jsonrpc-error "ordo does not serve %s" method))
+  (jsonrpc-error "ordo-native: Does not serve %s" method))
 
 (defun ordo-native-mcp--kill (server)
   "Stop SERVER's process, if it has one, and forget its connection."

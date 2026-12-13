@@ -23,14 +23,14 @@
 ;; referenced exactly once and pushes the resulting `rowid IN (...)'
 ;; predicate down into vec0's own scan via `sqlite3_vtab_in', so the old
 ;; query's scope reached the search after all, by a route it never asked
-;; for. Measured on the live index (428 vault rows of 7,405 chunks): the old
+;; for.  Measured on the live index (428 vault rows of 7,405 chunks): the old
 ;; query's semantic arm returned 20 rows, all vault, in the same order as
-;; brute-force cosine distance -- not zero. Forcing that same CTE
+;; brute-force cosine distance -- not zero.  Forcing that same CTE
 ;; `AS MATERIALIZED', which defeats the flattening, reproduces the believed
 ;; defect on the identical query text and returns zero rows; that is what
 ;; made the old correctness an accident of an optimizer's choice rather than
 ;; a designed property, and that dependency, not a missing semantic result,
-;; is what this file actually removes. The genuinely new things here are the
+;; is what this file actually removes.  The genuinely new things here are the
 ;; scoping dimensions that did not exist before (`:kinds', `:tags',
 ;; `:path-prefix'), an explicit join that does not depend on SQLite choosing
 ;; to flatten anything, and no more inlined rowid lists.
@@ -56,11 +56,11 @@ whole corpus.
 is unambiguous here: `ordo-scope-normalize' treats a bare nil
 SECOND ARGUMENT to a public retrieval entry point as \"caller specified no
 scope, use `ordo-enabled-collections'\" -- a different meaning than
-this function's own \"restricts nothing\". `(ordo-scope :all t)' is a
+this function's own \"restricts nothing\".  `(ordo-scope :all t)' is a
 non-nil plist whose first element is a keyword, so it passes straight
 through `ordo-scope-normalize' unchanged, while still restricting
 nothing: `ordo-scope-empty-p' still reports it empty, because :all
-names no actual restriction for `ordo-scope-predicate' to compile. It
+names no actual restriction for `ordo-scope-predicate' to compile.  It
 is the one value a caller can pass to unambiguously mean \"the whole
 corpus\", which is what `ordo-scope-presets''s \"everything\" entry
 uses."
@@ -88,7 +88,7 @@ itself is escaped first, or escaping the others would corrupt it."
 (defun ordo-scope-predicate (scope)
   "Compile SCOPE to a SQL boolean expression.
 The expression is written against the aliases `d' (`data') and `s'
-(`sources'), which the caller must provide.  An empty scope compiles
+\(`sources'), which the caller must provide.  An empty scope compiles
 to \"1\", so a caller never needs a special case for it."
   (let (parts)
     (when-let* ((cols (plist-get scope :collections)))
@@ -215,7 +215,7 @@ the ceiling, not to this budget."
   "Decide how to run vector search for SCOPE.
 Return a cons (STRATEGY . K): either (knn . K), meaning run vec0's KNN
 operator asking for K neighbours and keep the ones in scope, or
-(brute . nil), meaning compute the distance directly over the scoped
+\(brute . nil), meaning compute the distance directly over the scoped
 rows.
 
 An unscoped query always takes the KNN operator: there is nothing to

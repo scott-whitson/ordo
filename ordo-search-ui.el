@@ -57,7 +57,7 @@ buffer."
 (defun ordo-search--document-at-point ()
   "Return the document plist at point, or signal."
   (or (get-text-property (point) 'ordo-document)
-      (user-error "ordo-search: no document on this line")))
+      (user-error "ordo-search: No document on this line")))
 
 (defun ordo-search--passage-locator (doc p)
   "Return a \"path:line\" locator string for passage P of DOC, or nil.
@@ -179,7 +179,7 @@ every chunk, then splices the expanded document into
 `ordo-search--splice-document' -- every other document on the buffer
 is left untouched, unlike the version this replaces, which rendered
 `(list full)' and so discarded every other result on the very first
-TAB. If the re-query no longer finds a matching document (the corpus
+TAB.  If the re-query no longer finds a matching document (the corpus
 changed underneath), the buffer is left exactly as it was rather than
 erroring or blanking it."
   (interactive)
@@ -196,13 +196,13 @@ erroring or blanking it."
 (defun ordo-search-refresh ()
   "Re-run this buffer's query."
   (interactive)
-  (unless ordo-search--query (user-error "ordo-search: nothing to refresh"))
+  (unless ordo-search--query (user-error "ordo-search: Nothing to refresh"))
   (ordo-search-show ordo-search--query ordo-search--scope))
 
 (defun ordo-search-change-scope ()
   "Re-run this buffer's query at a scope chosen from `ordo-scope-presets'."
   (interactive)
-  (unless ordo-search--query (user-error "ordo-search: nothing to re-scope"))
+  (unless ordo-search--query (user-error "ordo-search: Nothing to re-scope"))
   (let* ((name (completing-read "scope: " (mapcar #'car ordo-scope-presets) nil t))
          (scope (alist-get name ordo-scope-presets nil nil #'equal)))
     (ordo-search-show ordo-search--query scope)))
@@ -276,14 +276,14 @@ the fused arm's full, independently-ranked result set.
 
 An earlier version sent only the fused documents the keyword arm had
 missed, appended after the first paint, because the sink this feeds
-(`consult--async-dynamic') only clears its display on the FIRST
-callback and APPENDS on every later one. That kept BM25's order frozen
+\(`consult--async-dynamic') only clears its display on the FIRST
+callback and APPENDS on every later one.  That kept BM25's order frozen
 for every document it found and let the fused arm only order the tail
 -- which discarded exactly the re-ranking this whole hybrid exists to
-provide. `consult--async-dynamic' passes a non-nil callback argument
+provide.  `consult--async-dynamic' passes a non-nil callback argument
 straight to the sink as an action (see its `compute' closure around
 `(funcall sink response)'), and the sink's action protocol
-(`consult--async-sink') treats the symbol `flush' as \"clear the
+\(`consult--async-sink') treats the symbol `flush' as \"clear the
 candidate list\" -- so calling CALLBACK with `flush' between the two
 result sets clears the first paint before the second one lands, and
 the fused arm's own order survives untouched. Verified against a real

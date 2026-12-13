@@ -48,7 +48,7 @@ Applies to paragraph splitting only -- a file with a boundary regexp
 in `ordo-chunk-boundary-alist' keeps one definition per chunk.  Adjacent
 paragraphs are joined, in order, while the joined piece stays at or
 under this target; a paragraph already at or over it stands alone.  nil
-(the default) keeps one paragraph per chunk, which is what every index
+\(the default) keeps one paragraph per chunk, which is what every index
 built so far holds: changing it rechunks every prose file at its next
 reindex, so it is a setting to measure with `ordo-eval' before
 adopting, not a default to flip.  It is capped at

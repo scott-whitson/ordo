@@ -22,13 +22,13 @@
   :type '(choice (const nil) directory) :group 'ordo)
 
 (defun ordo-source--info-link-target (info-node)
-  "Convert INFO-NODE from Info-mode's (MANUAL)NODE shape to org's link form.
-`ordo-source-info.el' stores each info source's node the way Info-mode
+  "Convert INFO-NODE from the `Info-mode' (MANUAL)NODE shape to org's link form.
+`ordo-source-info.el' stores each info source's node the way `Info-mode'
 writes it, e.g. \"(auth)Top\" -- that is what `Info-current-node'
 paired with the manual name looks like, and it is also the form
-Info-mode's own buffers and completion use, so keeping it as the
+`Info-mode' buffers and completion use, so keeping it as the
 stored value costs nothing there.  But org's `info:' link syntax is
-FILE#NODE, not Info-mode's parenthesised form: org parses
+FILE#NODE, not the `Info-mode' parenthesised form: org parses
 `info:(auth.info)Top' as a literal filename and errors with
 \"Info file (auth.info)Top does not exist\", rather than opening the
 auth manual's Top node.  Converting here, at render time, rather than
@@ -55,7 +55,7 @@ LINE, when given, is the line number a file link should target."
                             (or (plist-get source :title) "note")))
       ("nix-option" (format "[[nixopt:%s]]" (plist-get source :option-name)))
       ("hm-option"  (format "[[hmopt:%s]]" (plist-get source :option-name)))
-      (_ (error "ordo: cannot render a link for kind %S" kind)))))
+      (_ (error "ordo: Cannot render a link for kind %S" kind)))))
 
 (defun ordo-source-label (source)
   "Return a short human label for SOURCE."

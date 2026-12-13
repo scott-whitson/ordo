@@ -164,11 +164,11 @@ Kept beside the elisp so the two cannot drift unnoticed;
 `test/test-ordo-fts-locator.el' builds an index each way and compares.")
 
 (defun ordo--fts-locator (source title)
-  "Return SOURCE's identifying text, for the keyword index.
+  "Return SOURCE's identifying text and TITLE, for the keyword index.
 The vector arm searches meaning; the keyword arm should search
 IDENTIFIERS, and it could not, because `data_fts' held the chunk text
-alone. Measured on a 63k-chunk corpus: 0 of 8548 file chunks contained
-their own path. So \"where is the disk layout for rafik defined\" had no
+alone.  Measured on a 63k-chunk corpus: 0 of 8548 file chunks contained
+their own path.  So \"where is the disk layout for rafik defined\" had no
 way to match `hi-hardware/disko/rafik.nix' -- the answer is the
 FILENAME, and the filename was invisible to search. Option chunks
 happened to embed their own name already, which is why options fared
@@ -210,12 +210,15 @@ path had written it."
     text))
 
 (defun ordo--insert-chunk-row (sid cid text line-start line-end title vec &optional locator)
-  "Insert one chunk row for source SID/collection CID plus its
-`data_embeddings' and `data_fts' rows.  Does NOT wrap this in a
-transaction of its own: `ordo--replace-source-chunks' is the only
-caller, and wraps its own whole run of these -- a source's upsert, the
-delete of its old content, and every one of these inserts -- in one
-shared transaction, since none of that may be partial."
+  "Insert one chunk row for source SID in collection CID.
+The row goes with its `data_embeddings' and `data_fts' rows.
+TEXT is the chunk, LINE-START and LINE-END its line range, and TITLE
+its title.  VEC is its embedding and LOCATOR the keyword text.
+Does NOT wrap this in a transaction of its own:
+`ordo--replace-source-chunks' is the only caller, and wraps its own
+whole run of these -- a source's upsert, the delete of its old content,
+and every one of these inserts -- in one shared transaction, since none
+of that may be partial."
   (sqlite-execute
    (ordo-db)
    (format "INSERT INTO data (source_id, collection_id, chunk, line_start, line_end, title)
@@ -232,13 +235,13 @@ shared transaction, since none of that may be partial."
                                    (ordo--fts-text (or locator "") text))))))
 
 (defun ordo--replace-source-chunks (source cid chunks)
-  "Upsert SOURCE into collection CID and atomically replace every
-`data'/`data_embeddings'/`data_fts' row belonging to it with CHUNKS --
-a list of \(TEXT LINE-START LINE-END VEC\), one already-embedded
-replacement chunk each -- as a single sqlite transaction spanning the
-upsert, the delete of SOURCE's old content, and every new insert
-together.  Return the source id, or nil without touching the database
-at all when CHUNKS is empty -- see below.
+  "Upsert SOURCE into collection CID and atomically replace its old rows.
+Every `data'/`data_embeddings'/`data_fts' row belonging to it is
+replaced with CHUNKS -- a list of \(TEXT LINE-START LINE-END VEC\), one
+already-embedded replacement chunk each -- as a single sqlite
+transaction spanning the upsert, the delete of SOURCE's old content,
+and every new insert together.  Return the source id, or nil without
+touching the database at all when CHUNKS is empty -- see below.
 
 This is the one place either indexing path (the synchronous
 `ordo-index-source', or the asynchronous `ordo--reindex-async-
@@ -288,13 +291,14 @@ which used to stay indexed and citable indefinitely."
         sid))))
 
 (defun ordo--index-source-1 (source collection)
-  "Like `ordo-index-source' but return (SID . CHUNK-COUNT) instead of
-just CHUNK-COUNT, SID being whatever `ordo--replace-source-chunks'
-returned (nil for a zero-chunk SOURCE).  `ordo-index-source' is the
-public, documented entry point and keeps its existing chunk-count
-contract; this is the one other caller, `ordo--index-sources-with-
-progress', actually needs -- it reports the source ids indexing
-*actually wrote*, not those of a separate, eager upsert of its own (see
+  "Like `ordo-index-source' for SOURCE in COLLECTION, but return a pair.
+The pair is (SID . CHUNK-COUNT), where SID is whatever
+`ordo--replace-source-chunks' returned (nil for a zero-chunk SOURCE),
+rather than just CHUNK-COUNT.  `ordo-index-source' is the public,
+documented entry point and keeps its existing chunk-count contract;
+this is the one other caller, `ordo--index-sources-with-progress',
+actually needs -- it reports the source ids indexing *actually wrote*,
+not those of a separate, eager upsert of its own (see
 `ordo--index-sources-with-progress')."
   (let* ((cid (ordo--collection-id collection))
          (embedded (mapcar (lambda (c)
@@ -326,7 +330,7 @@ synchronous path: each chunk's embedding is fetched with a blocking
   "Rebuild `data_fts' from `data' and `sources'.  Returns the row count.
 Embeddings are NOT touched, so this is seconds rather than the 40
 minutes a reindex costs on a real corpus -- the keyword index is pure
-derived data. Run it after changing `ordo--fts-locator', or to pick up
+derived data.  Run it after changing `ordo--fts-locator', or to pick up
 locator indexing on an index built before it existed."
   (interactive)
   (with-sqlite-transaction (ordo-db)
@@ -458,7 +462,7 @@ globally to reach them is not the alternative -- that would admit
 every byte of cache under every dotted directory along with them.
 
 `pi-lens', `pi-intercom' and `pi-subagents' are three trees INSIDE `pi'
-(`~/.pi/agent/npm/node_modules/*/skills'), so they overlap it by
+\(`~/.pi/agent/npm/node_modules/*/skills'), so they overlap it by
 construction.  That overlap is excluded rather than reported because
 `~/.pi/agent/.ordoignore' names `node_modules/' -- an ignore file at the
 collection root is the only place such an exclusion can live, and this
@@ -496,7 +500,7 @@ A symbol names a variable and is read now, not when the alist was built."
   "Return the directory NAME indexes, or signal if it is not configured."
   (or (ordo-collection-resolve-directory
        (alist-get name ordo-collection-directory-alist nil nil #'equal))
-      (error "ordo: no directory configured for collection %S" name)))
+      (error "ordo: No directory configured for collection %S" name)))
 
 (defcustom ordo-index-plan
   '(("vault" . org) ("home" . file) ("emacs" . file)
@@ -513,20 +517,21 @@ expectations match on exactly those.  `mail' is absent on purpose; see
   :type '(alist :key-type string :value-type symbol) :group 'ordo)
 
 (defcustom ordo-index-max-in-flight 4
-  "Maximum number of concurrent embedding requests during an
-asynchronous `ordo-reindex-all' run (see its ASYNC argument, and
-`ordo--reindex-all-async').  Ollama itself generally only executes one
-request at a time against a given model, so this mostly bounds how
-many `curl' subprocesses (`llm' starts one per `llm-embedding-async')
-and pending callbacks can exist at once, rather than real throughput --
-but it must stay a small, finite number.  Issuing all of a collection's
-embedding requests as fast as `llm-embedding-async' will accept them
-would spawn thousands of simultaneous subprocesses for the NixOS or
-Info branches, which is its own way of making Emacs miserable to use.
-Must be at least 1: 0 would never issue a request at all, wedging an
-async run forever with `ordo--reindex-async-active' left non-nil (see
-the guard in `ordo--reindex-all-async', which is what actually enforces
-this -- the widget below only steers the customize UI away from 0)."
+  "Maximum number of concurrent embedding requests.
+This bounds an asynchronous `ordo-reindex-all' run (see its ASYNC
+argument, and `ordo--reindex-all-async').  Ollama itself generally only
+executes one request at a time against a given model, so this mostly
+bounds how many `curl' subprocesses (`llm' starts one per
+`llm-embedding-async') and pending callbacks can exist at once, rather
+than real throughput -- but it must stay a small, finite number.
+Issuing all of a collection's embedding requests as fast as
+`llm-embedding-async' will accept them would spawn thousands of
+simultaneous subprocesses for the NixOS or Info branches, which is its
+own way of making Emacs miserable to use.  Must be at least 1: 0 would
+never issue a request at all, wedging an async run forever with
+`ordo--reindex-async-active' left non-nil (see the guard in
+`ordo--reindex-all-async', which is what actually enforces this -- the
+widget below only steers the customize UI away from 0)."
   :type '(restricted-sexp :match-alternatives ((lambda (v) (and (integerp v) (> v 0))))
                            :tag "Maximum concurrent embedding requests")
   :group 'ordo)
@@ -639,16 +644,16 @@ See `ordo--prune-departed' for what each half means."
     (cons keep (length sources))))
 
 (defconst ordo--reindex-skipped :ordo-reindex-skipped
-  "Sentinel `ordo--candidate-paths' (and so `ordo--plan-cell-entries' and
-`ordo--plan-cell-source-list') returns for a missing directory,
-distinct from an empty enumeration, so callers never mistake \"this
-collection's directory is not on this host\" for \"everything in it
-was deleted\" and prune rows that are still perfectly good.  Note that
-an empty enumeration is not itself treated as a reason to prune either
--- see `ordo--prune-departed' -- this sentinel exists to keep a third,
-still different case (no directory at all) from being folded into that
-same empty value and skipping the \"directory does not exist\"
-`message' that reports it.")
+  "Sentinel `ordo--candidate-paths' returns for a missing directory.
+`ordo--plan-cell-entries' and `ordo--plan-cell-source-list' return it
+too.  It is distinct from an empty enumeration, so callers never
+mistake \"this collection's directory is not on this host\" for
+\"everything in it was deleted\" and prune rows that are still
+perfectly good.  Note that an empty enumeration is not itself treated
+as a reason to prune either -- see `ordo--prune-departed' -- this
+sentinel exists to keep a third, still different case (no directory at
+all) from being folded into that same empty value and skipping the
+\"directory does not exist\" `message' that reports it.")
 
 (defun ordo--index-sources-with-progress (name sources)
   "Index each of SOURCES into collection NAME, in order.
@@ -771,7 +776,7 @@ each chunk's embedding is fetched with `llm-embedding-async' instead,
 at most `ordo-index-max-in-flight' of them outstanding at a time, so
 the *embedding* step -- the tens-of-minutes-long part -- never blocks
 the command loop.  Gathering each collection's sources first
-(`ordo--plan-cell-entries': parsing options.json, walking the Info
+\(`ordo--plan-cell-entries': parsing options.json, walking the Info
 manuals, listing a file collection's candidate paths) is still a plain,
 synchronous call and does briefly block Emacs, same as any other
 function call -- measured around 7.44s for `info' on the real corpus,
@@ -804,8 +809,9 @@ what the run wrote, is what made the asynchronous prune safe."
     (ordo--reindex-all-sync collections)))
 
 (defun ordo--reindex-all-sync (&optional collections)
-  "Synchronous implementation of `ordo-reindex-all'.  See its docstring.
-Gathers each collection through `ordo--plan-cell-entries' and
+  "Synchronous implementation of `ordo-reindex-all' over COLLECTIONS.
+See its docstring.  Gathers each collection through
+`ordo--plan-cell-entries' and
 `ordo--expand-entry', the same enumeration the asynchronous path and
 `ordo-index-plan-census' use, so the three cannot disagree about what a
 collection contains.  An entry that cannot be read -- a dangling
@@ -908,7 +914,8 @@ collection comes back as one zero-argument function per candidate path,
 each returning that path's source plists (see `ordo--candidate-sources')
 when called.  The other kinds come back as source plists, exactly as
 before.  `ordo--reindex-async-collection' calls each function only when
-it reaches that entry.
+it reaches that entry.  OPTIONS-JSON, when non-nil, is the parsed
+options.json used for the `nixopt' and `hmopt' kinds.
 
 Why: the asynchronous reindex used to gather every source of a
 collection eagerly, before its first embedding -- and for a file
@@ -941,8 +948,9 @@ called here, or a source plist, returned in a list of one."
   (if (functionp entry) (funcall entry) (list entry)))
 
 (defun ordo--plan-cell-source-list (name kind)
-  "Return the list of source plists collection NAME's KIND would index,
-or `ordo--reindex-skipped' when its directory is absent.  This is
+  "Return the list of source plists collection NAME's KIND would index.
+The answer is `ordo--reindex-skipped' when its directory is absent.
+This is
 `ordo--plan-cell-entries' with every deferred entry expanded: the
 synchronous reindex and `ordo-index-plan-census' want the whole list in
 hand, the asynchronous one does not.  None of it talks to the embedding
@@ -1075,9 +1083,9 @@ rows each collection lists (default 15)."
                "")))))
 
 (defun ordo--reindex-async-embed-chunk (source chunk settle)
-  "Embed one CHUNK of SOURCE via `llm-embedding-async', as
-`ordo--embed-text' renders it.  Calls SETTLE with `ok'
-and the resulting (TEXT LINE-START LINE-END VEC) on success, or
+  "Embed one CHUNK of SOURCE via `llm-embedding-async'.
+The text embedded is what `ordo--embed-text' renders.  Calls SETTLE with
+`ok' and the resulting (TEXT LINE-START LINE-END VEC) on success, or
 `failed' and nil on any failure -- an embedding error, or any signal
 escaping the setup here.  Guaranteed to call SETTLE exactly once no
 matter what: a local one-shot guard makes every call after the first a
@@ -1146,7 +1154,7 @@ was a whole collection -- decides.
 Calls ON-COLLECTION-DONE with (SOURCES-REPLACED NOT-REPLACED-COUNT
 ENUMERATION) --
 SOURCES-REPLACED how many sources were actually, successfully replaced
-(not merely attempted: reporting otherwise once said \"2 source(s)
+\(not merely attempted: reporting otherwise once said \"2 source(s)
 indexed\" after a cancel that had replaced only 1), NOT-REPLACED-COUNT
 how many had at least one chunk fail to embed, or failed at the
 replace itself -- once every source either has been fully replaced,
@@ -1265,8 +1273,10 @@ the end of that outer call would fire ON-COLLECTION-DONE a second time."
       (pump))))
 
 (defun ordo--reindex-async-next-cell (run cells &optional options-json)
-  "Process CELLS (remaining `ordo-index-plan' entries), one collection at
-a time, then finish RUN.  See `ordo--reindex-all-async'.
+  "Process CELLS (remaining `ordo-index-plan' entries), one collection at a time.
+Then finish RUN.  See `ordo--reindex-all-async'.
+OPTIONS-JSON, when non-nil, is the parsed options.json that
+`ordo--plan-cell-entries' uses for a `nixopt' or `hmopt' cell.
 
 Wrapped in `condition-case': `ordo--collection-id' and
 `ordo--plan-cell-source-list' (gathering the next cell's sources -- for
@@ -1361,8 +1371,9 @@ does not attempt."
          (setq ordo--reindex-async-active nil))))))
 
 (defun ordo--reindex-all-async (&optional collections)
-  "Asynchronous implementation of `ordo-reindex-all'.  See its docstring.
-Signals a `user-error' if an asynchronous reindex is already running --
+  "Asynchronous implementation of `ordo-reindex-all' over COLLECTIONS.
+See its docstring.  Signals a `user-error' if an asynchronous reindex
+is already running --
 `ordo--replace-source-chunks''s per-source transaction makes a single
 writer safe against `C-g', not against two whole runs' sources racing
 each other.  Also signals if `ordo-index-max-in-flight' is not a
@@ -1371,7 +1382,7 @@ this -- see its docstring) would issue no requests at all and leave
 `ordo--reindex-async-active' set with nothing ever going to clear it,
 wedging every later `M-x ordo-reindex-all' for the rest of the session."
   (when ordo--reindex-async-active
-    (user-error "ordo: an asynchronous reindex is already running (M-x ordo-reindex-cancel to stop it)"))
+    (user-error "ordo: An asynchronous reindex is already running (M-x ordo-reindex-cancel to stop it)"))
   (unless (and (integerp ordo-index-max-in-flight) (> ordo-index-max-in-flight 0))
     (user-error "ordo: `ordo-index-max-in-flight' must be a positive integer, got %S"
                 ordo-index-max-in-flight))
@@ -1386,9 +1397,9 @@ wedging every later `M-x ordo-reindex-all' for the rest of the session."
 
 ;;;###autoload
 (defun ordo-reindex-cancel ()
-  "Stop an in-progress asynchronous `ordo-reindex-all' run as soon as
-possible: no *new* embedding request is issued after this is called,
-and no further collection is started.
+  "Stop an in-progress asynchronous `ordo-reindex-all' run as soon as possible.
+No *new* embedding request is issued after this is called, and no
+further collection is started.
 
 A source whose every chunk had already settled by the time this is
 called was already fully, atomically replaced (see
@@ -1442,7 +1453,7 @@ active."
   "Kinds whose freshness is a per-source content hash.
 Everything else is derived from immutable inputs -- Info manuals from a
 Nix store path, options from a flake.lock revision -- and cannot change
-without that input changing. Measured on this corpus: roughly 11,000
+without that input changing.  Measured on this corpus: roughly 11,000
 sources are mutable and 37,780 are not, so hashing everything would be
 three to four times the work to learn one bit per collection.")
 
@@ -1546,15 +1557,15 @@ there."
   "Return a per-collection freshness list of (NAME KIND STATE DETAIL).
 STATE is `fresh', `stale', `partial', `unknown' or `absent'.
 
-Two mechanisms, because the corpus holds two kinds of source. For
+Two mechanisms, because the corpus holds two kinds of source.  For
 collections built from files or org nodes, recorded hashes are compared
-against the files on disk. For collections derived from a flake.lock or
+against the files on disk.  For collections derived from a flake.lock or
 a Nix store path, the recorded provenance is compared against the
 current one -- one string, not 37,780 hashes.
 
 `unknown' is reported wherever there is no evidence: a collection
 indexed before provenance recording, or sources indexed before hashing.
-It is deliberately not folded into `stale'. They are different claims,
+It is deliberately not folded into `stale'.  They are different claims,
 and an index predating hashing would otherwise read as \"everything just
 changed\", which is noise a reader learns to ignore -- and a freshness
 report nobody reads is the thing this replaces.

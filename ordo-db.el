@@ -221,7 +221,8 @@ so the column stays NULL rather than holding a meaningless \"::\"."
   (when tags (concat ":" (string-join tags ":") ":")))
 
 (defun ordo-source-tags-parse (string)
-  "Inverse of `ordo-source-tags-string'.  Return a list of tag strings."
+  "Return the tag list parsed from STRING.
+This is the inverse of `ordo-source-tags-string'."
   (and string (split-string string ":" t)))
 
 (defun ordo--column-exists-p (db table column)
@@ -309,7 +310,7 @@ widths agree, and when they do not the error names a width, not the cause."
   (pcase-let ((`(,model ,dimension) (ordo-stored-embedder)))
     (unless (and (equal model (ordo-embedder-model))
                  (eql dimension ordo-embedding-size))
-      (user-error "ordo: the index was embedded with %s (%s dims) but the configured \
+      (user-error "ordo: The index was embedded with %s (%s dims) but the configured \
 embedder is %s (%d dims); run `ordo-recalculate-embeddings'"
                   model dimension (ordo-embedder-model) ordo-embedding-size))))
 
@@ -317,9 +318,9 @@ embedder is %s (%d dims); run `ordo-recalculate-embeddings'"
   "Insert or update the source described by PLIST.  Return its id.
 PLIST keys: :kind (required), :path, :org-id, :option-name, :info-node,
 :hash, :mtime."
-  (let ((kind (or (plist-get plist :kind) (error "ordo: source needs a :kind"))))
+  (let ((kind (or (plist-get plist :kind) (error "ordo: Source needs a :kind"))))
     (unless (member kind ordo-kind-list)
-      (error "ordo: unknown source kind %S" kind))
+      (error "ordo: Unknown source kind %S" kind))
     (sqlite-execute
      (ordo-db)
      (format "INSERT INTO sources (kind, path, org_id, option_name, info_node, hash, mtime, indexed_at, tags)
@@ -378,8 +379,8 @@ PLIST keys: :kind (required), :path, :org-id, :option-name, :info-node,
                  (ordo--sql-quote path))))))
 
 (defun ordo--delete-data-for-source (sid)
-  "Delete every `data' row for source SID, plus its data_embeddings and
-data_fts rows.  data_embeddings and data_fts are virtual tables: they
+  "Delete every `data' row for source SID, plus its embeddings and FTS rows.
+data_embeddings and data_fts are virtual tables: they
 carry no foreign key, so ON DELETE CASCADE never reaches them, and
 their rows must be deleted explicitly by rowid before `data' itself is
 deleted -- otherwise reindexing (or removing a source) accumulates
@@ -394,8 +395,8 @@ retrieval."
   (sqlite-execute (ordo-db) (format "DELETE FROM data WHERE source_id = %d;" sid)))
 
 (defun ordo-source-delete (id)
-  "Delete the source with ID and every chunk, embedding and FTS row that
-belongs to it."
+  "Delete the source with ID and every row that belongs to it.
+That is every chunk, embedding and FTS row of the source."
   (ordo--delete-data-for-source id)
   (sqlite-execute (ordo-db) (format "DELETE FROM sources WHERE id = %d;" id))
   nil)
@@ -426,8 +427,8 @@ sqlite-vec vec0 extension: %S" ordo-sqlite-vec-path))
     ;; `libsqlite3_mod_vec0.so', or an unrelated library (zlib, say)
     ;; copied to a file literally named `vec0.so'.  Left unchecked, that
     ;; keeps `ordo--init-db' running for five more statements before it
-    ;; fails at `CREATE VIRTUAL TABLE ... USING vec0' with a confusing
-    ;; `(sqlite-error "no such module: vec0")' far from its real cause.
+    ;; fails at `CREATE VIRTUAL TABLE ... USING vec0' with SQLite's own
+    ;; `no such module: vec0' far from its real cause.
     ;; Catch it here instead, naming the path and the likely cause.
     (error "ordo: `sqlite-load-extension' returned nil loading `ordo-sqlite-vec-path' \
 (%S) -- the file exists and its name passed Emacs's allow-list, but it does \
@@ -510,7 +511,7 @@ Normalising here makes that impossible rather than true by luck.
 It was true by luck: Ollama's /api/embed returns unit vectors for
 `nomic-embed-text', and every stored vector measured unit length, but
 its older /api/embeddings returns the same model's vectors unscaled
-(norm about 23), and nothing about another provider promises either.
+\(norm about 23), and nothing about another provider promises either.
 A stored vector already of unit length is passed through untouched, so
 this re-embeds nothing."
   (format "vec_f32('%s')" (json-encode (ordo--unit-vector data))))

@@ -70,6 +70,14 @@ jobs:
         # itself and finds these.  The set is the package's own
         # Package-Requires (ordo.el); `llm' provides the `llm-ollama' that
         # ordo-db.el requires at load time.  `consult' is optional by design.
+        #
+        # `package-installed-p' answers yes for a package Emacs bundles, and
+        # Emacs 30.1 bundles a transient older than the 0.13.5 ordo.el
+        # requires: it has no `transient-active-prefix', so the permission
+        # menu was a void function in this job and six of its tests failed,
+        # while the same tests passed on a machine whose profile carries the
+        # required version.  `package-install-upgrade-built-in' is what lets
+        # the archive's copy replace a bundled one.
         run: |
           emacs -Q --batch --eval "(progn
             (require 'package)
@@ -77,8 +85,9 @@ jobs:
                                      (\"melpa\" . \"https://melpa.org/packages/\")))
             (package-initialize)
             (package-refresh-contents)
+            (setq package-install-upgrade-built-in t)
             (dolist (p '(llm plz async transient))
-              (unless (package-installed-p p) (package-install p))))"
+              (package-install p t)))"
       - name: Install sqlite-vec
         # 0.1.6 is the version `ordo-vec0-k-ceiling' was measured against.
         # The checksum pins the asset, so a replaced upload fails here

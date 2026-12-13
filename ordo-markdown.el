@@ -89,6 +89,10 @@
 (require 'map)
 (require 'seq)
 (require 'org-faces)
+;; `image-flush', `image-property' and `image-supported-file-p' are
+;; autoloaded only in a build with image support, so a batch compile on one
+;; without it reports them as not known to be defined.
+(require 'image)
 (require 'url)
 (require 'url-parse)
 (require 'url-util)

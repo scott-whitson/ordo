@@ -172,6 +172,7 @@ self-improvement proposal may not change."
                                 '("off" "low" "medium" "high"))))))
 
 (cl-defmethod ordo-backend-name ((backend ordo-native-backend))
+  "Return BACKEND's display name."
   (ordo-native-backend-name backend))
 
 (defun ordo-native--offer-models (s models)
@@ -195,6 +196,7 @@ for the picker."
     (ordo-session-info-changed s)))
 
 (cl-defmethod ordo-backend-start ((backend ordo-native-backend) s)
+  "Start BACKEND's native agent for S."
   (ordo-native--open backend s))
 
 (defun ordo-native--open (backend s &optional restore)
@@ -397,11 +399,13 @@ They go in every request and are never trimmed."
 ;;;; Modes and options
 
 (cl-defmethod ordo-backend-mode ((_backend ordo-native-backend) s)
+  "Return S's current native mode."
   (ordo-native-tools--mode s))
 
 (cl-defmethod ordo-backend-set-mode ((_backend ordo-native-backend) s mode-id &optional then)
-  ;; The mode that decides is kept in ordo-native-tools.el; the modes
-  ;; object only shows it.
+  "Set S's native mode to MODE-ID, then call THEN.
+The mode that decides is kept in ordo-native-tools.el; the modes
+object only shows it."
   (ordo-native-tools--set-mode s mode-id)
   (setf (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s)))
   (ordo-session-info-changed s 'mode)
@@ -409,6 +413,7 @@ They go in every request and are never trimmed."
 
 (cl-defmethod ordo-backend-set-config-option ((_backend ordo-native-backend) s id value
                                              &optional then)
+  "Set S's native config option ID to VALUE, then call THEN."
   (let ((option (ordo-native--option s id)))
     (unless option
       (user-error "No config option %s" id))
@@ -424,6 +429,7 @@ They go in every request and are never trimmed."
     (when then (funcall then))))
 
 (cl-defmethod ordo-backend-set-model ((backend ordo-native-backend) s model-id &optional then)
+  "Set S's native model to MODEL-ID on BACKEND, then call THEN."
   (ordo-backend-set-config-option backend s "model" model-id then))
 
 ;;;; A turn
@@ -445,10 +451,11 @@ usage fields."
             :reasoning (:effort ,level))))))
 
 (cl-defmethod ordo-backend-prompt ((_backend ordo-native-backend) s text)
-  ;; The first prompt of a start or a resume waits for the MCP servers,
-  ;; then gives the system message what unidex recalls for the project,
-  ;; then asks what it recalls for TEXT.  A session with no unidex server
-  ;; pays none of it.
+  "Send TEXT to S's native agent.
+The first prompt of a start or a resume waits for the MCP servers,
+then gives the system message what unidex recalls for the project,
+then asks what it recalls for TEXT.  A session with no unidex server
+pays none of it."
   (ordo-native-mcp-wait s)
   (ordo-native--recall-start s)
   (ordo-native--put s :note (ordo-native--recall-note s text))
@@ -908,30 +915,34 @@ and every tool call without a result gets \"cancelled by the user\"."
     (ordo-native--keep-steer s)))
 
 (cl-defmethod ordo-backend-cancel ((_backend ordo-native-backend) s)
+  "Cancel S's native turn."
   (when (ordo-native--state s :turn)
     (ordo-native--abort s)
     (ordo-session-turn-ended s "cancelled")))
 
 (cl-defmethod ordo-backend-stop ((_backend ordo-native-backend) s)
-  ;; `ordo-session-end' sets `done' itself.  A card still asking can no
-  ;; longer be answered.  The MCP servers stop last: `ordo-native--abort'
-  ;; has cleared the turn, so an answer they were still writing is
-  ;; dropped instead of run.
+  "Stop S's native agent.
+`ordo-session-end' sets `done' itself.  A card still asking can no
+longer be answered.  The MCP servers stop last: `ordo-native--abort'
+has cleared the turn, so an answer they were still writing is
+dropped instead of run."
   (ordo-native--abort s)
   (ordo-session-drop-requests s 'cancelled 'cancelled)
   (ordo-native-mcp-stop s))
 
 (cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) s request choice)
-  ;; REQUEST is the dispatch's own; only it acts on the answer.
+  "Answer S's REQUEST with CHOICE.
+REQUEST is the dispatch's own; only it acts on the answer."
   (let ((turn (ordo-native--state s :turn)))
     (condition-case err
         (ordo-native-tools-answer request choice)
       (error (ordo-native--internal-error s turn err)))))
 
 (cl-defmethod ordo-backend-steer ((_backend ordo-native-backend) s text)
-  ;; `ordo-session-steer' adds the user entry; this only queues the text
-  ;; for the next request.  An open permission prompt is denied, through
-  ;; the session's own answer, so the turn moves on to that request.
+  "Queue TEXT to steer S's running native turn.
+`ordo-session-steer' adds the user entry; this only queues the text
+for the next request.  An open permission prompt is denied, through
+the session's own answer, so the turn moves on to that request."
   (when (ordo-native--state s :turn)
     (ordo-native--put s :steer (append (ordo-native--state s :steer) (list text)))
     (when (ordo-session-permissions s)
@@ -1101,9 +1112,10 @@ only once the entries hold all it does; until then it is appended to."
     (ordo-session-startup-step s (list :resumed (ordo-session-id s)))))
 
 (cl-defmethod ordo-backend-resume ((backend ordo-native-backend) s)
-  ;; `done' comes back only through `starting'.  The run's state starts
-  ;; empty, and `ordo-native--open' gives the starting mode again with no
-  ;; `always' answer, and offers the stored model.
+  "Resume S's native agent on BACKEND.
+`done' comes back only through `starting'.  The run's state starts
+empty, and `ordo-native--open' gives the starting mode again with no
+`always' answer, and offers the stored model."
   (ordo-session-set-status s 'starting)
   (setf (ordo-session-startup s) nil
         (ordo-session-state s) nil)
@@ -1118,9 +1130,10 @@ only once the entries hold all it does; until then it is appended to."
 
 (cl-defmethod ordo-backend-answer-elicitation ((_backend ordo-native-backend) _s _request
                                               _action _content)
-  ;; A native session never asks the person a structured question, so
-  ;; there is no request to answer.  The generic has no default method,
-  ;; and `ordo-session-answer-elicitation' calls it for any backend.
+  "Do nothing: a native session asks no structured question.
+A native session never asks the person a structured question, so
+there is no request to answer.  The generic has no default method,
+and `ordo-session-answer-elicitation' calls it for any backend."
   nil)
 
 (provide 'ordo-native)

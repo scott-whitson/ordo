@@ -14,15 +14,15 @@
 ;;
 ;; DELIBERATE NON-GOAL: derived collections are never reindexed automatically.
 ;; The spec asked for "options reindex when the flake.lock hash changes", and
-;; that is the wrong shape here. Rebuilding the option collections means
+;; that is the wrong shape here.  Rebuilding the option collections means
 ;; embedding 30,174 chunks -- roughly 40 minutes of GPU on this machine --
-;; and a NixOS rebuild changes flake.lock routinely. A switch must not
-;; silently start a 40-minute background job. ordo reports the staleness and
+;; and a NixOS rebuild changes flake.lock routinely.  A switch must not
+;; silently start a 40-minute background job.  ordo reports the staleness and
 ;; leaves `ordo-reindex-all' to the operator, who knows whether now is a good
 ;; time.
 ;;
-;; Everything here is bounded on purpose. A save re-indexes exactly one
-;; source. The idle sweep does at most `ordo-watch-sweep-batch' sources per
+;; Everything here is bounded on purpose.  A save re-indexes exactly one
+;; source.  The idle sweep does at most `ordo-watch-sweep-batch' sources per
 ;; tick and remembers where it stopped, because the alternative -- rehashing
 ;; the whole mutable half (roughly 11,000 paths) and re-embedding whatever
 ;; moved, in one go, on an idle timer -- is how a background feature becomes
@@ -128,8 +128,9 @@ Nil for a collection `ordo-index-plan' does not build, which is also how
 
 (defun ordo-watch--sources-for (path collection chunker)
   "Return the source plists PATH contributes to COLLECTION, or nil.
-Shared by the single-path save path and the sweep's batched reindex, so
-the two cannot disagree about what a path produces."
+CHUNKER is the collection's kind, `file' or `org'.  Shared by the
+single-path save path and the sweep's batched reindex, so the two
+cannot disagree about what a path produces."
   (pcase chunker
     ('file (and (ordo-indexable-file-p path (ordo-collection-directory collection))
                 (list (ordo-file-source path))))
@@ -332,8 +333,9 @@ Returns how many paths produced sources, matching the sweep's own count
 
 (defun ordo-watch-reindex-path (path &optional quiet)
   "Re-index PATH if ordo indexes the directory it lives in.
-Returns the collection it was indexed into, or nil.  Only `file' and
-`org' collections are touched: those are the mutable kinds.  This is
+QUIET, when non-nil, suppresses the message.  Returns the collection
+it was indexed into, or nil.  Only `file' and `org' collections are
+touched: those are the mutable kinds.  This is
 `ordo-watch--reindex-paths' for one path.
 
 Whether the embedding blocks Emacs is `ordo-watch-async''s decision:

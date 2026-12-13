@@ -98,7 +98,7 @@ kind would pick its first option whatever the person chose."
 
 (defun ordo-chat-permission--check ()
   "Open the menu for the oldest request the selected window's buffer shows.
-A deferred request waits for C-c C-p."
+A deferred request waits for \\[ordo-chat-permission-menu-open]."
   (setq ordo-chat-permission--timer nil)
   (unless (transient-active-prefix)
     (when-let* ((item (ordo-chat-elicit--next ordo-chat-permission--queue

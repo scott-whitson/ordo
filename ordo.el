@@ -87,7 +87,7 @@
 `package-get-version' is pure, so byte-compiling this file folds the
 header's value into the .elc; loaded from source, it reads the header
 at load time.  An installed package reports its directory's version
-(a MELPA snapshot number), which is the version that is actually
+\(a MELPA snapshot number), which is the version that is actually
 running.  \"unknown\" covers evaluating this buffer with no file behind
 it, where there is no header to read.  The MCP `serverInfo.version'
 reports this value, so a client can tell which ordo it is talking to.")
@@ -111,7 +111,7 @@ recall@k at all."
   "Weight on the vector arm's RRF contribution; the keyword arm is 1.
 
 2 rather than 1 because the arms are not equally good and weighting them
-equally cost real recall. Measured over 33 questions against a
+equally cost real recall.  Measured over 33 questions against a
 63k-chunk corpus, weight 1 against weight 2:
 
   recall@3   0.33 -> 0.42
@@ -120,8 +120,8 @@ equally cost real recall. Measured over 33 questions against a
   questions retrieving their target at all  25 -> 26 of 33
 
 Better at every cutoff, which is why this one is a default change and
-`ordo-rrf-k' is not. For context, the arms alone score 0.48/0.52/0.67
-(vector) and 0.18/0.27/0.48 (BM25): the keyword arm is weak at the top
+`ordo-rrf-k' is not.  For context, the arms alone score 0.48/0.52/0.67
+\(vector) and 0.18/0.27/0.48 (BM25): the keyword arm is weak at the top
 of the list and useful further down."
   :type 'number :group 'ordo)
 
@@ -132,13 +132,13 @@ arms matters more.
 
 60 comes from the original RRF paper, which fused lists thousands of
 items long, while ordo fuses two lists of `ordo-knn-candidates' items --
-40 by default. That mismatch looks like it should matter and, measured,
+40 by default.  That mismatch looks like it should matter and, measured,
 it does not resolve: swept at K in {10,20,60,120} with
 `ordo-rrf-semantic-weight' 2 over a 33-question set, K=20 was best at
 recall@3 and @5 (0.48/0.61) while K=120 was best at @10 (0.82) and K=60
-sat between them (0.42/0.58/0.79). Those spreads are one to two
+sat between them (0.42/0.58/0.79).  Those spreads are one to two
 expectations out of thirty-four -- inside the noise of a single
-question. 60 is kept because nothing beat it consistently, NOT because
+question.  60 is kept because nothing beat it consistently, NOT because
 it is known to be right; resolving this needs a larger set, not more
 sweeping of this one."
   :type 'integer :group 'ordo)
@@ -385,30 +385,30 @@ both words anywhere.  An odd number of quotes is a `user-error' naming
 PROMPT, because silently dropping the odd quote and degrading the
 phrase to an OR-join answers a different question than the one asked.
 
-Do not add stopword filtering here. It was tried, measured, and
+Do not add stopword filtering here.  It was tried, measured, and
 reverted, and the measurement is worth keeping because the intuition is
 so appealing: dropping `how', `do', `the' by hand duplicates what BM25's
 IDF factor already does, and doing it anyway COST recall -- 0.45 at k=5
-with filtering against 0.55 without, on a 33-question set. BM25 knows
+with filtering against 0.55 without, on a 33-question set.  BM25 knows
 more about term weighting than a hand-written stopword list does.
 
-Filtering oversized documents by hand is the same mistake. BM25's length
+Filtering oversized documents by hand is the same mistake.  BM25's length
 normalisation already penalises them: this corpus contains a
 594,549-character Info index node, and across 330 retrieved results it
 was never returned once.
 
-Nor prefix queries (`term*'). The motivating case was exact and real: a
+Nor prefix queries (`term*').  The motivating case was exact and real: a
 question about the \"disk layout\" cannot match `disko/rafik.nix', because
 FTS5 does not stem and `disk' and `disko' are different tokens. Prefix
 matching closes that gap and makes everything worse anyway -- swept at
 floors of 3, 4, 5 and 6 characters it cost recall at every cutoff
-(0.70 to 0.67 at k=5, 0.91 to 0.85 at k=10) and took the miss count from
+\(0.70 to 0.67 at k=5, 0.91 to 0.85 at k=10) and took the miss count from
 three to five, because `disk*' also matches `disk', `disks' and
 `diskLayout' and the extra matches drown the signal. It did not even fix
 its motivating case. Three hand-tuned interventions have now lost to
 BM25's own weighting; treat that as the prior."
   (when (cl-oddp (cl-count ?\" prompt))
-    (user-error "ordo: unmatched double quote in query %S" prompt))
+    (user-error "ordo: Unmatched double quote in query %S" prompt))
   (let ((phrases nil) (unquoted "") (start 0))
     (while (string-match "\"\\([^\"]*\\)\"" prompt start)
       (setq unquoted (concat unquoted (substring prompt start (match-beginning 0))))
@@ -429,9 +429,9 @@ BM25's own weighting; treat that as the prior."
        " OR "))))
 
 (defun ordo--retrieve-rows (ids)
-  "Return a (KIND PATH INFO-NODE ORG-ID OPTION-NAME CHUNK LINE-START
-LINE-END TITLE) row per id in IDS, IN THE ORDER IDS GIVES.
-IDS are `data' row ids (the same rowids `data_embeddings' and
+  "Return one row per id in IDS, IN THE ORDER IDS GIVES.
+A row is (KIND PATH INFO-NODE ORG-ID OPTION-NAME CHUNK LINE-START
+LINE-END TITLE).  IDS are `data' row ids (the same rowids `data_embeddings' and
 `data_fts' use).  Joins across to `sources' for whichever locator
 column KIND actually uses; the other three come back nil.  Returns
 nil, rather than erroring, when IDS is empty -- an empty SQL IN-list

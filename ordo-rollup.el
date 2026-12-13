@@ -55,7 +55,7 @@ lost."
     ('max (or (car scores) 0.0))
     ('top-n (apply #'+ 0.0 (take ordo-rollup-top-n scores)))
     ('sum (apply #'+ 0.0 scores))
-    (other (error "ordo-rollup: unknown `ordo-rollup-function': %S" other))))
+    (other (error "ordo-rollup: Unknown `ordo-rollup-function': %S" other))))
 
 (defun ordo-rollup--better-p (a b)
   "Rank document A before B.

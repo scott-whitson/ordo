@@ -122,7 +122,7 @@ gate, but two different :check values are refused."
 (declare-function ordo-crew-gate--on-change "ordo-crew-gate")
 
 (defun ordo-crew--gate-on-change (root id verb)
-  "Hand a `done' or `decide' on ROOT's queue to its gate, loading it first.
+  "Hand VERB on ID in ROOT's queue to its gate, loading it first.
 A gated root's checked items are marked ready, and its bundles decided,
 whether or not a crew member runs; see `ordo-crew-gate--on-change'."
   (when (and (memq verb '(done decide)) (ordo-crew--gated-p root))
@@ -262,11 +262,11 @@ Each is (ROOT MEMBER TIME . TEXTS): TIME is when it began to wait, and
 TEXTS the nudges it gets once it starts.")
 
 (defvar ordo-crew--failed-starts nil
-  "Alist of ((ROOT . MEMBER) . N): sessions of a fresh member that failed
-before finishing a turn, in a row.  From 2 on, only the human restarts
-it (see `ordo-crew-wake'): each start costs a brief's worth of tokens,
-and a member whose agent cannot start would otherwise restart every
-minute.")
+  "Alist of ((ROOT . MEMBER) . N).
+N counts the sessions of a fresh member that failed before finishing a
+turn, in a row.  From 2 on, only the human restarts it (see
+`ordo-crew-wake'): each start costs a brief's worth of tokens, and a
+member whose agent cannot start would otherwise restart every minute.")
 
 (defvar ordo-crew--wake-expected nil
   "Alist of ((ROOT . MEMBER) . IDS): items a sleeping member is told about.
@@ -406,7 +406,7 @@ config is left alone."
     text))
 
 (defun ordo-crew--start-refusal (member role brief)
-  "Return why MEMBER with ROLE cannot start, or nil when it can.
+  "Return why MEMBER with ROLE cannot start on BRIEF, or nil when it can.
 A brief or protocol written as an absolute file name that cannot be
 read would reach the member as the path itself, because
 `ordo-crew--text' hands back what it could not read: the member would

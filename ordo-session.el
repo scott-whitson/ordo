@@ -198,41 +198,42 @@ expanded and given a trailing slash before they are compared."
 (cl-defgeneric ordo-backend-name (backend)
   "Return BACKEND's display name as a string.")
 (cl-defgeneric ordo-backend-start (backend session)
-  "Start the agent for SESSION.")
+  "Start BACKEND's agent for SESSION.")
 (cl-defgeneric ordo-backend-prompt (backend session text)
-  "Send TEXT to the agent as the next prompt of SESSION.")
+  "Send TEXT to BACKEND's agent as the next prompt of SESSION.")
 (cl-defgeneric ordo-backend-cancel (backend session)
-  "Cancel SESSION's running turn, and any permission request in it.")
+  "Cancel SESSION's running turn on BACKEND, and any permission request in it.")
 (cl-defgeneric ordo-backend-answer (backend session request choice)
-  "Answer REQUEST, opaque to the model, with CHOICE: allow, always or deny.")
+  "Answer SESSION's REQUEST on BACKEND, opaque to the model, with CHOICE.
+CHOICE is allow, always or deny.")
 (cl-defgeneric ordo-backend-answer-elicitation (backend session request action content)
-  "Answer SESSION's elicitation REQUEST with ACTION and CONTENT.
+  "Answer SESSION's elicitation REQUEST on BACKEND with ACTION and CONTENT.
 REQUEST is opaque to the model.  ACTION is \"accept\", \"decline\" or
 \"cancel\", and CONTENT is the accepted answers, a plist keyed by field
 name, or nil.")
 (cl-defgeneric ordo-backend-stop (backend session)
-  "Shut down SESSION's agent.")
+  "Shut down SESSION's agent on BACKEND.")
 (cl-defgeneric ordo-backend-mode (backend session)
-  "Return SESSION's current agent mode as a string, or nil when it has none."
+  "Return SESSION's current agent mode on BACKEND, or nil when it has none."
   (ignore backend session)
   nil)
 (cl-defgeneric ordo-backend-resume (backend session)
-  "Reattach SESSION to an agent that already ran it."
+  "Reattach SESSION to a BACKEND agent that already ran it."
   (ignore session)
   (user-error "%s cannot resume sessions" (ordo-backend-name backend)))
 (cl-defgeneric ordo-backend-set-mode (backend session mode-id &optional then)
-  "Ask SESSION's agent to switch to MODE-ID.
+  "Ask SESSION's BACKEND agent to switch to MODE-ID.
 THEN, when non-nil, is called with no argument once the agent answers,
 whether it agreed or not."
   (ignore session mode-id then)
   (user-error "%s cannot set modes" (ordo-backend-name backend)))
 (cl-defgeneric ordo-backend-set-model (backend session model-id &optional then)
-  "Ask SESSION's agent to switch to MODEL-ID.
+  "Ask SESSION's BACKEND agent to switch to MODEL-ID.
 THEN is as for `ordo-backend-set-mode'."
   (ignore session model-id then)
   (user-error "%s cannot set models" (ordo-backend-name backend)))
 (cl-defgeneric ordo-backend-set-config-option (backend session id value &optional then)
-  "Ask SESSION's agent to set its config option ID to VALUE.
+  "Ask SESSION's BACKEND agent to set its config option ID to VALUE.
 THEN is as for `ordo-backend-set-mode'."
   (ignore session id value then)
   (user-error "%s cannot set config options" (ordo-backend-name backend)))
@@ -341,7 +342,7 @@ was asked, and nil otherwise."
   "The statuses a session may move to, by the status it is in.
 An ended session comes back only through `starting', which a resume
 does.  A session that needs the person goes back to where it asked from
-(see `ordo-session--settle'), so an answer never leaves a session
+\(see `ordo-session--settle'), so an answer never leaves a session
 `working' with no turn to end.")
 
 (defun ordo-session-set-status (session status)
@@ -957,7 +958,8 @@ instead.  Three things leave the title alone: a title that is not the
 directory's name, which is already someone's choice, the agent's or the
 person's; a prompt ordo sent itself, which is not the person speaking;
 and any prompt but the session's first, so the name is chosen once and a
-later prompt never replaces it."
+later prompt never replaces it.  EVENT is the session event and ENTRY the
+entry it carries."
   (when (and (eq event 'entry-added)
              (eq (plist-get entry :type) 'user)
              (not (plist-get entry :distill))
@@ -1068,7 +1070,8 @@ runs: see `ordo-session-running-p'."
 A prompt is saved as it is sent, not only at the turn's end: a crash
 mid-turn then loses the answer being streamed and not the prompt that
 asked for it.  A `starting' session's user entries are a replay, which
-is saved when it is whole."
+is saved when it is whole.  EVENT is the session event and ENTRY the
+entry it carries."
   (when (pcase event
           ('status-changed (memq (ordo-session-status session) '(idle done failed)))
           ('entry-added (and (eq (plist-get entry :type) 'user)

@@ -311,8 +311,8 @@ fact a Merged column used to spend seven characters on."
 
 (defun ordo-crew-board--waiting-in (rows-progress stages)
   "The (REF . STAGE) pairs in ROWS-PROGRESS waiting on the human.
-A piece waits at the first stage it has not reached, once it has merged,
-when the human owns that stage."
+A piece waits at the first of STAGES it has not reached, once it has
+merged, when the human owns that stage."
   (delq nil
         (mapcar (lambda (rp)
                   (let ((row (car rp)) (progress (cdr rp)))
