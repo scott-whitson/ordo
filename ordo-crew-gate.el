@@ -646,12 +646,16 @@ commit instead of calling it bad.")
     "sh" "-c" ,ordo-crew-gate--bisect-step "ordo-gate-step" ,@check))
 
 (defun ordo-crew-gate--first-bad (run-dir)
-  "The first bad commit the bisect run in RUN-DIR found, or nil."
+  "The first bad commit the bisect run in RUN-DIR found, or nil.
+git quotes the word in some versions and not in others: one writes \"is the
+first bad commit\" and another \"is the first 'bad' commit\".  Reading only
+one of them left the bisect's answer unread, and a gate that cannot read it
+blames no branch at all, which is the worst answer it can give."
   (let ((file (expand-file-name "output" run-dir)))
     (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
-        (when (re-search-forward "^\\([0-9a-f]\\{40,64\\}\\) is the first bad commit" nil t)
+        (when (re-search-forward "^\\([0-9a-f]\\{40,64\\}\\) is the first .?bad.? commit" nil t)
           (match-string 1))))))
 
 (defun ordo-crew-gate--retry (root bundle-id question &optional evidence)

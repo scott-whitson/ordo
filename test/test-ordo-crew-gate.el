@@ -1199,5 +1199,21 @@
     (let ((process-environment (cons "GIT_TRACE=1" process-environment)))
       (should (ordo-crew-gate--tree-p (ordo-crew-gate--tree root))))))
 
+(ert-deftest gate-the-bisect-answer-is-read-whatever-git-quotes-it-with ()
+  ;; git 2.54 writes "is the first bad commit" and the git on CI's runner
+  ;; writes "is the first 'bad' commit".  Reading one of them and not the
+  ;; other made the gate blame no branch at all, on CI only.
+  (let ((dir (make-temp-file "gate-bisect" t))
+        (sha (make-string 40 ?a)))
+    (unwind-protect
+        (dolist (phrase '("is the first bad commit"
+                          "is the first 'bad' commit"
+                          "is the first `bad` commit"))
+          (with-temp-file (expand-file-name "output" dir)
+            (insert "Bisecting: 0 revisions left\n" sha " " phrase "\n"
+                    "bisect found first bad commit\n"))
+          (should (equal (ordo-crew-gate--first-bad dir) sha)))
+      (delete-directory dir t))))
+
 (provide 'test-ordo-crew-gate)
 ;;; test-ordo-crew-gate.el ends here
