@@ -211,7 +211,12 @@ only prove the test file's load order."
                 "  (kill-emacs 2)))")))
     (with-temp-buffer
       (should (= (call-process emacs nil (list t t) nil
-                               "-Q" "-batch" "-L" as-root
+                               ;; The child is `-Q', so it has to be told
+                               ;; where the dependencies are, as
+                               ;; `test/run.sh' tells its own Emacs.
+                               "-Q" "-batch"
+                               "--eval" "(progn (require 'package) (package-initialize))"
+                               "-L" as-root
                                "--eval" probe)
                  0))
       ;; Emacs 31 may print obsolete-macro warnings from `ordo-scope.el'

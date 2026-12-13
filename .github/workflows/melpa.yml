@@ -69,7 +69,9 @@ jobs:
         # `run.sh' runs Emacs with `-Q', so it calls `package-initialize'
         # itself and finds these.  The set is the package's own
         # Package-Requires (ordo.el); `llm' provides the `llm-ollama' that
-        # ordo-db.el requires at load time.  `consult' is optional by design.
+        # ordo-db.el requires at load time.  `consult' is optional to ordo
+        # itself, but `test-ordo-search-consult.el' exercises the command it
+        # defines, which only exists when consult does, so the suite needs it.
         #
         # `package-installed-p' answers yes for a package Emacs bundles, so
         # the transient here is Emacs 30.1's own 0.7.2 and not the 0.13.5
@@ -85,8 +87,20 @@ jobs:
                                      (\"melpa\" . \"https://melpa.org/packages/\")))
             (package-initialize)
             (package-refresh-contents)
-            (dolist (p '(llm plz async transient))
+            (dolist (p '(llm plz async transient consult))
               (unless (package-installed-p p) (package-install p))))"
+      - name: Install bubblewrap
+        # The crew gate and the self-improvement loop run their checks in a
+        # bubblewrap sandbox and are `gated-out' without it.  Five suites
+        # exercise that path and fail rather than skip when it is missing.
+        # Ubuntu 24.04 and later restrict unprivileged user namespaces, which
+        # bwrap needs, so the sysctl is part of the install; the last line
+        # proves bwrap works rather than assuming it.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / --dev /dev --proc /proc true
       - name: Install sqlite-vec
         # 0.1.6 is the version `ordo-vec0-k-ceiling' was measured against.
         # The checksum pins the asset, so a replaced upload fails here

@@ -246,7 +246,12 @@ hanging the whole suite the way the defect hangs a daemon."
                 (start-process
                  "ordo-fifo-probe" out
                  (expand-file-name invocation-name invocation-directory)
-                 "-Q" "-batch" "-L" asf-root
+                 ;; The child is `-Q', so it has to be told where the
+                 ;; dependencies are, as `test/run.sh' tells its own Emacs;
+                 ;; without it `ordo-db' cannot require `llm-ollama'.
+                 "-Q" "-batch"
+                 "--eval" "(progn (require 'package) (package-initialize))"
+                 "-L" asf-root
                  "-l" (expand-file-name "ordo-source-file.el" asf-root)
                  "--eval"
                  (format "(princ (format \"VERDICT:%%S COUNT:%%d\" (ordo--text-file-p %S) (length (ordo--file-list %S))))"
