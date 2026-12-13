@@ -100,7 +100,11 @@ kind would pick its first option whatever the person chose."
   "Open the menu for the oldest request the selected window's buffer shows.
 A deferred request waits for \\[ordo-chat-permission-menu-open]."
   (setq ordo-chat-permission--timer nil)
-  (unless (transient-active-prefix)
+  ;; `transient-prefix-object', not `transient-active-prefix': the latter is
+  ;; the newer name and does not exist in Transient 0.7.2, which Emacs 30.1
+  ;; and 30.2 bundle and which is this package's floor.  Both return nil
+  ;; when no transient is open, which is all this asks.
+  (unless (transient-prefix-object)
     (when-let* ((item (ordo-chat-elicit--next ordo-chat-permission--queue
                                               (window-buffer (selected-window)))))
       (ordo-chat-permission--open item))))

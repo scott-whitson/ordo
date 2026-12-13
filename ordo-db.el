@@ -242,7 +242,7 @@ number claims otherwise."
     t))
 
 (defun ordo--migrate-db (db)
-  "Bring DB's schema up to the `ordo-db-schema-version' variable.
+  "Bring DB's schema up to the variable `ordo-db-schema-version'.
 Idempotent: safe to run on a fresh database, on a current one, and on
 one interrupted midway through an earlier migration."
   (ordo--ensure-column db "sources" "tags" "TEXT")
