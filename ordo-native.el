@@ -76,12 +76,14 @@ The first %s is the project's path and the second the session's tool
 list, from `ordo-native--tools-section'.")
 
 (defun ordo-native--tools-section (s)
-  "Return the tool list for session S's system message.
-The count and the bullets are the tools `ordo-native-tools-definitions'
-offers S, so a session started as a delegate is told of the eight it has
-rather than the nine it does not."
+  "Return the base tool list for session S's system message.
+The count and the bullets are S's base tools, `ordo-native-tools--offered'
+for S.  The crew tools and the MCP tools `ordo-native-tools-definitions'
+adds are named only as coming with them, since an MCP server's tools are
+known only once its tool list arrives.  A session started as a delegate is
+told of the eight base tools it has rather than the nine it does not."
   (let ((defs (ordo-native-tools--offered s)))
-    (format "You have %d tools.  Paths are relative to the project unless absolute.\n%s"
+    (format "You have %d of the base tools; your crew and MCP tools come with them.  Paths are relative to the project unless absolute.\n%s"
             (length defs)
             (mapconcat (lambda (d)
                          (let ((f (plist-get d :function)))

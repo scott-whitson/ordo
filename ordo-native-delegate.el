@@ -168,9 +168,12 @@ reads its turn end."
          (record (list :parent parent :child child :name name :task task
                        :limit limit :sent nil :ended nil :done done :timer nil)))
     (setf (ordo-session-model child) (ordo-session-model parent))
+    ;; Before the start: `ordo-backend-start' builds and stores the
+    ;; child's system message, and the mark decides whether that message
+    ;; names `delegate'.
+    (ordo-native-tools-mark-delegated child)
     (ordo-backend-start backend child)
     (ordo-session-set-mode child (ordo-native-tools--mode parent))
-    (ordo-native-tools-mark-delegated child)
     (push record ordo-native-delegate--live)
     (add-hook 'ordo-session-events-functions #'ordo-native-delegate--on-event)
     (require 'ordo-chat)

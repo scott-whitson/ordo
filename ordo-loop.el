@@ -116,6 +116,7 @@ change the native backend at all (controller ruling, 2026-12-10).")
     ordo-native-tools--crew-definitions ordo-native-tools-crew-heard
     ordo-native-tools--crew ordo-native-tools-mcp-p
     ordo-native-tools-mcp-prefix ordo-native-tools--nine
+    ordo-native-tools--offered
     ordo-native-tools--delegated ordo-native-tools-delegated-p
     ordo-native-tools-mark-delegated
     ordo-native-delegate-cancel

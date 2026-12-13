@@ -154,14 +154,16 @@ that names something in its entry has one to name."
       (should-not (member "delegate" (and-names (ordo-native-tools-definitions child)))))))
 
 (ert-deftest and-a-child-s-system-message-lists-the-eight-it-is-offered ()
-  (and-with (s _server '(:replies (((:text "ok") (:finish "stop")))))
+  (and-with (s server '(:replies (((:text "ok") (:finish "stop")))))
     (and-run s "delegate" '(:task "x") nil)
     (let* ((child (and-child s))
-           (child-prompt (ordo-native-system-prompt child))
-           (parent-prompt (ordo-native-system-prompt s)))
-      (should (string-search "You have 8 tools" child-prompt))
+           (child-prompt (plist-get (car (ordo-native--state child :messages)) :content))
+           (parent-prompt (plist-get (car (ordo-native--state s :messages)) :content))
+           (sent (plist-get (car (fake-openai-requests server)) :messages)))
+      (should (string-search "You have 8 of the base tools" child-prompt))
       (should-not (string-search "\n- delegate:" child-prompt))
-      (should (string-search "You have 9 tools" parent-prompt))
+      (should (equal (plist-get (car sent) :content) child-prompt))
+      (should (string-search "You have 9 of the base tools" parent-prompt))
       (should (string-search "\n- delegate:" parent-prompt)))))
 
 (ert-deftest and-the-ceiling-says-still-running-and-wait-resumes ()
@@ -227,7 +229,8 @@ that names something in its entry has one to name."
     (should-not (ordo-native-tools-call-asks-p s "delegate" '(:task "x") "auto"))))
 
 (ert-deftest and-the-delegate-symbols-are-forbidden ()
-  (dolist (sym '(ordo-native-tools--nine ordo-native-tools--delegated
+  (dolist (sym '(ordo-native-tools--nine ordo-native-tools--offered
+                 ordo-native-tools--delegated
                  ordo-native-tools-delegated-p ordo-native-tools-mark-delegated
                  ordo-native-delegate-cancel))
     (should (memq sym ordo-loop-forbidden-symbols))))
