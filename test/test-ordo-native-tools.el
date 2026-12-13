@@ -1,4 +1,4 @@
-;;; test-ordo-native-tools.el --- native loop: the six tools -*- lexical-binding: t; -*-
+;;; test-ordo-native-tools.el --- native loop: the tools -*- lexical-binding: t; -*-
 (add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
 (add-to-list 'load-path (expand-file-name ".." (file-name-directory
                                                 (or load-file-name buffer-file-name))))

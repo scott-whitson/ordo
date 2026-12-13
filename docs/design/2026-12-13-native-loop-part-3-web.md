@@ -279,3 +279,46 @@ calls and results are drawn, logged and resumed as the six already are.
 - What `README.org` says. Its "Network access" section is where a reader
   checks whether ordo reaches the internet, and after this part a native
   session does, on the model's request.
+
+## As built
+
+Both tools are in `ordo-native-web.el`, offered by `ordo-native-tools--eight`,
+dispatched from `ordo-native-tools--run`, and gated by the shell rule in
+`ordo-native-tools-asks-p`. The new symbols join
+`ordo-loop-forbidden-symbols`. What the build found, where it differs from
+the plan above:
+
+- **The fetch does not go through `plz`.** `plz` skips a redirect's header
+  block before it parses a response (`plz--skip-redirect-headers`), because
+  its model is that curl follows redirects and `plz` reads the last answer.
+  With `--no-location`, the only header block is the redirect's, so
+  `plz--http-status` parses an empty buffer, the sentinel raises
+  `wrong-type-argument`, and neither callback runs. A 3xx therefore cannot
+  reach either of them. The fetch runs curl itself, with the body going to a
+  file and `--write-out` carrying the status, the media type and the redirect
+  target back on standard output. That also removes the hazard the plan
+  named: there is no longer a `plz-curl-default-args` in front of
+  `--no-location` for a later edit to reorder.
+- **The search keeps `plz`**, which is all a 2xx needs.
+- **The endpoint answers server-sent events, not JSON.** The payload is one
+  `data:` line whose text is a block per result, with `Title:`, `URL:`,
+  `Published:`, `Author:` and `Highlights:` lines, and results separated by a
+  line of three dashes. Both wrappers are peeled in `ordo-native-web--results`.
+- **curl's exit code is checked before the status.** With `--max-filesize`,
+  curl reports the status it read and then gives up, so a body over the cap
+  arrives as a 200 with an empty body. Reading the status first reported it
+  as a successful fetch of nothing.
+- **The size cap is read when the command is built**, not at load time, so a
+  test can set it small.
+- **The tests narrow the address check rather than disabling it.** The only
+  server a test can run is on loopback, which the check refuses, so the check
+  is replaced by one that lets through the server's own address and nothing
+  else. A redirect that leaves for a private address is still refused, and
+  that is what makes the test worth anything. The check itself is tested over
+  addresses rather than names, including both spellings of an IPv4-mapped
+  loopback. `test/fake-web-server.el` serves the pages, and one test stubs
+  the lookup so that a name resolving nowhere can only be reached through
+  `--resolve`, which is what proves the connection is pinned.
+
+Left undone: the optional Exa key. The endpoint needs none, and a 429 says so
+and asks for another try rather than naming a setting that does not exist.

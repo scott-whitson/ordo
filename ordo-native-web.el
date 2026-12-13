@@ -62,14 +62,16 @@ anyway.")
 (defconst ordo-native-web-user-agent "ordo/1.0 (Emacs)"
   "The User-Agent a fetch and a search send.")
 
-(defconst ordo-native-web--curl-args
+(defun ordo-native-web--curl-args ()
+  "Return the arguments every fetch adds to curl's.
+They come after `plz-curl-default-args' rather than before it: curl takes
+the last of two opposite flags, and `plz' passes `--location' by default.
+The size cap is read here rather than at load time so that a test can set
+it to something small."
   (list "--disable"                 ; never read ~/.curlrc
         "--no-location"             ; hops are followed here, and checked
         "--proto" "=http,https"     ; no other scheme, and none via a redirect
-        "--max-filesize" (number-to-string ordo-native-web-max-bytes))
-  "Arguments every fetch adds to curl's.
-They come after `plz-curl-default-args' rather than before it: curl takes
-the last of two opposite flags, and `plz' passes `--location' by default.")
+        "--max-filesize" (number-to-string ordo-native-web-max-bytes)))
 
 (defconst ordo-native-web--search-url
   "https://mcp.exa.ai/mcp?tools=web_search_exa"
@@ -174,17 +176,9 @@ that disagreed with what curl then resolved would be worse than a stall."
 
 ;;;; Fetching
 
-(defun ordo-native-web--header (headers name)
-  "Return HEADERS' NAME, or nil.
-HEADERS is `plz''s alist, whose keys are lower-case symbols rather than
-strings, so the lookup is by name and without regard to case."
-  (cdr (cl-find name headers
-                :key (lambda (cell) (and (symbolp (car cell)) (symbol-name (car cell))))
-                :test #'string-equal-ignore-case)))
-
-(defun ordo-native-web--content-type (headers)
-  "Return the media type HEADERS name, without its parameters."
-  (when-let* ((value (ordo-native-web--header headers "Content-Type")))
+(defun ordo-native-web--media-type (value)
+  "Return VALUE, a media type from curl, without its parameters."
+  (when (and value (not (string-empty-p value)))
     (string-trim (car (split-string value ";")))))
 
 (defun ordo-native-web--render-html (body)
@@ -222,39 +216,109 @@ outside every check this file makes."
                     (or content-type "no content type") (length body))
             nil))))
 
-(defun ordo-native-web--status-report (response)
-  "Return a one-line report of RESPONSE's failure, for the model."
+(defun ordo-native-web--status-report (answer)
+  "Return a one-line report of ANSWER's status, for the model."
   (format "HTTP %d %s"
-          (plz-response-status response)
-          (string-trim (car (split-string (or (plz-response-body response) "")
-                                          "\n")))))
+          (plist-get answer :status)
+          (string-trim (car (split-string (or (plist-get answer :body) "") "\n")))))
 
-(defun ordo-native-web--curl-report (err)
-  "Return a one-line report of ERR, a `plz' failure."
-  (let ((message (or (plz-error-message err) "the request failed")))
-    (if (string-match-p "63\\|maximum file size\\|too large" message)
-        (format "The response is over %d bytes, so ordo did not read it."
-                ordo-native-web-max-bytes)
-      message)))
-
-(defun ordo-native-web--landed (response url hops done process)
-  "Act on RESPONSE, the answer to URL, with HOPS redirects left.
-A success is rendered and handed to DONE; a redirect is followed from
-here, so that the next hop is checked like this one was."
-  (let ((status (plz-response-status response)))
+(defun ordo-native-web--curl-report (answer)
+  "Return a one-line report of ANSWER, a request curl did not finish.
+Exit code 63 is curl refusing a body over `--max-filesize'."
+  (let ((error (plist-get answer :error)))
     (cond
+     ((= 63 (plist-get answer :code))
+      (format "The response is over %d bytes, so ordo did not read it."
+              ordo-native-web-max-bytes))
+     ((string-empty-p (or error "")) "the request failed")
+     (t error))))
+
+(defun ordo-native-web--command (url parsed address port body-file)
+  "Return the curl command line for URL, pinned to ADDRESS at PORT.
+PARSED is URL as `url-generic-parse-url' read it, which holds the host the
+address was resolved for.  The body goes to BODY-FILE, and the three things
+ordo needs to know about
+the answer come back through `--write-out' on standard output: the status,
+the media type, and where a redirect would go next.
+
+`--no-location' is what makes the hops ordo's.  `plz' passes `--location'
+by default, and with it curl follows a redirect itself and no hop is ever
+checked.  `--resolve' is what makes the check worth anything: the
+connection goes to the address that was checked, so a name that answers
+differently the second time cannot be reached.  The fetch does not go
+through `plz' at all, because `plz' skips a redirect's header block before
+it parses a response, so a 3xx never reaches either of its callbacks."
+  (append (list plz-curl-program)
+          (ordo-native-web--curl-args)
+          (list "--silent" "--show-error" "--compressed"
+                "--resolve" (format "%s:%d:%s" (url-host parsed) port
+                                    (ordo-native-web--address-string address))
+                "--user-agent" ordo-native-web-user-agent
+                "--output" body-file
+                "--write-out" "%{http_code}\t%{content_type}\t%{redirect_url}"
+                url)))
+
+(defun ordo-native-web--one (url parsed address port done)
+  "Request URL, pinned to ADDRESS at PORT, and call DONE with the answer.
+PARSED is URL as `url-generic-parse-url' read it.  The answer is a plist of
+:status, :type, :location, :body, :code and
+:error.  Return the process, so that a cancel can stop it."
+  (let* ((body-file (make-temp-file "ordo-web-body"))
+         (errors (generate-new-buffer " *ordo-web-errors*"))
+         ;; The child inherits this rather than Emacs's own environment, so
+         ;; that an `http_proxy' or a token in it cannot move the request.
+         (process-environment (ordo-native-tools--environment))
+         (out "")
+         (proc nil))
+    (setq proc
+          (make-process
+           :name "ordo-web"
+           :command (ordo-native-web--command url parsed address port body-file)
+           :coding 'binary :noquery t :connection-type 'pipe
+           :stderr errors
+           :filter (lambda (_proc chunk) (setq out (concat out chunk)))
+           :sentinel
+           (lambda (proc _event)
+             (when (memq (process-status proc) '(exit signal))
+               (let* ((fields (split-string out "\t"))
+                      (raw (with-temp-buffer
+                             (insert-file-contents-literally body-file)
+                             (buffer-string)))
+                      (error (string-trim (with-current-buffer errors (buffer-string)))))
+                 (delete-file body-file)
+                 (kill-buffer errors)
+                 (funcall done
+                          (list :status (string-to-number (or (nth 0 fields) ""))
+                                :type (ordo-native-web--media-type (nth 1 fields))
+                                :location (nth 2 fields)
+                                :body (decode-coding-string raw 'utf-8 t)
+                                :code (process-exit-status proc)
+                                :error error)))))))
+    proc))
+
+(defun ordo-native-web--landed (answer url hops done process)
+  "Act on ANSWER, the answer to URL, with HOPS redirects left.
+A success is rendered and handed to DONE; a redirect is followed from
+here, so that the next hop is checked like this one was.  PROCESS is the
+caller's callback, handed on to the next request."
+  (let ((status (plist-get answer :status))
+        (location (plist-get answer :location)))
+    (cond
+     ;; curl's own failure first: it reports the status it read before it
+     ;; gave up, so a body over the size cap arrives here as a 200.
+     ((not (zerop (plist-get answer :code)))
+      (funcall done (cons (ordo-native-web--curl-report answer) t)))
      ((and (>= status 200) (< status 300))
-      (let ((headers (plz-response-headers response)))
-        (funcall done
-                 (ordo-native-web--render (or (plz-response-body response) "")
-                                          (ordo-native-web--content-type headers)))))
+      (funcall done (ordo-native-web--render (plist-get answer :body)
+                                             (plist-get answer :type))))
+     ((and (>= status 300) (< status 400) (not (string-empty-p (or location ""))))
+      (ordo-native-web--fetch (url-expand-file-name location url)
+                              (1- hops) done process))
      ((and (>= status 300) (< status 400))
-      (let ((location (ordo-native-web--header (plz-response-headers response) "Location")))
-        (if (or (null location) (string-empty-p location))
-            (funcall done (cons (format "HTTP %d with no Location header" status) t))
-          (ordo-native-web--fetch (url-expand-file-name location url)
-                                  (1- hops) done process))))
-     (t (funcall done (cons (ordo-native-web--status-report response) t))))))
+      (funcall done (cons (format "HTTP %d with no Location header" status) t)))
+     ((zerop status)
+      (funcall done (cons (ordo-native-web--curl-report answer) t)))
+     (t (funcall done (cons (ordo-native-web--status-report answer) t))))))
 
 (defun ordo-native-web--fetch (url hops done process)
   "Fetch URL, following at most HOPS redirects, and call DONE with (TEXT . FAILED).
@@ -281,23 +345,10 @@ flight rather than the first one."
                  ;; and the environment is the scrubbed one, so neither a
                  ;; name that answers differently nor an http_proxy in
                  ;; Emacs's environment can move it.
-                 (plz-curl-default-args
-                  (append plz-curl-default-args ordo-native-web--curl-args
-                          (list "--resolve"
-                                (format "%s:%d:%s" (url-host parsed) port
-                                        (ordo-native-web--address-string address)))))
-                 (process-environment (ordo-native-tools--environment))
-                 (proc (plz 'get url
-                         :headers `(("User-Agent" . ,ordo-native-web-user-agent)
-                                    ("Accept" . "text/html, text/plain, application/json;q=0.9, */*;q=0.1"))
-                         :as 'response :noquery t
-                         :timeout ordo-native-web-timeout
-                         :connect-timeout ordo-native-web-connect-timeout
-                         :then (lambda (response)
-                                 (ordo-native-web--landed response url hops done process))
-                         :else (lambda (err)
-                                 (funcall done
-                                          (cons (ordo-native-web--curl-report err) t))))))
+                 (proc (ordo-native-web--one
+                        url parsed address port
+                        (lambda (answer)
+                          (ordo-native-web--landed answer url hops done process)))))
             (when (and process (processp proc)) (funcall process proc))
             proc)
         (ordo-native-web-error (funcall done (cons (cadr err) t)) nil)
@@ -383,7 +434,7 @@ cancelled call stops the one in flight."
     (cond
      ((null response) (or (plz-error-message err) "the search failed"))
      ((= 429 (plz-response-status response))
-      "Exa's rate limit was reached. Add an exaApiKey to ordo's configuration for unthrottled search.")
+      "Exa's rate limit was reached, so the search did not run. Waiting a moment and asking again is what works.")
      (t (format "The search failed: HTTP %d %s"
                 (plz-response-status response)
                 (string-trim (car (split-string (or (plz-response-body response) "")
@@ -392,7 +443,7 @@ cancelled call stops the one in flight."
 (defun ordo-native-web-search (query count done process)
   "Search for QUERY, up to COUNT results, and call DONE with (TEXT . FAILED).
 PROCESS, when given, is called with the request's process."
-  (let ((plz-curl-default-args (append plz-curl-default-args ordo-native-web--curl-args))
+  (let ((plz-curl-default-args (append plz-curl-default-args (ordo-native-web--curl-args)))
         (process-environment (ordo-native-tools--environment))
         (proc nil))
     (setq proc

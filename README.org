@@ -21,7 +21,8 @@ remote; the default is loopback (Ollama on ~localhost:11434~), but a
 non-loopback setting is not local-only. The
 keyword arm (for example, ~bin/ordo search ... --arm keyword~) skips embedding
 calls entirely. There is no web search or remote document-conversion service
-built into the package.
+built into the package, other than the two tools a native session is offered
+below.
 
 *Indexing* is a separate matter: building the ~nix-option~ and
 ~hm-option~ collections runs ~nix build~ against a flake, and that
@@ -37,6 +38,15 @@ The crew gate also uses the network: it runs ~git fetch~ and ~git push~ against
 the profile's ~:remote~, and it runs the profile's ~:check~ and ~:after-merge~
 commands. A session sends its prompts through whatever network the configured
 agent uses.
+
+A *native* session reaches the network when its model asks it to, through two
+tools of its own. ~web_fetch~ reads a page and returns it as text; it refuses
+any address that is not global, so this machine, the local network and the
+addresses a cloud metadata service answers on are out of reach, and it checks
+each redirect rather than letting curl follow one. ~web_search~ asks Exa's
+hosted endpoint, the same one pi's own search used, and needs no key. Both ask
+for permission in Ask and Edit and run freely in Auto, the rule ~shell~
+follows. See ~docs/design/2026-12-13-native-loop-part-3-web.md~.
 
 ** Data sources
 
@@ -299,10 +309,11 @@ apart from the project entry.
 model servers for the native agent loop
 (~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
 name for ~ordo-session-new~, and its session runs in ordo itself. The model
-can call six tools (read, write, edit, shell, grep and find), and a crew
-member's model also the crew tools (see "Crew"). In the Ask mode,
-write, edit and shell ask first; Edit asks only for shell, and Auto asks for
-nothing inside the project. A path outside the project asks in every mode, and
+can call eight tools (read, write, edit, shell, grep, find, web_fetch and
+web_search), and a crew member's model also the crew tools (see "Crew"). In
+the Ask mode, write, edit, shell and the two web tools ask first; Edit asks
+only for shell and the web tools, and Auto asks for nothing inside the
+project. A path outside the project asks in every mode, and
 a write to ~.git~, ~.githooks~, ~.envrc~, ~.dir-locals.el~ or
 ~.dir-locals-2.el~ asks in every mode but Auto; neither prompt offers "always". A tool process does not inherit
 environment variables whose names end in ~_KEY~ or ~_PAT~ or contain
