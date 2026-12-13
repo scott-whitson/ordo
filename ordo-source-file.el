@@ -150,7 +150,7 @@ genuinely undecodable byte apart from one that only looks that way
 because the window ended mid-character.")
 
 (defun ordo--decoded-window-marks-binary-p (decoded budget)
-  "Non-nil if DECODED holds a null byte or an undecodable byte.
+  "Non-nil if DECODED has a null byte or an undecodable byte.
 Only the first BUDGET original bytes count.  DECODED is a file's bytes
 decoded as UTF-8, and may extend a little past BUDGET bytes' worth (see
 `ordo--utf8-max-tail-bytes') so a character starting right at the
@@ -188,7 +188,7 @@ original bytes it actually stands for."
       nil)))
 
 (defun ordo--text-file-p (filename)
-  "Check if FILENAME contains text.
+  "Return non-nil when FILENAME is a text file.
 `get-file-buffer' is checked first, unconditionally: if FILENAME has a
 live visiting buffer, it is assumed text without any read here at
 all, regardless of `ordo-text-file-size-ceiling'.  That is a deliberate

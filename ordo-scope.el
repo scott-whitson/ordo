@@ -130,7 +130,7 @@ one chunk per document, a collection of prose is dozens."
                  (ordo-scope-predicate scope)))))
 
 (defun ordo-scope-total ()
-  "Return how many `data' rows the corpus holds in total.
+  "Return the number of `data' rows in the corpus.
 Joined to `sources' the same way `ordo-scope-count' is, so the two
 agree by construction: a `data' row whose `source_id' does not
 resolve to a `sources' row (the column carries no NOT NULL or FK

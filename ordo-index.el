@@ -327,7 +327,7 @@ synchronous path: each chunk's embedding is fetched with a blocking
   (cdr (ordo--index-source-1 source collection)))
 
 (defun ordo-index-rebuild-fts ()
-  "Rebuild `data_fts' from `data' and `sources'.  Returns the row count.
+  "Rebuild `data_fts' from `data' and `sources', and return the row count.
 Embeddings are NOT touched, so this is seconds rather than the 40
 minutes a reindex costs on a real corpus -- the keyword index is pure
 derived data.  Run it after changing `ordo--fts-locator', or to pick up

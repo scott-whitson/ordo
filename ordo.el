@@ -480,7 +480,7 @@ citation can name the line it actually came from."
           :line-start ls :line-end le :chunk chunk)))
 
 (defun ordo--retrieve-ids (query)
-  "Return the data ids the SQL QUERY selects, at most `ordo-limit' of them."
+  "Return the data ids the SQL QUERY would select, at most `ordo-limit' of them."
   (take ordo-limit (flatten-tree (sqlite-select (ordo-db) query))))
 
 ;;;###autoload

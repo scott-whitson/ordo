@@ -183,7 +183,7 @@ exactly as a full walk does."
             (ordo--org-heading-nodes path))))
 
 (defun ordo-org-files (directory)
-  "Return every org file under DIRECTORY that `ordo-org-nodes' parses.
+  "Return every org file under DIRECTORY that `ordo-org-nodes' can parse.
 Dot-directories (.git, .stversions, and the like) are never descended
 into.  Split out so the asynchronous reindex, the census and the
 freshness check enumerate exactly the files the walk does without
