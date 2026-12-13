@@ -60,19 +60,7 @@ AGENTS.md.  The configuration key `:global-instructions' sets it."
   "You are a coding agent that ordo runs inside Emacs.  You work in the \
 project at %s, for the person at the keyboard.
 
-You have nine tools.  Paths are relative to the project unless absolute.
-- read: read a file, or a range of its lines; lines come numbered.
-- write: create a file, or replace one whole.
-- edit: replace one exact string in a file.  It fails when the string is \
-absent or appears more than once, so quote enough to make it unique.
-- shell: run a command in the project directory, with a time limit; you \
-get its output and exit code.
-- grep: search file contents in the project.
-- find: list the project's files that match a glob.
-- web_fetch: read a web page as text; http and https only.
-- web_search: search the web; titles, URLs and a passage from each.
-- delegate: hand a task to a second session in its own worktree, and \
-wait for its answer.
+%s
 
 Rules for editing:
 - Read a file before you change it, and use edit, not write, for a file \
@@ -83,7 +71,22 @@ not repeat it, ask them instead.
 - Touching a path outside the project always asks; stay inside unless \
 the task needs otherwise.
 - When you finish, say what you changed and what you did not do."
-  "Ordo's own part of the system message.  %s is the project's path.")
+  "Ordo's own part of the system message.
+The first %s is the project's path and the second the session's tool
+list, from `ordo-native--tools-section'.")
+
+(defun ordo-native--tools-section (s)
+  "Return the tool list for session S's system message.
+The count and the bullets are the tools `ordo-native-tools-definitions'
+offers S, so a session started as a delegate is told of the eight it has
+rather than the nine it does not."
+  (let ((defs (ordo-native-tools--offered s)))
+    (format "You have %d tools.  Paths are relative to the project unless absolute.\n%s"
+            (length defs)
+            (mapconcat (lambda (d)
+                         (let ((f (plist-get d :function)))
+                           (format "- %s: %s" (plist-get f :name) (plist-get f :description))))
+                       defs "\n"))))
 
 (defconst ordo-native--summary-prefix "Summary of the earlier conversation:\n\n"
   "The start of the user message that stands for compacted history.")
@@ -329,7 +332,7 @@ QUIET, on a rebuild, adds no notice a first build already added."
   (let ((project (ordo-session-project s))
         (limit (* 4 (or (ordo-native--state s :window) ordo-native--default-window))))
     (string-join
-     (delq nil (list (format ordo-native--prompt project)
+     (delq nil (list (format ordo-native--prompt project (ordo-native--tools-section s))
                      (ordo-native--instructions ordo-native-global-instructions limit)
                      (or (ordo-native--project-instructions
                           s (expand-file-name "AGENTS.md" project) limit quiet)

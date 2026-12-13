@@ -125,6 +125,14 @@ that names something in its entry has one to name."
       (should (string-match-p "\\`delegate-[0-9]+\\'" (ordo-session-title child)))
       (should-not (ordo-sessions--crew-p (ordo-session-title child))))))
 
+(ert-deftest and-the-child-inherits-the-parent-s-mode ()
+  (and-with (s _server '(:replies (((:text "ok") (:finish "stop")))))
+    (ordo-session-set-mode s "auto")
+    (and-run s "delegate" '(:task "x") nil)
+    (let ((child (and-child s)))
+      (should (equal (plist-get (ordo-session-modes child) :currentModeId)
+                     (plist-get (ordo-session-modes s) :currentModeId))))))
+
 (ert-deftest and-the-child-s-buffer-is-open-and-its-entry-names-it ()
   (and-with (s _server `(:replies (,(and-calls (list "c1" "delegate" '(:task "x")))
                                   ((:text "child") (:finish "stop"))
@@ -144,6 +152,17 @@ that names something in its entry has one to name."
     (let ((child (and-child s)))
       (should (member "delegate" (and-names (ordo-native-tools-definitions s))))
       (should-not (member "delegate" (and-names (ordo-native-tools-definitions child)))))))
+
+(ert-deftest and-a-child-s-system-message-lists-the-eight-it-is-offered ()
+  (and-with (s _server '(:replies (((:text "ok") (:finish "stop")))))
+    (and-run s "delegate" '(:task "x") nil)
+    (let* ((child (and-child s))
+           (child-prompt (ordo-native-system-prompt child))
+           (parent-prompt (ordo-native-system-prompt s)))
+      (should (string-search "You have 8 tools" child-prompt))
+      (should-not (string-search "\n- delegate:" child-prompt))
+      (should (string-search "You have 9 tools" parent-prompt))
+      (should (string-search "\n- delegate:" parent-prompt)))))
 
 (ert-deftest and-the-ceiling-says-still-running-and-wait-resumes ()
   (and-with (s _server '(:replies (((:pause 1) (:text "child answer") (:finish "stop")))))

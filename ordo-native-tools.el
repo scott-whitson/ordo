@@ -63,16 +63,23 @@ names that must be given."
                         :parameters (list :type "object" :properties properties
                                           :required (vconcat required)))))
 
+(defun ordo-native-tools--offered (session)
+  "Return the base tools offered to SESSION, in list order.
+A session started as another session's delegate is offered all but
+`delegate': the per-session decision `ordo-native-tools-definitions'
+makes, so its system message and its tools agree."
+  (if (and session (ordo-native-tools-delegated-p session))
+      (cl-remove "delegate" (ordo-native-tools--nine)
+                 :key (lambda (d) (plist-get (plist-get d :function) :name)) :test #'equal)
+    (ordo-native-tools--nine)))
+
 (defun ordo-native-tools-definitions (&optional session)
   "Return the nine tools as OpenAI tool definitions, in a list.
 For SESSION, when it is a crew member, the crew tools follow them, and
 the tools of its MCP servers come last.  A session started as another
 session's delegate is offered the other eight: a child cannot delegate."
   (append
-   (if (and session (ordo-native-tools-delegated-p session))
-       (cl-remove "delegate" (ordo-native-tools--nine)
-                  :key (lambda (d) (plist-get (plist-get d :function) :name)) :test #'equal)
-     (ordo-native-tools--nine))
+   (ordo-native-tools--offered session)
    (and session (ordo-native-tools-crew-identity session)
         (ordo-native-tools--crew-definitions))
    (and session (ordo-native-mcp-definitions session))))

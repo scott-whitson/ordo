@@ -4,7 +4,7 @@
 ;;; Commentary:
 
 ;; Two tools for a native session, `web_fetch' and `web_search', beside the
-;; six in ordo-native-tools.el.  ordo owns them rather than naming an MCP
+;; nine in ordo-native-tools.el.  ordo owns them rather than naming an MCP
 ;; server for the web, because the native loop exists so that pi can go away
 ;; and the package that serves pi's web tools is built for pi's ecosystem.
 ;; The design is docs/design/2026-12-13-native-loop-part-3-web.md.
