@@ -648,7 +648,7 @@ commit instead of calling it bad.")
 (defun ordo-crew-gate--first-bad (run-dir)
   "The first bad commit the bisect run in RUN-DIR found, or nil.
 git quotes the word in some versions and not in others: one writes \"is the
-first bad commit\" and another \"is the first 'bad' commit\".  Reading only
+first bad commit\" and another \"is the first \\='bad\\=' commit\".  Reading only
 one of them left the bisect's answer unread, and a gate that cannot read it
 blames no branch at all, which is the worst answer it can give."
   (let ((file (expand-file-name "output" run-dir)))
