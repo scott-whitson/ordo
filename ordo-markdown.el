@@ -89,10 +89,13 @@
 (require 'map)
 (require 'seq)
 (require 'org-faces)
-;; `image-flush', `image-property' and `image-supported-file-p' are
-;; autoloaded only in a build with image support, so a batch compile on one
-;; without it reports them as not known to be defined.
+;; `image-property' and `image-supported-file-p' are autoloaded only in a
+;; build with image support, so a batch compile on one without it reports
+;; them as not known to be defined.  `image-flush' is a subr such a build
+;; does not have at all; the one call to it is inside a `display-graphic-p'
+;; branch, so the declaration is for the compiler alone.
 (require 'image)
+(declare-function image-flush nil (image &optional filter))
 (require 'url)
 (require 'url-parse)
 (require 'url-util)
