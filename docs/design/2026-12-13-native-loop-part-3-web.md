@@ -103,9 +103,8 @@ For the fetch:
 | B. Name an MCP server that fetches | The dependency Scott ruled out; it also puts the SSRF decision in someone else's hands | Rejected |
 | C. Shell out to `curl` or `lynx` | A program to require on PATH, and the extraction still has to be written afterwards | Rejected |
 
-For the search, the code is the same shape for each: a GET and a parse. The
-backend itself is Scott's decision, and it is the one thing the builder must
-not choose; see Decided.
+For the search there is nothing to choose. pi's own search went to Exa's
+hosted MCP endpoint, and ordo calls the same one; see the design.
 
 ## The design
 
@@ -182,13 +181,20 @@ tool returned, and a bare `delete-process` on a `plz` request fires its
 solves this by marking the process before killing it, and a fetch does the
 same: it returns `plz`'s process into `:process`, and cancel marks it first.
 
-**`web_search`.** One backend, chosen by Scott, behind a function that
-returns a list of `(:title :url :snippet)`. The tool formats them as
-numbered lines, URL first, so a model can fetch one by number. The backend
-call is asynchronous for the same reason the fetch is, and its key is read
-once, at the call, from the configured file. A search that fails gives a
-failed result naming the reason, including "no search backend is
-configured", which is what a machine without a key gets.
+**`web_search`.** Exa, through the endpoint pi was already using. Measured
+on this machine in pi's own copy of the package (`exa.ts:9-13`, `:247`): a
+JSON-RPC `tools/call` POSTed to `https://mcp.exa.ai/mcp?tools=web_search_exa`,
+asking for the tool `web_search_exa`, with no key and no account. ordo posts
+the same request with `plz`, parses the result text, which is JSON when the
+endpoint answers that way and text when it does not, and returns a list of
+`(:title :url :snippet)` that the tool formats as numbered lines with the
+URL first, so a model can fetch one by number.
+
+The endpoint rate-limits, and a 429 is a failed result saying so and naming
+the upgrade, which is an `exaApiKey`. That key is read the way ordo already
+reads a provider key, `:key (:file FILE :path (KEY ...))`, so no literal
+secret goes into `config.eld`; without one, search works and is throttled.
+Any other failure is a failed result naming it.
 
 **The permission rule.** `ordo-native-tools-asks-p` gains one case, before
 its `(t t)` default:
@@ -228,13 +234,11 @@ calls and results are drawn, logged and resumed as the six already are.
 - The web tools are ordo's own, not a named MCP server's (Scott,
   2026-12-13), because a native session's web access must not leave with
   pi's ecosystem.
-- **The search backend is Scott's decision and the builder stops before
-  it.** A keyed API (Brave, Exa, Tavily) is the recommendation: a result
-  list with URLs and snippets is the shape an agent wants, and the key goes
-  in an age secret as the other provider keys do. A self-hosted SearXNG is
-  the alternative if the account is the thing to avoid: no key, but a
-  service to run and upstreams that rate-limit. Until he chooses, only
-  `web_fetch` is built.
+- The search backend is Exa's hosted endpoint, the one pi used (my call,
+  from Scott's question of 2026-12-13). It needs no key, which is what
+  makes the search half buildable now; the same search with an `exaApiKey`
+  is the upgrade when the rate limit bites, and a self-hosted SearXNG is
+  the alternative if a third-party endpoint is the thing to avoid.
 - Approach A for the fetch (my call, recorded here), with the transport
   pinned above rather than left to the builder.
 
@@ -269,6 +273,9 @@ calls and results are drawn, logged and resumed as the six already are.
   tested with the backend function stubbed.
 - The exact cap, the timeout, and the hop limit, all of which are named
   above as values the builder picks.
+- Where the optional `exaApiKey` is named in the configuration. A new key
+  in the `:key (:file FILE :path (KEY ...))` shape, beside `:providers`, is
+  the shape the configuration already uses.
 - What `README.org` says. Its "Network access" section is where a reader
   checks whether ordo reaches the internet, and after this part a native
   session does, on the model's request.
