@@ -14,29 +14,29 @@
 (setq ordo-sessions--loaded t)
 
 (ert-deftest asn-the-project-picks-the-backend ()
-  (let ((ordo-session-default-backend "pi")
+  (let ((ordo-session-default-backend "openrouter")
         (ordo-session-project-backends '(("~/work/x" . "claude"))))
     (should (equal (ordo-session-backend-for (expand-file-name "~/work/x/")) "claude"))
     (should (equal (ordo-session-backend-for "~/work/x") "claude"))
-    (should (equal (ordo-session-backend-for "/elsewhere/") "pi"))))
+    (should (equal (ordo-session-backend-for "/elsewhere/") "openrouter"))))
 
 (ert-deftest asn-a-prefix-argument-asks ()
-  (let ((ordo-session-backends '(("pi" "p") ("claude" "c")))
+  (let ((ordo-session-backends '(("openrouter" "p") ("claude" "c")))
         (ordo-session-project-backends nil)
-        (ordo-session-default-backend "pi")
+        (ordo-session-default-backend "openrouter")
         asked)
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt collection &rest _)
                  (setq asked (all-completions "" collection))
                  "claude")))
       (should (equal (ordo-session--choose-backend "/x/" t) "claude"))
-      (should (equal asked '("pi" "claude")))
+      (should (equal asked '("openrouter" "claude")))
       (setq asked nil)
-      (should (equal (ordo-session--choose-backend "/x/" nil) "pi"))
+      (should (equal (ordo-session--choose-backend "/x/" nil) "openrouter"))
       (should-not asked))))
 
 (ert-deftest asn-an-unknown-backend-is-named ()
-  (let ((ordo-session-backends '(("pi" "p"))))
+  (let ((ordo-session-backends '(("openrouter" "p"))))
     (should (string-match-p "nope" (error-message-string
                                     (should-error (ordo-session-make-backend "nope")
                                                   :type 'user-error))))))
@@ -110,7 +110,7 @@ ARGS is the prefix argument, or nothing.  Return the new session."
   (list (ordo-backend-name (ordo-session-backend session)) (ordo-session-model session)))
 
 (ert-deftest asess-plain-call-asks-nothing ()
-  (asess-with-agents '(("claude" . t) ("pi" . t))
+  (asess-with-agents '(("claude" . t) ("openrouter" . t))
     (let ((session (asess-start)))
       (should (equal (asess-agent-model session) '("claude" "opus")))
       (should (equal (ordo-session-project session) asess-dir))
@@ -118,33 +118,33 @@ ARGS is the prefix argument, or nothing.  Return the new session."
                      (file-name-nondirectory (directory-file-name asess-dir)))))))
 
 (ert-deftest asess-plain-call-respects-the-project-backend ()
-  (asess-with-agents '(("claude" . t) ("pi" . t))
-    (let ((ordo-session-project-backends (list (cons asess-dir "pi"))))
-      (should (equal (car (asess-agent-model (asess-start))) "pi")))))
+  (asess-with-agents '(("claude" . t) ("openrouter" . t))
+    (let ((ordo-session-project-backends (list (cons asess-dir "openrouter"))))
+      (should (equal (car (asess-agent-model (asess-start))) "openrouter")))))
 
 (ert-deftest asess-models-are-cached-and-last-used-survives-restart ()
-  (asess-with-agents '(("claude" . t) ("pi" . t))
+  (asess-with-agents '(("claude" . t) ("openrouter" . t))
     (let (picked)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (_prompt collection &rest _)
                    (setq picked (all-completions "" collection))
-                   "pi · default"))
+                   "openrouter · default"))
                 ((symbol-function 'read-directory-name)
                  (lambda (_prompt dir &rest _) dir)))
         ;; Nothing cached yet: one bare default per agent.
-        (should (equal (asess-agent-model (asess-start '(4))) '("pi" "opus")))
-        (should (equal picked '("claude · default" "pi · default"))))
+        (should (equal (asess-agent-model (asess-start '(4))) '("openrouter" "opus")))
+        (should (equal picked '("claude · default" "openrouter · default"))))
       (let ((file (expand-file-name ".agents.eld" ordo-session-directory)))
         (should (file-exists-p file))
         (let ((data (with-temp-buffer (insert-file-contents file)
                                       (read (current-buffer)))))
-          (should (equal (assoc "pi" (plist-get data :models))
-                         '("pi" "opus" "sonnet")))))
-      (should (equal (asess-agent-model (asess-start)) '("pi" "opus"))))))
+          (should (equal (assoc "openrouter" (plist-get data :models))
+                         '("openrouter" "opus" "sonnet")))))
+      (should (equal (asess-agent-model (asess-start)) '("openrouter" "opus"))))))
 
 (ert-deftest asess-picking-a-pair-starts-that-agent-and-model ()
-  (asess-with-agents '(("claude" . t) ("pi" . t))
-    (asess-start)                       ; caches claude's models, not pi's
+  (asess-with-agents '(("claude" . t) ("openrouter" . t))
+    (asess-start)                       ; caches claude's models, not openrouter's
     (let (picked)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (_prompt collection &rest _)
@@ -156,11 +156,11 @@ ARGS is the prefix argument, or nothing.  Return the new session."
           (should (equal (asess-agent-model session) '("claude" "sonnet")))
           (should (equal (ordo-session-project session) asess-dir))))
       (should (equal picked '("claude · default" "claude · opus" "claude · sonnet"
-                              "pi · default"))))
+                              "openrouter · default"))))
     (should (equal (asess-agent-model (asess-start)) '("claude" "sonnet")))))
 
 (ert-deftest asess-the-picker-hides-a-missing-agent ()
-  (asess-with-agents '(("claude" . t) ("pi" . "asess-no-such-program"))
+  (asess-with-agents '(("claude" . t) ("openrouter" . "asess-no-such-program"))
     (let (picked)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (_prompt collection &rest _)
@@ -203,16 +203,16 @@ ARGS is the prefix argument, or nothing.  Return the new session."
 
 (ert-deftest asn-choose-backend-offers-providers ()
   (let ((ordo-session-providers '(("gonk" :url "http://x/v1")))
-        (ordo-session-backends '(("pi" "pi-bolt")))
+        (ordo-session-backends '(("openrouter" "p")))
         (ordo-session-project-backends nil)
-        (ordo-session-default-backend "pi")
+        (ordo-session-default-backend "openrouter")
         offered)
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt collection &rest _)
                  (setq offered (all-completions "" collection))
                  "gonk")))
       (should (equal (ordo-session--choose-backend "/p/" t) "gonk"))
-      (should (equal (sort offered #'string<) '("gonk" "pi"))))))
+      (should (equal (sort offered #'string<) '("gonk" "openrouter"))))))
 
 (ert-deftest asess-a-model-change-updates-last-used ()
   (asess-with-agents '(("claude" . t))
@@ -222,10 +222,10 @@ ARGS is the prefix argument, or nothing.  Return the new session."
       (should (equal (asess-agent-model (asess-start)) '("claude" "sonnet"))))))
 
 (ert-deftest asess-naming-a-missing-agent-is-refused ()
-  (asess-with-agents '(("pi" . "asess-no-such-program"))
-    (should (string-match-p "Cannot start pi: .asess-no-such-program. is not on PATH"
+  (asess-with-agents '(("openrouter" . "asess-no-such-program"))
+    (should (string-match-p "Cannot start openrouter: .asess-no-such-program. is not on PATH"
                             (error-message-string
-                             (should-error (ordo-session-new nil "pi")
+                             (should-error (ordo-session-new nil "openrouter")
                                            :type 'user-error))))
     (should-not (ordo-session-all))))
 
@@ -235,17 +235,17 @@ ARGS is the prefix argument, or nothing.  Return the new session."
 (ert-deftest asess-a-malformed-cache-reads-as-empty ()
   (dolist (text '("42" "\"str\"" "[1 2]" "(a b c)" "(:last)"
                   "(:last (\"claude\" . 5))" "(:last 5)" "(:models 7)"))
-    (asess-with-agents '(("claude" . t) ("pi" . t))
+    (asess-with-agents '(("claude" . t) ("openrouter" . t))
       (make-directory ordo-session-directory t)
       (with-temp-file (ordo-session--agents-file) (insert text))
       (should-not (ordo-session--agents))
       (should (equal (asess-agent-model (asess-start)) '("claude" "opus")))
       (with-temp-file (ordo-session--agents-file) (insert text))
       (cl-letf (((symbol-function 'completing-read)
-                 (lambda (&rest _) "pi · default"))
+                 (lambda (&rest _) "openrouter · default"))
                 ((symbol-function 'read-directory-name)
                  (lambda (_prompt dir &rest _) dir)))
-        (should (equal (asess-agent-model (asess-start '(4))) '("pi" "opus")))))))
+        (should (equal (asess-agent-model (asess-start '(4))) '("openrouter" "opus")))))))
 
 (ert-deftest asess-an-unwritable-cache-directory-still-starts ()
   (asess-with-agents '(("claude" . t))
@@ -261,10 +261,10 @@ ARGS is the prefix argument, or nothing.  Return the new session."
     (ordo-session--agents-put :models '(("claude" "opus")))
     ;; Another Emacs writes :last between this one's reads.
     (with-temp-file (ordo-session--agents-file)
-      (prin1 '(:models (("claude" "opus")) :last ("pi" . "x")) (current-buffer)))
+      (prin1 '(:models (("claude" "opus")) :last ("openrouter" . "x")) (current-buffer)))
     (ordo-session--agents-put :models '(("claude" "opus" "sonnet")))
     (should (equal (ordo-session--agents)
-                   '(:models (("claude" "opus" "sonnet")) :last ("pi" . "x"))))))
+                   '(:models (("claude" "opus" "sonnet")) :last ("openrouter" . "x"))))))
 
 (ert-deftest asess-the-cache-hook-needs-only-ordo-session ()
   (should (memq #'ordo-session--note-agent
@@ -582,11 +582,11 @@ BODY binds one."
 
 (ert-deftest asn-a-missing-project-directory-is-refused ()
   (let ((ordo-session--registry (make-hash-table :test #'equal))
-        (ordo-session-backends '(("pi" "p")))
+        (ordo-session-backends '(("openrouter" "p")))
         (gone (expand-file-name "asn-no-such-dir/" temporary-file-directory)))
     (should (string-match-p "asn-no-such-dir"
                             (error-message-string
-                             (should-error (ordo-session-new nil "pi" gone)
+                             (should-error (ordo-session-new nil "openrouter" gone)
                                            :type 'user-error))))
     (should-not (ordo-session-all))))
 

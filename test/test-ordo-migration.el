@@ -73,7 +73,7 @@ takes the configured model and the width the table was created at -- not
      (sqlite-execute db "DROP TABLE sessions;")
      (sqlite-execute db "CREATE TABLE sessions (id TEXT PRIMARY KEY, backend TEXT,
 backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated REAL);")
-     (sqlite-execute db "INSERT INTO sessions (id, backend) VALUES ('s1', 'pi');")
+     (sqlite-execute db "INSERT INTO sessions (id, backend) VALUES ('s1', 'openrouter');")
      (sqlite-execute db "PRAGMA user_version = 6;")
      (should-not (ordo--column-exists-p db "sessions" "model"))
      (ordo--migrate-db db)
@@ -81,7 +81,7 @@ backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated RE
      (should (= 7 (caar (sqlite-select db "PRAGMA user_version;"))))
      ;; The row survives, and a second run changes nothing.
      (ordo--migrate-db db)
-     (should (equal '(("s1" "pi" nil))
+     (should (equal '(("s1" "openrouter" nil))
                     (sqlite-select db "SELECT id, backend, model FROM sessions;"))))))
 
 (ert-deftest am-migration-is-idempotent ()

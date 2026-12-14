@@ -3906,7 +3906,7 @@ question."
 
 (defun ordo-chat--prompt (backend-name)
   "Return the prompt for a backend named BACKEND-NAME, as agent-shell's.
-\"claude\" gives \"Claude> \" and \"pi\" gives \"Pi> \"."
+\"claude\" gives \"Claude> \" and \"openrouter\" gives \"Openrouter> \"."
   (concat (capitalize backend-name) "> "))
 
 ;;;; Entry points

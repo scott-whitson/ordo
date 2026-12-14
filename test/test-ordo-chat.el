@@ -463,7 +463,7 @@ whichever buffer opened it."
 
 (ert-deftest achat-the-prompt-names-the-backend ()
   (should (equal (ordo-chat--prompt "claude") "Claude> "))
-  (should (equal (ordo-chat--prompt "pi") "Pi> "))
+  (should (equal (ordo-chat--prompt "openrouter") "Openrouter> "))
   (ach--with-chat (s b buf)
     (should (string-suffix-p "\n\nTest> " (ach--text)))
     (should (equal (ach--transcript) "Test> "))))

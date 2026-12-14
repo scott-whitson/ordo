@@ -145,18 +145,23 @@ own model; ordo's job here is retrieval.
 
 A session is one conversation with a coding agent, run from Emacs. ordo starts
 the agent as a subprocess that speaks the Agent Client Protocol (ACP), shows the
-conversation in a buffer of its own, and keeps a transcript of it. Two agents
-are configured: ~pi-bolt --acp~ and ~claude-agent-acp~. Both must be on ~PATH~.
+conversation in a buffer of its own, and keeps a transcript of it. One ACP agent
+is configured, ~claude-agent-acp~, which must be on ~PATH~. The other kind of
+agent is a provider of ~:providers~ (see "Configuration"), which ordo runs
+itself.
 
 ~M-x ordo-session-new~ starts a session at once and asks nothing. It starts in
 the current buffer's project root, or in its directory when the buffer has no
 project, with the agent and model you started last. Before your first session
 it uses the project's backend from ~ordo-session-project-backends~, else
-~ordo-session-default-backend~, with that agent's default model. A model you
-change inside a session with ~C-c C-v~ also counts as the last one used.
+~ordo-session-default-backend~, with that agent's default model. That default
+is ~"openrouter"~, a provider name, so the first session runs the provider of
+that name once ~:providers~ names one; set the variable to ~"claude"~ to start
+~claude-agent-acp~ instead. A model you change inside a session with ~C-c C-v~
+also counts as the last one used.
 
 ~C-u M-x ordo-session-new~ asks for an agent and model, such as ~claude · opus~
-or ~pi · default~, and then for a directory. An agent reports its models only
+or ~gonk · default~, and then for a directory. An agent reports its models only
 after a session of it starts, so ordo remembers each agent's models from its
 sessions. Until an agent has run, the picker offers only ~<agent> · default~.
 The picker hides an agent whose program is not on ~PATH~. A provider of
@@ -264,8 +269,8 @@ of the buffer:
   numbered choices in the minibuffer once its chat buffer is selected: type a
   number to pick one, or type your own answer instead. ~C-c C-e~ answers a
   deferred question, ~C-g~ cancels it, and ~C-c C-d~ defers it with a reminder.
-  An agent that asks a question with choices over the permission channel (pi
-  does) gets the same numbered prompt: its options are that question's answers,
+  An agent that asks a question with choices over the permission channel gets
+  the same numbered prompt: its options are that question's answers,
   so they are never offered as Allow and Reject, and the answer names the row
   you picked.
 - ~k~, ~t~ and ~d~ on a file conflict (below) keep your edits, take the agent's
@@ -284,9 +289,8 @@ file, and their variables are
 ~ordo-session-default-modes~.
 
 #+begin_src elisp
-(:session-backends (("pi" "pi-bolt" "--acp")
-                    ("claude" "claude-agent-acp"))
- :session-default-backend "pi"
+(:session-backends (("claude" "claude-agent-acp"))
+ :session-default-backend "openrouter"
  :session-project-backends (("~/projects/example" . "claude"))
  :session-mcp-servers ((:name "ordo" :command "ordo" :args ("mcp")
                         :env (("ORDO_SOCKET" . "ordo")))))
@@ -323,7 +327,7 @@ steering while a prompt is open denies it and sends the steer text next. A
 turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
 
 A native session also starts the MCP servers in ~:session-mcp-servers~, the
-same list Claude and pi sessions are handed, and offers their tools beside the
+same list an ACP session is handed, and offers their tools beside the
 nine as ~mcp__<server>__<tool>~. Only ~initialize~, ~tools/list~ and
 ~tools/call~ are used. A server that cannot start, or that does not list its
 tools within ten seconds, is left out for that session with one notice. An MCP
@@ -368,7 +372,7 @@ sits in ~config.eld~. A string ~:key~ is refused, and the error does not repeat
 it. The key is read at each request and never cached. Give ~:context~, the
 window in tokens, for a remote provider: without it every session start asks
 the server's ~/props~, which only llama.cpp answers. A name used twice, or the
-name of an agent in ~:session-backends~ (such as ~pi~), is refused, because a
+name of an agent in ~:session-backends~ (such as ~claude~), is refused, because a
 provider of that name would hide the agent. ~ordo-session-providers~
 and ~ordo-native-global-instructions~ are new ~defcustom~s, so an Emacs that
 loaded ordo before them has to restart before it reads a ~config.eld~ with
@@ -592,10 +596,10 @@ must load ordo from the git checkout; ~ordo-self-new~ refuses otherwise.
 
 *** Running the live-agent tests
 
-The suite never starts a real agent, apart from two opt-in tests. They each
-send one short prompt to ~pi-bolt~ or ~claude-agent-acp~, which makes a model
-call through the provider that agent is configured with. They run only when
-~ORDO_LIVE_AGENTS=1~ is set and the agent is on ~PATH~, and are skipped
+The suite never starts a real agent, apart from one opt-in test. It
+sends one short prompt to ~claude-agent-acp~, which makes a model
+call through the provider that agent is configured with. It runs only when
+~ORDO_LIVE_AGENTS=1~ is set and the agent is on ~PATH~, and is skipped
 otherwise:
 
 #+begin_src sh
@@ -934,17 +938,12 @@ describe *this* machine, not yours:
  ("emacs"       . "~/.config/emacs")
  ("claude"      . "~/.claude")
  ("agent-shell" . "~/.agent-shell")
- ("pi"          . "~/.pi/agent")
- ("pi-lens"     . "~/.pi/agent/npm/node_modules/pi-lens/skills")
- ("pi-intercom" . "~/.pi/agent/npm/node_modules/pi-intercom/skills")
- ("pi-subagents" . "~/.pi/agent/npm/node_modules/pi-subagents/skills")
  ("sessions"    . ordo-session-directory)
  ("mail"        . "~/.mail"))
 
 ;; ordo-index-plan defaults to (note: no "mail"):
 (("vault" . org) ("home" . file) ("emacs" . file)
- ("claude" . file) ("agent-shell" . file) ("pi" . file)
- ("pi-lens" . file) ("pi-intercom" . file) ("pi-subagents" . file)
+ ("claude" . file) ("agent-shell" . file)
  ("sessions" . file)
  ("nix options" . nixopt) ("hm options" . hmopt)
  ("builtin manuals" . info))
@@ -990,7 +989,7 @@ blocked by =ordo-secret-denylist=, which covers the case where you have pointed
 braces.
 
 =ordo-ignore-invisible-files= is =t=, so every dotted directory under =$HOME=
--- =~/.cache=, =~/.local=, =~/.pi=, browser and password-manager caches -- is
+-- =~/.cache=, =~/.local=, browser and password-manager caches -- is
 already out of =home=, and the walk never descends into one.
 
 That is not the end of it on a developer's machine. ordo reads ignore files at a

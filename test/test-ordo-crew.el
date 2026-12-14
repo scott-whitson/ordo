@@ -1437,10 +1437,10 @@ ANSWER `cancelled' ends the turn with the request unanswered."
                              :autoMemoryEnabled)
                   t)))))
 
-(ert-deftest crew-a-pi-member-gets-no-settings ()
+(ert-deftest crew-an-openrouter-member-gets-no-settings ()
   (crew-main-test--with root
     (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
-           (ordo-crew-roles `(("owner" :brief "b" :backend "pi"
+           (ordo-crew-roles `(("owner" :brief "b" :backend "openrouter"
                                :claude-settings (:autoMemoryEnabled :false)))))
       (ordo-crew--start-member root "owner" :directory wt)
       (should-not (file-exists-p (crew-test--settings-file wt))))))
@@ -1463,7 +1463,7 @@ ANSWER `cancelled' ends the turn with the request unanswered."
   (crew-main-test--with root
     (let* ((wt (file-name-as-directory (make-temp-file "crew-wt" t)))
            (made nil)
-           (ordo-crew-roles `(("owner" :brief "b" :backend "pi"
+           (ordo-crew-roles `(("owner" :brief "b" :backend "openrouter"
                                :claude-settings (:autoMemoryEnabled :false)))))
       (cl-letf (((symbol-function 'ordo-session-make-backend)
                  (lambda (name) (push name made) (make-ordo-test-backend))))
@@ -1660,7 +1660,7 @@ with its items and checkpoints; a blocked one stays due; the spend is kept."
 (ert-deftest crew-a-refresh-keeps-the-members-own-spec ()
   "A member with only the threshold is not turned fresh per item by a restart."
   (crew-main-test--with root
-    (let ((old (crew-fresh-test--start root :fresh-at-context 5 :backend "pi"
+    (let ((old (crew-fresh-test--start root :fresh-at-context 5 :backend "openrouter"
                                        :model "m-1" :claude-settings '(:a 1))))
       (ordo-crew--put old :refresh t)
       (let* ((spec (ordo-crew--get old :spec))

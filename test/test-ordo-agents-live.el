@@ -1,11 +1,10 @@
 ;;; test-ordo-agents-live.el --- the real agents, opt in -*- lexical-binding: t; -*-
-;; Every other suite runs against the fake agent.  The first two start the
-;; real `pi-bolt' and `claude-agent-acp' and make one small model call each,
-;; through whatever provider the agent is configured with, so they cost money
-;; and need credentials.  The `alive-gonk' tests run native sessions on a
-;; local llama.cpp server at http://127.0.0.1:8080/v1 (Gonk), and skip when
-;; it does not answer.  They all run only with ORDO_LIVE_AGENTS=1, and CI
-;; does not set it.
+;; Every other suite runs against the fake agent.  The first starts the real
+;; `claude-agent-acp' and makes one small model call, through whatever provider
+;; the agent is configured with, so it costs money and needs credentials.  The
+;; `alive-gonk' tests run native sessions on a local llama.cpp server at
+;; http://127.0.0.1:8080/v1 (Gonk), and skip when it does not answer.  They all
+;; run only with ORDO_LIVE_AGENTS=1, and CI does not set it.
 (require 'ert)
 (defvar aal-root (expand-file-name ".." (file-name-directory
                                          (or load-file-name buffer-file-name))))
@@ -54,10 +53,6 @@ On failure the agent's stderr buffer is included in the error."
        (ignore-errors (ordo-session-end session))
        (delete-directory project t)
        (delete-directory ordo-session-directory t)))))
-
-(ert-deftest alive-pi-answers-a-prompt ()
-  (skip-unless (aal--live-p "pi-bolt"))
-  (aal--answers "pi" '("pi-bolt" "--acp")))
 
 (ert-deftest alive-claude-answers-a-prompt ()
   (skip-unless (aal--live-p "claude-agent-acp"))

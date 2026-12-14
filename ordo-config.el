@@ -126,7 +126,7 @@ hold a secret pasted as a literal `:key'."
         (error "ordo-config: :providers names %S twice" name)))))
 
 (defconst ordo-config-default-session-backends
-  '(("pi" "pi-bolt" "--acp") ("claude" "claude-agent-acp"))
+  '(("claude" "claude-agent-acp"))
   "The default of `ordo-session-backends'.
 It is here so that `ordo-config-read' can check provider names against
 it before ordo-session.el, which defines that variable, has loaded.")

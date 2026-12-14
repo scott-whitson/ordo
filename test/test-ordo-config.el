@@ -183,7 +183,7 @@ variable set after ordo loads replaces the file's."
                          "mxbai-embed-large")))))))
 
 (ert-deftest acf-session-keys-set-their-variables ()
-  (acf-with-file "(:session-backends ((\"pi\" \"pi-bolt\" \"--acp\") (\"x\" \"x-agent\"))
+  (acf-with-file "(:session-backends ((\"claude\" \"claude-agent-acp\") (\"x\" \"x-agent\"))
  :session-default-backend \"x\"
  :session-project-backends ((\"/p/\" . \"x\"))
  :session-mcp-servers ((:name \"ordo\" :command \"ordo\" :args (\"mcp\"))
@@ -192,7 +192,7 @@ variable set after ordo loads replaces the file's."
     (let ((settings (ordo-config-read file)))
       (should (equal (alist-get 'ordo-session-default-modes settings) '(("claude" . "auto"))))
       (should (equal (alist-get 'ordo-session-backends settings)
-                     '(("pi" "pi-bolt" "--acp") ("x" "x-agent"))))
+                     '(("claude" "claude-agent-acp") ("x" "x-agent"))))
       (should (equal (alist-get 'ordo-session-default-backend settings) "x"))
       (should (equal (alist-get 'ordo-session-project-backends settings)
                      '(("/p/" . "x"))))
@@ -211,7 +211,7 @@ variable set after ordo loads replaces the file's."
       (should (string-match-p ":session-mcp-servers" (error-message-string err))))))
 
 (ert-deftest acf-a-bad-backend-command-is-named ()
-  (acf-with-file "(:session-backends ((\"pi\")))"
+  (acf-with-file "(:session-backends ((\"claude\")))"
     (let ((err (should-error (ordo-config-read file))))
       (should (string-match-p ":session-backends" (error-message-string err))))))
 

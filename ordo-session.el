@@ -142,8 +142,13 @@ speak ACP on its standard input and output."
   :type '(alist :key-type string :value-type (repeat string))
   :group 'ordo)
 
-(defcustom ordo-session-default-backend "pi"
-  "Name, in `ordo-session-backends', of the agent a new session uses.
+(defcustom ordo-session-default-backend "openrouter"
+  "Name of the agent a new session uses.
+The name is resolved by `ordo-session-make-backend': a name in
+`ordo-session-providers' is a native agent, one in `ordo-session-backends'
+an ACP agent.  The default names a provider, so a fresh Emacs reaches it
+only once the operator has added an `openrouter' entry to `:providers';
+until then a new session refuses that name.
 `ordo-session-project-backends' overrides it per project."
   :type 'string
   :group 'ordo)

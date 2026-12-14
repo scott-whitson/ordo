@@ -3,7 +3,7 @@
 ;; ordo used to index three directories, one of which (`eminix') did not exist.
 ;; The layout now covers $HOME whole, split by chunker rather than by topic:
 ;; `vault' keeps the org chunker over ~/docs/org, `home' takes everything else
-;; visible under ~, and the three dotted roots that hold data get their own
+;; visible under ~, and the dotted roots that hold data get their own
 ;; collections because `ordo-ignore-invisible-files' excludes them from `home' by
 ;; construction.  `mail' is configured but out of the plan: indexing mail should
 ;; be a deliberate act.
@@ -30,25 +30,9 @@ which `ordo-eval''s :org-id matching depends on."
 
 (ert-deftest acl-dotted-data-roots-are-their-own-collections ()
   "`home' cannot reach them: `ordo-ignore-invisible-files' is t."
-  (dolist (name '("emacs" "claude" "agent-shell" "pi"))
+  (dolist (name '("emacs" "claude" "agent-shell"))
     (should (assoc name ordo-collection-directory-alist))
     (should (eq 'file (alist-get name ordo-index-plan nil nil #'equal)))))
-
-(ert-deftest acl-pi-skill-collections-live-inside-pi-and-are-planned ()
-  "The three package skill trees are INSIDE ~/.pi/agent, so they overlap
-`pi' by construction, and an overlap that is not excluded is reported by
-`ordo-reindex-all'.  What keeps these from being reported is
-`~/.pi/agent/.ordoignore' naming `node_modules/' -- a file outside this
-repository, since an ignore file can only live at a collection's own
-root.  So what is asserted here is the shape that file depends on: the
-paths are nested under `pi', they sit under a `node_modules' directory,
-and all three are planned rather than configured and forgotten."
-  (let ((pi (file-name-as-directory (ordo-collection-directory "pi"))))
-    (dolist (name '("pi-lens" "pi-intercom" "pi-subagents"))
-      (should (eq 'file (alist-get name ordo-index-plan nil nil #'equal)))
-      (let ((dir (file-name-as-directory (ordo-collection-directory name))))
-        (should (string-prefix-p pi dir))
-        (should (string-match-p "/node_modules/" dir))))))
 
 (ert-deftest acl-mail-is-configured-but-not-planned ()
   "Opt-in, not surprise."
