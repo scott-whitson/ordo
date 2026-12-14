@@ -39,6 +39,11 @@ Scott settled 2 to 5 on 2026-11-29. Decision 4 was reversed on 2026-11-30, and
 | 6 | Emacs floor | 30.1. |
 | 7 | Applying a patch from `*ordo-agent*` | Only a row whose status is "accepted". Chosen as an assumption during phase 1; reopen if wanted. |
 
+The crew repository is archived. `scott-whitson/agent-shell-crew` was archived
+on 2026-12-14, after the merge, and the local checkout at
+`~/projects/agent-shell-crew` was deleted once it was checked for unpushed
+commits and stashes and had none.
+
 The next section records why option B was chosen.
 
 ## Decided: where ordo's read path runs
@@ -433,8 +438,7 @@ integration test.
 
 ## Decisions still needed from Scott
 
-1. Whether the crew repository is archived after the merge.
-2. Whether to drive pi in agent-shell through `pi-bolt --acp` directly, or keep
+1. Whether to drive pi in agent-shell through `pi-bolt --acp` directly, or keep
    the current `pi-acp` adapter (installed on rafik, with
    `PI_ACP_PI_COMMAND=pi-bolt` in `personal.el`). Both work today; the first
    removes one process and one package.
