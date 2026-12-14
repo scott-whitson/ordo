@@ -46,6 +46,15 @@ which `ordo-eval''s :org-id matching depends on."
   (should-not (assoc "dotfiles" ordo-index-plan))
   (should-not (assoc "eminix" ordo-index-plan)))
 
+(ert-deftest acl-the-pi-collections-are-gone ()
+  "pi and the three skill trees it owned left with pi as the default
+backend.  A name must leave both alists together: a directory with no
+plan row indexes nothing, and a plan row with no directory signals when
+a reindex runs."
+  (dolist (name '("pi" "pi-lens" "pi-intercom" "pi-subagents"))
+    (should-not (assoc name ordo-collection-directory-alist))
+    (should-not (assoc name ordo-index-plan))))
+
 (ert-deftest acl-no-collection-hardcodes-a-home-path ()
   "This repo is public; every path derives from $HOME."
   (dolist (cell ordo-collection-directory-alist)

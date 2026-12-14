@@ -155,10 +155,10 @@ the current buffer's project root, or in its directory when the buffer has no
 project, with the agent and model you started last. Before your first session
 it uses the project's backend from ~ordo-session-project-backends~, else
 ~ordo-session-default-backend~, with that agent's default model. That default
-is ~"openrouter"~, a provider name, so the first session runs the provider of
-that name once ~:providers~ names one; set the variable to ~"claude"~ to start
-~claude-agent-acp~ instead. A model you change inside a session with ~C-c C-v~
-also counts as the last one used.
+is ~"openrouter"~, a provider name, so no session starts until ~:providers~
+names one; set the variable to ~"claude"~ to start ~claude-agent-acp~ instead.
+A model you change inside a session with ~C-c C-v~ also counts as the last one
+used.
 
 ~C-u M-x ordo-session-new~ asks for an agent and model, such as ~claude · opus~
 or ~gonk · default~, and then for a directory. An agent reports its models only
@@ -244,7 +244,7 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 
 While an agent streams, the pane redraws at most once a second.
 
-Keys in a chat buffer. Type your prompt after ~Claude>~ or ~Pi>~ at the bottom
+Keys in a chat buffer. Type your prompt after ~Claude>~ at the bottom
 of the buffer:
 
 - ~RET~ sends the prompt. While the agent is busy the prompt is queued and sent
@@ -311,8 +311,12 @@ apart from the project entry.
 
 ~:providers~ (variable ~ordo-session-providers~) lists the OpenAI-compatible
 model servers for the native agent loop
-(~docs/design/2026-12-10-native-loop-port.md~). A provider's name is an agent
-name for ~ordo-session-new~, and its session runs in ordo itself. The model
+(~docs/design/2026-12-10-native-loop-port.md~). No session starts until it
+names the backend that session would use: ~ordo-session-default-backend~ is
+~"openrouter"~, so on a machine whose ~config.eld~ has no ~:providers~ entry
+of that name, ~M-x ordo-session-new~, the pane's "New session" row and
+~M-x ordo-self-new~ all refuse it. A provider's name is an agent name for
+~ordo-session-new~, and its session runs in ordo itself. The model
 can call nine tools (read, write, edit, shell, grep, find, web_fetch,
 web_search and delegate), and a crew member's model also the crew tools (see
 "Crew"). In the Ask mode, write, edit, shell, the two web tools and delegate
