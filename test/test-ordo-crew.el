@@ -1480,7 +1480,14 @@ ANSWER `cancelled' ends the turn with the request unanswered."
 
 (ert-deftest crew-rule-review-once-a-week ()
   (crew-main-test--with root
-    (ordo-crew--start-member root "lead")
+    ;; `start-member' seeds the review for the week it starts in, and the
+    ;; calls below name W50.  Pin that week so the lead cannot pick up a
+    ;; second item from whatever week the test happens to run in.
+    (cl-letf (((symbol-function 'format-time-string)
+               (let ((clock (symbol-function 'format-time-string)))
+                 (lambda (format &optional time zone)
+                   (funcall clock format (or time crew-test--week-50) zone)))))
+      (ordo-crew--start-member root "lead"))
     (let ((a (ordo-crew--ensure-rule-review root crew-test--week-50))
           (b (ordo-crew--ensure-rule-review root crew-test--week-50)))
       (should a)
