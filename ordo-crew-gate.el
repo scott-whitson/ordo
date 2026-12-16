@@ -32,7 +32,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'ordo-crew-board)
+(require 'ordo-crew-list)
 (require 'ordo-crew-rpc)
 
 (defcustom ordo-crew-gate-quiet-minutes 10
@@ -63,7 +63,7 @@ different :check values are refused."
               :check-ignore (plist-get plist :check-ignore)
               :after-merge (plist-get plist :after-merge)
               :remote (or (plist-get plist :remote) "origin")
-              :trunk (ordo-crew-board--trunk root))))))
+              :trunk (ordo-crew-work--trunk root))))))
 
 (defun ordo-crew-gate--prop (item name)
   "The value of ITEM's `GATE_NAME' property as a string, or nil."

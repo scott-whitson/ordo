@@ -558,8 +558,8 @@ does not leave finished work sitting in an owner's pending list to be redone.
 It is optional and needs no agent-shell: ordo's core loads without it. Load it
 with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick
 roles. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew,
-~ordo-crew-decide~ answers a parked item and ~ordo-crew-board~ shows what got
-done. A past member opened from the sessions pane resumes as an ordinary
+~ordo-crew-decide~ answers a parked item, and ~w~ in the crew list groups it by
+piece of work to show what got done. A past member opened from the sessions pane resumes as an ordinary
 session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
 ~crew/briefs/~.

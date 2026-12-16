@@ -1440,7 +1440,7 @@ comma-separated list of ROLES."
 ;;;###autoload
 (defun ordo-crew-archive (root)
   "Move the crew at ROOT's long-closed items into its archive file.
-See `ordo-crew-queue-archive'.  The board still shows them."
+See `ordo-crew-queue-archive'.  The crew list grouped by work still shows them."
   (interactive (list (ordo-crew--read-root "Archive crew: ")))
   (let ((n (ordo-crew-queue-archive root)))
     (when (called-interactively-p 'interactive)

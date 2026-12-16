@@ -6,7 +6,7 @@
 > `ordo-crew-`, and `ordo crew-mcp` serves the tools.
 
 **Status:** 0.2.0. The queue, hand-offs, decisions and profiles (0.1.0), then
-the health dot, stuck-member detection and recovery, the board with stages,
+the health dot, stuck-member detection and recovery, the work grouping with stages,
 re-parking, stop and restart, and archiving -- each run against a live crew of
 eight sessions before release.
 **Date:** 2026-09-30
@@ -396,7 +396,7 @@ see each other.
   role's own, so a member can run another agent or model and keep the role the
   gate and the weekly review look for.
   `:fresh-per-item` (see "A fresh context per item"), `:fresh-at-context`,
-  `:max-awake` (see "Sleeping members") and `:stages` (see "The board") may
+  `:max-awake` (see "Sleeping members") and `:stages` (see "Grouped by work") may
   sit on the profile. The gate keys `:check` (an argv list),
   `:check-ignore` (path prefixes whose changes need no check), `:after-merge`
   (an argv run after a landing) and `:remote` (default `"origin"`) are
@@ -418,12 +418,13 @@ user's own setup. The one exception is Claude Code settings: a role or member
 the keys it does not set. Before this, lean settings were applied by hand to
 every worktree. ordo never writes inside the crew root, links followed.
 
-## The board: where each piece of work stands
+## Grouped by work: where each piece of work stands
 
 The crew list shows who is doing what *now*. Once the queue is empty it shows
-nothing, which is exactly when a human asks "so what got done?". The board
-answers that: one row per piece of work, how far it has got, and one sentence
-on whether it worked.
+nothing, which is exactly when a human asks "so what got done?". `w` in the
+list regroups it to answer that: one row per piece of work, how far it has got,
+and one sentence on whether it worked. It was a separate board until
+2026-12-16; one view of the same queue is enough.
 
 **A piece of work is a ref.** Items already carry an optional `REF`, kept
 across hand-offs; every item sharing a ref is one row. An item with no ref is
@@ -436,10 +437,10 @@ sentence saying what state the work is in and whether it succeeded ("Built and
 gated, merged to main; not deployed, live check not reached."). It is stored as
 the item's `STATUS` property. The package never writes one itself -- it runs no
 model -- so a row with no status shows the reason or summary of its latest
-event instead. The human can rewrite any row's sentence from the board.
+event instead. The human can rewrite any row's sentence there (`e`).
 
 **Each item may record its branch.** `crew_create`, `crew_handoff` and
-`crew_done` take an optional `branch` (`crew_park` does not), stored as `BRANCH` and carried across hand-offs. With a branch, the board asks
+`crew_done` take an optional `branch` (`crew_park` does not), stored as `BRANCH` and carried across hand-offs. With a branch, the work grouping asks
 git whether it has reached the crew's trunk (`:trunk` in a profile, otherwise
 `ordo-crew-trunk`, default `main`).
 
@@ -447,14 +448,14 @@ git whether it has reached the crew's trunk (`:trunk` in a profile, otherwise
 `ordo-crew-stages` or a profile's `:stages`. Each stage is a plist with a
 `:name`, an `:owner` (a member name or `human`, default `human`) and an
 optional `:check`. Without `:check`, a stage is reached when a member or the
-human records it with evidence (`crew_stage`, or `s` on the board). A `:check`
+human records it with evidence (`crew_stage`, or `s` in the work grouping). A `:check`
 is a shell command run in the crew root that prints a commit, or a function of
 the root that returns one; the work has reached the stage when its commit is an
 ancestor of that one. Checks run in the background, never in a status bar
 render, and `ordo-crew-check-minutes` (5) sets how long an answer is trusted.
-The board shows each stage as a column. The health dot reads `attention` when
+The work grouping shows each stage as a column. The health dot reads `attention` when
 merged work waits at a stage the human owns, and grey only when nothing does.
-Stages show; they never act: a board with a deploy button is where a project's
+Stages show; they never act: a view with a deploy button is where a project's
 risk would creep into a shared package.
 
 ## A fresh context per item
@@ -551,7 +552,7 @@ agent-shell keeps each session's running cost (`:usage :cost-amount`).
 When a member closes or hands off an item, the crew records on that item
 what the session spent since the member's previous close: `:COST:` (added
 to, so a reopened chain sums) and a log line "usage: 1.23, context 46k".
-The board's Cost column sums a piece of work's items. With a fresh context
+The work grouping's Cost column sums a piece of work's items. With a fresh context
 per item the figure is the item's own; without it, it is the spend between
 two closes.
 
@@ -712,8 +713,8 @@ lead runs. The watch tick runs only under `ordo-crew-watch-mode`.
 `ordo-crew-archive-days` (7) moves a closed item to `<queue>-archive.org` once
 its last log line is older than that. An item stays while an open item shares
 its ref (or its id, when it has no ref), and a `GATE_READY` item stays until it
-has `GATE_LANDED`. `ordo-crew-watch-mode` archives once a day. The board reads
-the archive too.
+has `GATE_LANDED`. `ordo-crew-watch-mode` archives once a day. The work grouping
+reads the archive too.
 
 ## Human commands
 

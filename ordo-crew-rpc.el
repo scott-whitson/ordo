@@ -331,7 +331,7 @@ when non-nil, is the item MEMBER is expected to act on; see
 (defconst ordo-crew--mcp-tools
   (let ((s '(:type "string"))
         ;; A status is ONE sentence on where the work stands and whether
-        ;; it worked; the human's board shows it.
+        ;; it worked; the crew list grouped by work shows it.
         (status '(:type "string" :description "One sentence: what state the work is in and \
 whether it succeeded, e.g. 'Built and gated, merged to main; live check not reached.'"))
         (branch '(:type "string" :description "The git branch this work is on, if any."))

@@ -613,4 +613,381 @@ Call it after the status is set: a status change counts as activity."
       (should (ordo-crew-member-session "owner-1@my-app" root))
       (should-not ordo-crew--failed-starts))))
 
+
+;;; Grouping by work item
+
+(ert-deftest crew-list-groups-by-work-item ()
+  "The list's second grouping is one row per piece of work, as the board was."
+  (crew-list-test--with root
+    (ordo-crew-queue-create root "human" :title "Order lines" :owner "owner@my-app" :ref "37")
+    (ordo-crew-queue-create root "human" :title "Review 37" :owner "check@my-app" :ref "37")
+    (ordo-crew-queue-create root "human" :title "Loose end" :owner "owner@my-app" :ref "38")
+    (with-current-buffer (ordo-crew-list root)
+      (should (string-match-p "owner@my-app" (buffer-string)))
+      (ordo-crew-list-toggle-work)
+      (should (equal (sort (mapcar (lambda (e) (plist-get (car e) :ref)) tabulated-list-entries)
+                           #'string<)
+                     '("37" "38")))
+      (should (string-match-p "Order lines" (buffer-string)))
+      (should-not (string-match-p "Review 37" (buffer-string)))
+      ;; And back to who is doing what.
+      (ordo-crew-list-toggle-work)
+      (should (plist-get (car (car tabulated-list-entries)) :member)))))
+
+(ert-deftest crew-list-the-board-is-not-a-feature ()
+  "One crew view: the board's file is gone, its view a grouping of the list."
+  (should-not (locate-library "ordo-crew-board")))
+
+
+;;; The work grouping, which was the board
+;;
+;; Hermetic: a fresh queue directory and project root per test; the merge
+;; tests build a real git repository there.
+
+(defmacro crew-work-test--with (root &rest body)
+  "Fresh queue dir and project ROOT for BODY."
+  (declare (indent 1))
+  `(let* ((ordo-crew-directory (file-name-as-directory (make-temp-file "crew-b" t)))
+          (,root (let ((d (expand-file-name "my-app/" (make-temp-file "crew-root" t))))
+                   (make-directory d t) d))
+          (ordo-crew-profiles nil))
+     (unwind-protect (progn ,@body)
+       (dolist (b (buffer-list))
+         (when (or (string-prefix-p "*crew: " (buffer-name b))
+                   (and (buffer-file-name b)
+                        (string-prefix-p ordo-crew-directory (buffer-file-name b))))
+           (with-current-buffer b (set-buffer-modified-p nil))
+           (kill-buffer b))))))
+
+(defun crew-work-test--open (root)
+  "Return ROOT's crew list, grouped by work."
+  (with-current-buffer (ordo-crew-list root)
+    (unless ordo-crew-list--by-work (ordo-crew-list-toggle-work))
+    (current-buffer)))
+
+(defun crew-work-test--git (root &rest args)
+  "Run git ARGS in ROOT, failing the test on error."
+  (let ((default-directory root))
+    (should (eql 0 (apply #'call-process "git" nil nil nil
+                          "-c" "user.name=t" "-c" "user.email=t@t" args)))))
+
+(defun crew-work-test--repo (root)
+  "Make ROOT a repository on main with one commit."
+  (crew-work-test--git root "init" "-q" "-b" "main")
+  (crew-work-test--git root "commit" "-q" "--allow-empty" "-m" "start"))
+
+;;; Status and branch on items
+
+(ert-deftest crew-work-status-and-branch-are-recorded-and-carried ()
+  (crew-work-test--with root
+    (let* ((id (ordo-crew-queue-create root "human" :title "Build" :owner "owner@my-app"
+                                              :ref "37" :branch "crew/37"))
+           (new (progn (ordo-crew-queue-claim root "owner@my-app" id)
+                       (ordo-crew-queue-handoff root "owner@my-app" id "check@my-app" "built"
+                                                       nil "Built; tests pass; needs a check."))))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :status)
+                     "Built; tests pass; needs a check."))
+      (let ((item (ordo-crew-queue-get root new)))
+        (should (equal (plist-get item :ref) "37"))
+        (should (equal (plist-get item :branch) "crew/37"))
+        (should (equal (plist-get item :status) "Built; tests pass; needs a check.")))
+      (ordo-crew-queue-claim root "check@my-app" new)
+      (ordo-crew-queue-done root "check@my-app" new "checked" nil
+                                   "Checked and merged; not deployed.")
+      (should (equal (plist-get (ordo-crew-queue-get root new) :status)
+                     "Checked and merged; not deployed.")))))
+
+(ert-deftest crew-work-only-the-owner-or-human-rewrites-a-status ()
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (should-error (ordo-crew-queue-set-status root "check@my-app" id "x")
+                    :type 'ordo-crew-error)
+      (ordo-crew-queue-set-status root "human" id "Abandoned: superseded by 41.")
+      (should (equal (plist-get (ordo-crew-queue-get root id) :status)
+                     "Abandoned: superseded by 41.")))))
+
+(ert-deftest crew-work-rpc-passes-status-and-branch ()
+  (crew-work-test--with root
+    (let* ((ordo-crew-rpc-members-function (lambda (_) '("human" "owner@my-app")))
+           (ordo-crew-rpc-notify-function #'ignore)
+           (id (alist-get 'id (ordo-crew--rpc-dispatch
+                               "human" root "create"
+                               '((title . "T") (owner . "owner@my-app")
+                                 (status . "Not started.") (branch . "crew/t"))))))
+      (should (equal (alist-get 'status (ordo-crew--item-json
+                                         (ordo-crew-queue-get root id)))
+                     "Not started."))
+      (should (equal (alist-get 'branch (ordo-crew--item-json
+                                         (ordo-crew-queue-get root id)))
+                     "crew/t")))))
+
+;;; Rows
+
+(ert-deftest crew-work-one-row-per-ref-showing-the-latest-item ()
+  (crew-work-test--with root
+    (let* ((a (ordo-crew-queue-create root "human" :title "Order lines" :owner "owner@my-app"
+                                             :ref "37"))
+           (_b (ordo-crew-queue-create root "human" :title "Loose end" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" a)
+      (ordo-crew-queue-handoff root "owner@my-app" a "check@my-app" "built" nil
+                                      "Built; waiting on its check.")
+      (let ((rows (ordo-crew-work--rows root)))
+        (should (= (length rows) 2))
+        (let ((row (seq-find (lambda (r) (equal (plist-get r :ref) "37")) rows)))
+          (should (equal (plist-get row :state) "PENDING"))
+          (should (equal (plist-get row :title) "Order lines"))
+          (should (equal (plist-get row :owner) "check@my-app"))
+          (should (equal (plist-get row :status) "Built; waiting on its check.")))))))
+
+(ert-deftest crew-work-without-a-status-shows-the-latest-event ()
+  "The package writes no sentence of its own; it shows what last happened."
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-done root "owner@my-app" id "gated in bundle 2200")
+      (let ((row (car (ordo-crew-work--rows root))))
+        (should-not (plist-get row :status))
+        (should (equal (plist-get row :fallback) "gated in bundle 2200"))))))
+
+(ert-deftest crew-work-a-fallback-is-one-sentence ()
+  "Members write paragraphs; a row has room for one sentence."
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-done root "owner@my-app" id
+                                   "Merged and pushed, gate PASS 12492p. Branch deleted. Live check not reached.")
+      (should (equal (plist-get (car (ordo-crew-work--rows root)) :fallback)
+                     "Merged and pushed, gate PASS 12492p.")))))
+
+(ert-deftest crew-work-bookkeeping-is-not-the-latest-event ()
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-done root "owner@my-app" id "gated in bundle 2200")
+      (ordo-crew-queue-set-branch root "human" id "crew/t")
+      (should (equal (plist-get (car (ordo-crew-work--rows root)) :fallback)
+                     "gated in bundle 2200")))))
+
+(ert-deftest crew-work-a-piece-without-a-branch-shows-no-stage-marks ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (let ((stages '((:name "deployed" :check "echo x") (:name "accepted"))))
+      (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app" :ref "29")
+      (should (equal (ordo-crew-work--progress
+                      root (car (ordo-crew-work--rows root)) "main" stages)
+                     '(none none none))))))
+
+;;; Merged
+
+(ert-deftest crew-work-merged-yes-no-and-unknown ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (crew-work-test--git root "switch" "-q" "-c" "crew/done")
+    (crew-work-test--git root "commit" "-q" "--allow-empty" "-m" "work")
+    (crew-work-test--git root "switch" "-q" "-c" "crew/open")
+    (crew-work-test--git root "commit" "-q" "--allow-empty" "-m" "more")
+    (crew-work-test--git root "switch" "-q" "main")
+    (crew-work-test--git root "merge" "-q" "--no-ff" "-m" "Merge branch 'crew/done'" "crew/done")
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/done" "main")) 'yes))
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/open" "main")) 'no))
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/never" "main")) 'unknown))))
+
+(ert-deftest crew-work-a-merged-branch-deleted-afterwards-still-reads-merged ()
+  "Cleaning up merged branches is the first thing anyone does."
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (crew-work-test--git root "switch" "-q" "-c" "crew/37")
+    (crew-work-test--git root "commit" "-q" "--allow-empty" "-m" "work")
+    (crew-work-test--git root "switch" "-q" "main")
+    (crew-work-test--git root "merge" "-q" "--no-ff" "-m" "Merge branch 'crew/37' into main" "crew/37")
+    (crew-work-test--git root "branch" "-q" "-D" "crew/37")
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/37" "main")) 'yes))))
+
+(ert-deftest crew-work-trunk-comes-from-the-profile ()
+  (crew-work-test--with root
+    (let ((ordo-crew-profiles `(("p" :root ,root :trunk "trunk" :members nil))))
+      (should (equal (ordo-crew-work--trunk root) "trunk")))
+    (should (equal (ordo-crew-work--trunk root) "main"))))
+
+;;; Stages
+
+(defun crew-work-test--merged-piece (root ref)
+  "Create piece REF on branch crew/REF, merged --no-ff into main; return its item id."
+  (crew-work-test--git root "switch" "-q" "-c" (concat "crew/" ref))
+  (crew-work-test--git root "commit" "-q" "--allow-empty" "-m" ref)
+  (crew-work-test--git root "switch" "-q" "main")
+  (crew-work-test--git root "merge" "-q" "--no-ff" "-m" (format "Merge branch 'crew/%s'" ref)
+                        (concat "crew/" ref))
+  (ordo-crew-queue-create root "human" :title ref :owner "owner@my-app" :ref ref
+                                 :branch (concat "crew/" ref)))
+
+(ert-deftest crew-work-a-recorded-stage-shows-reached ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (let* ((ordo-crew-stages '((:name "live-checked")))
+           (id (crew-work-test--merged-piece root "40")))
+      (should (equal (cdr (ordo-crew-work--progress
+                           root (car (ordo-crew-work--rows root)) "main"
+                           ordo-crew-stages))
+                     '(no)))
+      (ordo-crew-queue-stage root "human" id "live-checked" "card used the lesson on the test tenant")
+      (should (equal (ordo-crew-work--progress
+                      root (car (ordo-crew-work--rows root)) "main" ordo-crew-stages)
+                     '(yes yes))))))
+
+(ert-deftest crew-work-a-stage-records-on-a-closed-item-by-owner-or-human ()
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-done root "owner@my-app" id "built")
+      (ordo-crew-queue-stage root "owner@my-app" id "deployed" "playground 1a2b")
+      (should-error (ordo-crew-queue-stage root "check@my-app" id "deployed" "x")
+                    :type 'ordo-crew-error)
+      (should-error (ordo-crew-queue-stage root "human" id "deployed" "  ")
+                    :type 'ordo-crew-error))))
+
+(ert-deftest crew-work-a-check-stage-compares-commits-in-the-background ()
+  "The check names a commit; a piece is there when its merge is an ancestor."
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (crew-work-test--merged-piece root "38")
+    (let ((deployed (ordo-crew--git-out root "rev-parse" "HEAD")))
+      (crew-work-test--merged-piece root "40")
+      (let* ((ordo-crew-work--checks nil)
+             (ordo-crew-work--running nil)
+             (stages `((:name "deployed" :check ,(format "echo %s" deployed))))
+             (ordo-crew-stages stages)
+             (progress (lambda (ref)
+                         (cdr (ordo-crew-work--progress
+                               root (seq-find (lambda (r) (equal (plist-get r :ref) ref))
+                                              (ordo-crew-work--rows root))
+                               "main" stages)))))
+        (should (equal (funcall progress "38") '(pending)))
+        (with-timeout (10 (ert-fail "the check never answered"))
+          (while ordo-crew-work--running (accept-process-output nil 0.05)))
+        (should (equal (funcall progress "38") '(yes)))
+        (should (equal (funcall progress "40") '(no)))))))
+
+(ert-deftest crew-work-merged-work-at-a-human-stage-waits-on-the-human ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (let ((ordo-crew-stages '((:name "deployed") (:name "accepted"))))
+      (crew-work-test--merged-piece root "37")
+      (let ((id (crew-work-test--merged-piece root "39")))
+        (ordo-crew-queue-stage root "human" id "deployed" "prod d3457"))
+      (should (equal (sort (mapcar (lambda (w) (format "%s %s" (car w) (cdr w)))
+                                   (cdr (cdr (progn (ordo-crew-work--recompute root)
+                                                    (assoc root ordo-crew-work--waiting)))))
+                           #'string<)
+                     '("37 deployed" "39 accepted"))))))
+
+(ert-deftest crew-work-a-stage-a-member-owns-does-not-wait-on-the-human ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (let ((ordo-crew-stages '((:name "deployed" :owner "gate@my-app"))))
+      (crew-work-test--merged-piece root "37")
+      (ordo-crew-work--recompute root)
+      (should-not (cddr (assoc root ordo-crew-work--waiting))))))
+
+(ert-deftest crew-work-hides-closed-rows-without-a-ref-until-asked ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (let ((slate (ordo-crew-queue-create root "human" :title "Slate" :owner "lead@my-app")))
+      (ordo-crew-queue-claim root "lead@my-app" slate)
+      (ordo-crew-queue-done root "lead@my-app" slate "approved"))
+    (ordo-crew-queue-create root "human" :title "Real work" :owner "owner@my-app" :ref "41")
+    (with-current-buffer (crew-work-test--open root)
+      (should (string-match-p "Real work" (buffer-string)))
+      (should-not (string-match-p "Slate" (buffer-string)))
+      (ordo-crew-work-toggle-all)
+      (should (string-match-p "Slate" (buffer-string))))))
+
+(ert-deftest crew-work-columns-include-each-stage ()
+  (should (equal (mapcar #'car (ordo-crew-work--format '((:name "deployed") (:name "accepted"))))
+                 '("Ref" "State" "Cost" "deployed" "accepted" "Title" "Status"))))
+
+(ert-deftest crew-work-columns-without-stages-are-five ()
+  (should (equal (mapcar #'car (ordo-crew-work--format nil))
+                 '("Ref" "State" "Cost" "Title" "Status"))))
+
+(ert-deftest crew-work-columns-fit-what-they-hold ()
+  (let* ((rows (list (list :ref "48" :title "The agent sees the whole conversation")
+                     (list :ref "flaky-via-ctx" :title "A flaky test")))
+         (fmt (ordo-crew-work--format nil rows 95)))
+    (should (= (nth 1 (aref fmt 0)) 8))           ; Ref: capped at 8
+    (should (<= (nth 1 (aref fmt 3)) (floor (* 0.45 (- 95 8 1 9 7)))))
+    (should (= (nth 1 (aref fmt 4)) 0))))         ; Status takes the rest
+
+(ert-deftest crew-work-row-cost-sums-its-items ()
+  (let ((rows (ordo-crew-work--rows
+               nil (list (list :id "a" :ref "48" :title "T" :cost 1.25 :log nil)
+                         (list :id "b" :ref "48" :title "Review" :cost 0.5 :log nil)
+                         (list :id "c" :ref "49" :title "U" :log nil)))))
+    (should (= (plist-get (car (seq-filter (lambda (r) (equal (plist-get r :ref) "48")) rows)) :cost)
+               1.75))
+    (should-not (plist-get (car (seq-filter (lambda (r) (equal (plist-get r :ref) "49")) rows)) :cost))))
+
+(ert-deftest crew-work-finished-merged-work-reads-merged ()
+  (should (equal (ordo-crew-work--state-label '(:state "DONE") '(yes)) "MERGED"))
+  (should (equal (ordo-crew-work--state-label '(:state "HANDED") '(yes)) "MERGED"))
+  (should (equal (ordo-crew-work--state-label '(:state "DONE") '(no)) "DONE"))
+  (should (equal (ordo-crew-work--state-label '(:state "ACTIVE") '(yes)) "ACTIVE"))
+  (should (eq (ordo-crew-work--state-face "MERGED") 'ordo-crew-work-merged))
+  (should (eq (ordo-crew-work--state-face "PENDING") 'ordo-crew-work-pending)))
+
+;;; Archive
+
+(ert-deftest crew-work-shows-archived-work ()
+  (crew-work-test--with root
+    (let ((id (ordo-crew-queue-create root "human" :title "Old work" :owner "owner@my-app"
+                                             :ref "12" :status "Merged; accepted.")))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-done root "owner@my-app" id "done")
+      (ordo-crew--with-queue root
+        (ordo-crew--goto id)
+        (while (re-search-forward "^- \\[[^]]+\\]" nil t)
+          (replace-match "- [2026-01-01 Thu 09:00]" t t)))
+      (should (= (ordo-crew-queue-archive root 7) 1))
+      (should-not (ordo-crew-queue-list root))
+      (let ((row (car (ordo-crew-work--rows root))))
+        (should (equal (plist-get row :ref) "12"))
+        (should (equal (plist-get row :status) "Merged; accepted."))))))
+
+(ert-deftest crew-work-an-item-in-both-files-is-shown-once ()
+  "An archive interrupted between its two writes leaves a duplicate."
+  (crew-work-test--with root
+    (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app" :ref "7")
+    (copy-file (ordo-crew-queue-file root) (ordo-crew-archive-file root))
+    (should (= (length (ordo-crew-work--all-items root)) 1))))
+
+;;; Buffer
+
+(ert-deftest crew-work-buffer-renders-a-row-with-its-sentence ()
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (ordo-crew-queue-create root "human" :title "Office documents" :owner "owner@my-app"
+                                   :ref "38" :status "Merged; not deployed.")
+    (with-current-buffer (crew-work-test--open root)
+      (should ordo-crew-list--by-work)
+      (should (string-match-p "38" (buffer-string)))
+      (should (string-match-p "Merged; not deployed\\." (buffer-string))))))
+
+;;; Review of 2026-12-07
+
+(ert-deftest crew-work-a-queue-change-redraws-off-the-callers-path ()
+  "A redraw rereads queue and archive and runs git; a member's call waited on it."
+  (crew-work-test--with root
+    (let ((ordo-crew-work--due nil) (drawn 0))
+      (cl-letf (((symbol-function 'ordo-crew-work--refresh-root)
+                 (lambda (&rest _) (setq drawn (1+ drawn))))
+                ((symbol-function 'run-with-idle-timer) #'ignore))
+        (let ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app")))
+          (ordo-crew-queue-note root "human" id "one")
+          (ordo-crew-queue-note root "human" id "two"))
+        (should (= drawn 0))
+        (should (equal ordo-crew-work--due (list (ordo-crew--normal-root root))))
+        (ordo-crew-work--refresh-due)
+        (should (= drawn 1))
+        (should (null ordo-crew-work--due))))))
+
 ;;; test-ordo-crew-list.el ends here

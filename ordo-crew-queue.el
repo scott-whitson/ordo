@@ -216,7 +216,7 @@ it finds that item instead of making a second one."
 
 ;; An item records the checkout its work starts from, so a member that
 ;; would build on the wrong commit is refused at the claim rather than
-;; found out at the hand-off.  The plumbing is the board's: git in the
+;; found out at the hand-off.  The plumbing is the work grouping's: git in the
 ;; project root, `rev-parse' to resolve, `merge-base --is-ancestor' to
 ;; compare.  An item whose root is not a repository records no base, and
 ;; every check below then does nothing.
