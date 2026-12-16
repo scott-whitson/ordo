@@ -57,9 +57,14 @@ a reindex runs."
 
 (ert-deftest acl-no-collection-hardcodes-a-home-path ()
   "This repo is public; every path derives from $HOME."
+  ;; A variable is judged by its default: test/run.sh points
+  ;; `ordo-session-directory' at a scratch directory outside $HOME.
   (dolist (cell ordo-collection-directory-alist)
-    (should (string-prefix-p (expand-file-name "~")
-                     (ordo-collection-resolve-directory (cdr cell))))))
+    (let ((value (cdr cell)))
+      (should (string-prefix-p (expand-file-name "~")
+                               (if (and value (symbolp value))
+                                   (eval (car (get value 'standard-value)) t)
+                                 value))))))
 
 (ert-deftest acl-scope-presets-name-only-planned-collections ()
   "A preset naming a collection outside `ordo-index-plan' matches nothing

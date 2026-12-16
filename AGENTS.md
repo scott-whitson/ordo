@@ -58,7 +58,11 @@ that lets a session propose changes to ordo itself.
 
 ## Verification
 
-Run `bash test/run.sh` and report its last line. The line has the shape `ordo test summary: N test(s)
+Run `bash test/run.sh` and report its last line. For one suite or one test,
+pass the file and a selector: `ORDO_TEST_SELECTOR=name bash test/run.sh
+test/test-x.el`. Never load a suite into a bare `emacs -batch`: it skips the
+scratch directories and writes into the operator's real database and session
+list. The line has the shape `ordo test summary: N test(s)
 run across M suite(s), K suite(s) skipped (no vec0 extension found), exit F`,
 so it already carries the skip count and the exit status. A change to a brief, a doc or
 this file still runs the suite: the ledger test reads the briefs.

@@ -47,6 +47,12 @@ emacs_args+=(--eval "(setq ordo-crew-directory \"$scratch_crew/\")")
 scratch_shell="$(mktemp -d)"
 emacs_args+=(--eval "(setq ordo-shell-root-path \"$scratch_shell/\")")
 
+# Session transcripts default to ~/.local/share/ordo/sessions, which the
+# operator's Emacs reads at startup and lists as sessions.  A save that
+# outlives a test's own binding (a timer, a process sentinel) lands there.
+scratch_sessions="$(mktemp -d)"
+emacs_args+=(--eval "(setq ordo-session-directory \"$scratch_sessions/\")")
+
 # Likewise no suite may read the operator's configuration file
 # (~/.config/ordo/config.eld, see `ordo-config-file'): it would replace the
 # index plan, collections, scopes and embedder the suites assume with
@@ -74,10 +80,18 @@ total_tests=0
 unisolated=()
 skipped=0
 log="$(mktemp)"
-trap 'rm -f "$log"; rm -rf "$scratch_db" "$scratch_crew" "$scratch_shell"' EXIT
-for f in test/test-*.el; do
+trap 'rm -f "$log"; rm -rf "$scratch_db" "$scratch_crew" "$scratch_shell" "$scratch_sessions"' EXIT
+# Suite files as arguments run only those, and ORDO_TEST_SELECTOR narrows
+# them to the matching tests, so one test never needs a bare `emacs
+# -batch', which skips every scratch directory above.
+suites=("$@")
+[ ${#suites[@]} -gt 0 ] || suites=(test/test-*.el)
+run=(-f ert-run-tests-batch-and-exit)
+[ -z "${ORDO_TEST_SELECTOR:-}" ] ||
+  run=(--eval "(ert-run-tests-batch-and-exit \"$ORDO_TEST_SELECTOR\")")
+for f in "${suites[@]}"; do
   echo "== $f"
-  emacs "${emacs_args[@]}" -l test/stub-embedder.el -l "$f" -f ert-run-tests-batch-and-exit 2>&1 | tee "$log"
+  emacs "${emacs_args[@]}" -l test/stub-embedder.el -l "$f" "${run[@]}" 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   [ "$status" -eq 0 ] || fail=1
   if [ -n "$(ls -A "$scratch_db")" ]; then
@@ -91,6 +105,13 @@ for f in test/test-*.el; do
     unisolated+=("$f")
     fail=1
     rm -rf "${scratch_crew:?}"/*
+  fi
+  # Files only: every chat buffer makes the empty images/ cache directory.
+  if [ -n "$(find "$scratch_sessions" -type f)" ]; then
+    echo "$f wrote a file to the default session directory (bind ordo-session-directory)" >&2
+    unisolated+=("$f")
+    fail=1
+    rm -rf "${scratch_sessions:?}"/*
   fi
   if grep -q '^SKIP:' "$log"; then
     skipped=$((skipped + 1))
@@ -115,5 +136,5 @@ if [ "${ORDO_REQUIRE_VEC0:-}" = 1 ] && [ "$skipped" -gt 0 ]; then
   echo "ORDO_REQUIRE_VEC0=1 and ${skipped} suite(s) skipped" >&2
   fail=1
 fi
-echo "ordo test summary: ${total_tests} test(s) run across $(( $(ls test/test-*.el | wc -l) - skipped )) suite(s), ${skipped} suite(s) skipped (no vec0 extension found), exit ${fail}"
+echo "ordo test summary: ${total_tests} test(s) run across $(( ${#suites[@]} - skipped )) suite(s), ${skipped} suite(s) skipped (no vec0 extension found), exit ${fail}"
 exit "$fail"
