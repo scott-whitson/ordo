@@ -55,9 +55,12 @@
   (should (equal ordo-enabled-collections (mapcar #'car ordo-index-plan))))
 
 (ert-deftest aco-the-capture-fallbacks-are-gone ()
-  ;; The answer buffer that `w' filed into is gone, so nothing captures.
-  (should-not (boundp 'ordo-corpus-capture-target))
-  (should-not (fboundp 'ordo-corpus-capture)))
+  ;; dotfiles' emanix-ordo.el filed answer subtrees with these.  The answer
+  ;; buffer they filed from is gone, so ordo-corpus.el dropped them; a
+  ;; verbatim port would bring them back.  The ordo-ask fallbacks are
+  ;; test-ordo-no-back-glue.el's.
+  (should-not (boundp 'emanix/ordo-capture-target))
+  (should-not (fboundp 'emanix/ordo-capture)))
 
 (provide 'test-ordo-corpus)
 ;;; test-ordo-corpus.el ends here

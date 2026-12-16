@@ -4,8 +4,8 @@
 
 ;; test/run.sh loads this before every suite.  The suites run with
 ;; ORDO_CONFIG pointing nowhere, so without it `ordo-embeddings-provider'
-;; keeps its default, Ollama on localhost:11434, and every test that
-;; indexes or searches fails when no Ollama is running.  This provider
+;; keeps its default, a llama-server on 127.0.0.1:8081, and every test
+;; that indexes or searches fails when none is running.  This provider
 ;; needs no server.  Each word of the text adds one to a hashed slot of
 ;; an `ordo-embedding-size' vector, which is then scaled to unit length,
 ;; so texts that share words land near each other.  That is enough for

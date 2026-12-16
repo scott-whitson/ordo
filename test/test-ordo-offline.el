@@ -20,9 +20,9 @@ of scope for this scan on purpose.
 
 Loopback HTTP to a locally-running service is not \"network\" in the
 sense this test polices: \"no network at query time\" means no
-outbound internet access, not no localhost. Ollama on
-localhost:11434 is loopback-only and is intentionally left alone -- do
-not add it here.")
+outbound internet access, not no localhost. The embedding
+llama-server on 127.0.0.1:8081 is loopback-only and is intentionally
+left alone -- do not add it here.")
 
 (defconst ao-policed-files '("ordo.el")
   "Files scanned for `ao-forbidden' identifiers.

@@ -13,7 +13,8 @@ image.
 ## Client configuration
 
 The MCP subprocess itself has no secret, URL, or mandatory cloud dependency.
-With the default ordo configuration, embeddings use local Ollama. A custom
+With the default ordo configuration, embeddings come from the local
+llama-server on 127.0.0.1:8081 (nomic-embed-text). A custom
 embedding provider may be remote; the keyword search arm skips embedding
 calls entirely. A client that supports stdio MCP can
 launch it with a configuration shaped like this:

@@ -22,7 +22,7 @@
 ;; `ordo-reindex-all' has two implementations behind one name.  Called
 ;; from Lisp -- as the test suite and scripted ingests do -- it runs
 ;; `ordo--reindex-all-sync': a plain sequential walk that calls
-;; `llm-embedding' (a *blocking* HTTP round-trip to Ollama) once per
+;; `llm-embedding' (a *blocking* HTTP round-trip to the embedder) once per
 ;; chunk, exactly as it always has.  That is fully deterministic and
 ;; depends on no timer ever firing, which is what a test suite needs.
 ;;

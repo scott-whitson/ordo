@@ -150,11 +150,10 @@ KNN operator's L2 distance d relates to it as d^2/2, exactly, because
 `ordo-vector-to-sqlite' stores and queries unit vectors only -- so a
 threshold compared against the KNN path must be compared as d^2/2,
 never against d itself.
-nil disables the check, which is the default on purpose: the spec puts
-the threshold's *value* behind phase 5's eval harness, because picking
-one by intuition is how a retrieval layer quietly starts refusing
-answers it had.  The mechanism lives here so phase 5 sets a number
-rather than building a feature."
+nil disables the check, which is the default on purpose: picking a
+threshold by intuition is how a retrieval layer quietly starts refusing
+answers it had, so a number belongs here only once a measurement
+supports it."
   :type '(choice (const nil) number)
   :group 'ordo)
 

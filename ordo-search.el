@@ -68,8 +68,8 @@ Malformed rules signal an error naming the invalid field rather than being
 silently ignored.
 
 Priority rules are deliberately applied only to the document search surface.
-The retrieval eval harness binds this variable to nil so its measurements
-continue to describe the baseline ranker, not operator personalization."
+Bind this variable to nil to measure the baseline ranker without the
+operator's personalization."
   :type '(repeat plist) :group 'ordo)
 
 (defconst ordo-search--priority-matcher-keys
