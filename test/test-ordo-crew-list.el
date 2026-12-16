@@ -617,7 +617,7 @@ Call it after the status is set: a status change counts as activity."
 ;;; Grouping by work item
 
 (ert-deftest crew-list-groups-by-work-item ()
-  "The list's second grouping is one row per piece of work, as the board was."
+  "The list's second grouping is one row per piece of work."
   (crew-list-test--with root
     (ordo-crew-queue-create root "human" :title "Order lines" :owner "owner@my-app" :ref "37")
     (ordo-crew-queue-create root "human" :title "Review 37" :owner "check@my-app" :ref "37")
@@ -634,12 +634,33 @@ Call it after the status is set: a status change counts as activity."
       (ordo-crew-list-toggle-work)
       (should (plist-get (car (car tabulated-list-entries)) :member)))))
 
+(ert-deftest crew-list-a-queue-change-redraws-the-work-grouping-off-the-callers-path ()
+  "A work redraw runs git; a member's tool call must not wait on it."
+  (crew-list-test--with root
+    (with-current-buffer (ordo-crew-list root)
+      (ordo-crew-list-toggle-work))
+    ;; The queue itself reads HEAD when it creates an item, so git is
+    ;; counted where the redraw asks it: the branch's merge check.
+    (let* ((ordo-crew-work--due nil) (drawn 0) (git 0)
+           (refresh (symbol-function 'ordo-crew-work--refresh))
+           (merged (symbol-function 'ordo-crew-work--merged-commit)))
+      (cl-letf (((symbol-function 'run-with-idle-timer) #'ignore)
+                ((symbol-function 'ordo-crew-work--refresh)
+                 (lambda () (cl-incf drawn) (funcall refresh)))
+                ((symbol-function 'ordo-crew-work--merged-commit)
+                 (lambda (&rest args) (cl-incf git) (apply merged args))))
+        (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app"
+                                :branch "crew/t"))
+      (should (= drawn 0))
+      (should (= git 0))
+      (should (equal ordo-crew-work--due (list (ordo-crew--normal-root root)))))))
+
 (ert-deftest crew-list-the-board-is-not-a-feature ()
   "One crew view: the board's file is gone, its view a grouping of the list."
   (should-not (locate-library "ordo-crew-board")))
 
 
-;;; The work grouping, which was the board
+;;; The work grouping
 ;;
 ;; Hermetic: a fresh queue directory and project root per test; the merge
 ;; tests build a real git repository there.

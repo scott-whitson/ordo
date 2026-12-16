@@ -423,8 +423,7 @@ every worktree. ordo never writes inside the crew root, links followed.
 The crew list shows who is doing what *now*. Once the queue is empty it shows
 nothing, which is exactly when a human asks "so what got done?". `w` in the
 list regroups it to answer that: one row per piece of work, how far it has got,
-and one sentence on whether it worked. It was a separate board until
-2026-12-16; one view of the same queue is enough.
+and one sentence on whether it worked.
 
 **A piece of work is a ref.** Items already carry an optional `REF`, kept
 across hand-offs; every item sharing a ref is one row. An item with no ref is

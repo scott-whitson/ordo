@@ -236,9 +236,14 @@ by work, open the queue at the row's latest item instead."
   (ordo-crew-open ordo-crew-list--root))
 
 (defun ordo-crew-list--refresh-root (root &rest _)
-  "Refresh every crew list showing ROOT."
+  "Refresh every crew list showing ROOT.
+A list grouped by work only marks itself due: its redraw asks git about
+every branch, and these hooks run inside a member's tool call."
   (ordo-crew--refresh-views 'ordo-crew-list-mode 'ordo-crew-list--root root
-                            #'ordo-crew-list--refresh))
+                            (lambda ()
+                              (if ordo-crew-list--by-work
+                                  (ordo-crew-work--refresh-soon root)
+                                (ordo-crew-list--refresh)))))
 
 (add-hook 'ordo-crew-changed-hook #'ordo-crew-list--refresh-root)
 (add-hook 'ordo-crew-session-changed-hook #'ordo-crew-list--refresh-root)

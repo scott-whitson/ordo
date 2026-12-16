@@ -755,8 +755,11 @@ being distilled.  A distill prompt is ordo's turn, so it does not count."
            2)))
 
 (defun ordo-sessions--distill-on-close ()
-  "For a chat buffer's `kill-buffer-hook': distill a session the person closed."
+  "For a chat buffer's `kill-buffer-hook': distill a session the person closed.
+Only a kill made while a command runs is the person's: one from a timer
+or a program, with `this-command' nil, is not a close."
   (when-let* ((session ordo-chat--session)
+              (this-command)
               ((ordo-sessions--distill-due-p session)))
     (run-at-time 0 nil #'ordo-sessions--distill-closed session)))
 

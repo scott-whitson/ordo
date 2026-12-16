@@ -1368,9 +1368,11 @@ pushes (SESSION AUTO) onto `distilled' instead of starting a turn."
     (ordo-session-add-entry session (list :type 'agent :text "ok"))))
 
 (defun asd-close (session)
-  "Open SESSION's chat buffer and kill it as a person does, by command."
+  "Open SESSION's chat buffer and kill it as a person does, by command.
+`call-interactively' leaves `this-command' alone; the command loop sets it."
   (with-current-buffer (ordo-chat-open session)
-    (call-interactively #'kill-current-buffer))
+    (let ((this-command 'kill-current-buffer))
+      (call-interactively #'kill-current-buffer)))
   (asd-settle))
 
 (ert-deftest asd-a-closed-session-of-two-turns-is-distilled-once ()
@@ -1457,3 +1459,24 @@ WHERE distilled IS NOT NULL;")))))))
         (ordo-session-turn-ended a "cancelled")
         (asd-settle))
       (should-not (ordo-session-distilled a)))))
+
+(ert-deftest asd-a-kill-with-no-command-running-is-not-a-close ()
+  "A timer or a program killing the buffer is not the person closing it."
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (with-current-buffer (ordo-chat-open a)
+      (let ((this-command nil))
+        (kill-buffer)))
+    (asd-settle)
+    (should-not distilled)))
+
+(ert-deftest asd-a-buffer-that-failed-to-draw-is-discarded-undistilled ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (let ((this-command 'ordo-sessions-open))
+      (cl-letf (((symbol-function 'ordo-ui-mode)
+                 (lambda (&rest _) (error "Drawing failed"))))
+        (should-error (ordo-chat-open a))))
+    (asd-settle)
+    (should-not (ordo-chat-buffer a))
+    (should-not distilled)))
