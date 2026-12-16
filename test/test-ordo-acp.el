@@ -980,6 +980,33 @@ EVENTS names a variable holding the events seen, newest first."
         (set-process-sentinel p #'ignore)
         (delete-process p)))))
 
+(ert-deftest aacp-resume-of-unprompted-session-starts-afresh ()
+  ;; Claude Code stores nothing until the first prompt, so `session/load'
+  ;; of such a session fails with "Resource not found".  A transcript with
+  ;; no message is that session: it gets `session/new' instead.
+  (let* ((ordo-session-directory (make-temp-file "aac-sessions" t))
+         (aac--log (make-temp-file "aac-log"))
+         (ordo-session-events-functions nil)
+         (backend (make-ordo-acp-backend
+                   :name "fake"
+                   :command (ordo-test-fake-agent
+                             (aac--scenario '(:capabilities (:loadSession t)))
+                             aac--log)))
+         (s (ordo-session-create backend "/tmp" "t")))
+    (setf (ordo-session-backend-id s) "never-stored"
+          (ordo-session-status s) 'done)
+    (ordo-session--write-transcript s)
+    (unwind-protect
+        (progn
+          (ordo-backend-resume backend s)
+          (aac--wait-status s 'idle)
+          (should (equal (aac--methods) '("initialize" "session/new")))
+          (should (equal (ordo-session-backend-id s) "fake-1")))
+      (when-let* ((p (plist-get (ordo-session-state s) :process)))
+        (set-process-sentinel p #'ignore)
+        (delete-process p))
+      (delete-directory ordo-session-directory t))))
+
 (ert-deftest aacp-model-found-by-category ()
   (aac--with-unit (s seen)
     (ordo-acp--update s '(:sessionUpdate "config_option_update"

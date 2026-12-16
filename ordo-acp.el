@@ -523,7 +523,16 @@ live."
   "Resume SESSION's agent on BACKEND.
 `starting' makes a prompt sent meanwhile wait in the queue."
   (ordo-session-set-status session 'starting)
-  (ordo-acp--launch backend session #'ordo-acp--load-session))
+  ;; A session never prompted has nothing stored on the agent's side:
+  ;; Claude Code writes no transcript until the first prompt, and answers
+  ;; `session/load' with "Resource not found".  Its transcript here holds
+  ;; no message either, so it starts afresh in place.  A missing file says
+  ;; nothing, and still loads.
+  (ordo-acp--launch backend session
+                    (if (and (file-exists-p (ordo-session-file session))
+                             (null (ordo-session-transcript-tail session 1)))
+                        #'ordo-acp--open-session
+                      #'ordo-acp--load-session)))
 
 (defun ordo-acp--kill-buffers (session)
   "Kill the buffers `jsonrpc.el' made for SESSION's agent.
