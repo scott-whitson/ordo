@@ -24,15 +24,11 @@
 ;;                ("or" :url "https://openrouter.ai/api/v1"
 ;;                 :key (:file "/path/to/auth.json" :path ("openrouter" "key"))
 ;;                 :models ("vendor/name") :context 32000))
-;;    :embedding (:provider ollama :model "nomic-embed-text"
-;;                :host "localhost" :port 11434 :size 768)
 ;;    :embedding (:provider openai-compatible :model "nomic-embed-text"
 ;;                :url "http://127.0.0.1:8081/v1/" :size 768))
 ;;
-;; The second shape is a `llama-server': `openai-compatible' is what it speaks,
-;; and it is the one to use on a host that serves its embedder with llama.cpp
-;; and has no Ollama to point at.  Both are the same model here on purpose --
-;; the stored vectors decide which model may query them, and
+;; The embedder is a `llama-server': `openai-compatible' is what it speaks.
+;; The model must be the one the stored vectors were made with:
 ;; `ordo-check-embedder' refuses a mismatch rather than answering with
 ;; confident nonsense.
 ;;
@@ -43,7 +39,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'xdg)
-(require 'llm-ollama)
+(require 'llm-openai)
 
 (defcustom ordo-config-file
   (or (let ((env (getenv "ORDO_CONFIG")))
@@ -189,31 +185,21 @@ instead of surfacing later as a query that matches nothing or a
                         value))))
     (error "ordo-config: %S has the wrong shape: %S" key value)))
 
-;; Declared rather than required at load time: `llm-openai' prints a licence
-;; warning when it is loaded, and only an `openai-compatible' provider needs
-;; it, so the require stays inside that branch.
-(declare-function make-llm-openai-compatible "llm-openai" (&rest args))
-
 (defconst ordo-config--embeddings-keys
-  '((ollama :model :host :port :size)
-    (openai-compatible :url :model :size))
+  '((openai-compatible :url :model :size))
   "Keys each `:embedding' `:provider' accepts, `:provider' itself aside.
-A key belonging to the other provider is refused rather than ignored: a
-`:host' handed to an HTTP endpoint names something the endpoint does not
-have, and dropping it quietly would leave a file that says one thing and a
-process doing another.")
+Any other key is refused rather than ignored: dropping it quietly would
+leave a file that says one thing and a process doing another.")
 
 (defun ordo-config--provider (spec)
   "Return (PROVIDER . SIZE) for the embedding SPEC plist.
 SPEC is (:provider PROVIDER ...) with the keys `ordo-config--embeddings-keys'
 allows for that provider:
 
-  (:provider ollama :model NAME [:host HOST] [:port PORT] [:size DIM])
   (:provider openai-compatible :url URL :model NAME [:size DIM])
 
 `openai-compatible' is how a llama.cpp server is named -- it is what
-`llm-openai' speaks -- which matters because a machine that serves its
-embedder with `llama-server' has no Ollama to point at.  A provider whose
+`llm-openai' speaks.  A provider whose
 model does not match the stored vectors is refused at query time by
 `ordo-check-embedder', not here: this file says what to run, and only the
 database knows what the vectors were made with.  SIZE is nil when SPEC has
@@ -236,34 +222,16 @@ no `:size', and the provider's own defaults fill in the rest."
         (push key seen)
         (setq rest (cddr rest))))
     (let ((model (plist-get spec :model))
-          (host (plist-get spec :host))
-          (port (plist-get spec :port))
           (url (plist-get spec :url))
           (size (plist-get spec :size)))
       (unless (and (stringp model) (not (string-empty-p model)))
         (error "ordo-config: :embedding :model must be a non-empty string"))
       (unless (or (null size) (and (natnump size) (> size 0)))
         (error "ordo-config: :embedding :size must be a positive integer"))
-      (pcase provider
-        ('ollama
-         (unless (or (null host) (and (stringp host) (not (string-empty-p host))))
-           (error "ordo-config: :embedding :host must be a non-empty string"))
-         (unless (or (null port) (and (natnump port) (< 0 port 65536)))
-           (error "ordo-config: :embedding :port must be an integer from 1 to 65535"))
-         (cons (apply #'make-llm-ollama
-                      :embedding-model model
-                      (append (and host (list :host host))
-                              (and port (list :port port))))
-               size))
-        ('openai-compatible
-         (unless (and (stringp url) (string-prefix-p "http" url))
-           (error "ordo-config: :embedding :url must be an http(s) URL, got %S" url))
-         ;; `llm-openai' is not free software, which is why ordo does not
-         ;; require it for the default provider; a llama-server endpoint is the
-         ;; reason to load it at all, and the model is local either way.
-         (require 'llm-openai)
-         (cons (make-llm-openai-compatible :url url :embedding-model model)
-               size))))))
+      (unless (and (stringp url) (string-prefix-p "http" url))
+        (error "ordo-config: :embedding :url must be an http(s) URL, got %S" url))
+      (cons (make-llm-openai-compatible :url url :embedding-model model)
+            size))))
 
 (defun ordo-config-read (file)
   "Return the settings in FILE as an alist of (VARIABLE . VALUE).

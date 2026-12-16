@@ -19,8 +19,8 @@
   "(:index-plan ((\"notes\" . org) (\"src\" . file))
  :enabled-collections (\"notes\")
  :scopes ((\"all\" . (:all t)) (\"notes\" . (:collections (\"notes\"))))
- :embedding (:provider ollama :model \"mxbai-embed-large\"
-             :host \"gonk\" :port 8081 :size 1024))
+ :embedding (:provider openai-compatible :model \"mxbai-embed-large\"
+             :url \"http://gonk:8081/v1/\" :size 1024))
 ;; a trailing comment is not a second form
 "
   "A configuration file that sets every key.")
@@ -49,16 +49,24 @@
                      '(("all" :all t) ("notes" :collections ("notes")))))
       (should (= (alist-get 'ordo-embedding-size settings) 1024))
       (let ((provider (alist-get 'ordo-embeddings-provider settings)))
-        (should (llm-ollama-p provider))
-        (should (equal (llm-ollama-embedding-model provider) "mxbai-embed-large"))
-        (should (equal (llm-ollama-host provider) "gonk"))
-        (should (= (llm-ollama-port provider) 8081))))))
+        (should (llm-openai-compatible-p provider))
+        (should (equal (llm-openai-compatible-embedding-model provider)
+                       "mxbai-embed-large"))
+        (should (equal (llm-openai-compatible-url provider) "http://gonk:8081/v1/"))))))
 
-(ert-deftest acf-an-omitted-host-and-port-take-the-ollama-defaults ()
-  (let* ((built (ordo-config--provider '(:provider ollama :model "nomic-embed-text")))
-         (default (make-llm-ollama :embedding-model "nomic-embed-text")))
-    (should (equal (car built) default))
-    (should-not (cdr built))))
+(ert-deftest acf-an-omitted-size-is-nil ()
+  (should-not (cdr (ordo-config--provider
+                    '(:provider openai-compatible :url "http://x/v1/" :model "m")))))
+
+(ert-deftest acf-ollama-is-not-a-provider ()
+  "No host runs Ollama, so ordo neither loads its backend nor accepts it
+in a file, and its default embedder is the llama-server every host runs."
+  (should-not (featurep 'llm-ollama))
+  (should-error (ordo-config--provider '(:provider ollama :model "x")))
+  (let ((default (eval (car (get 'ordo-embeddings-provider 'standard-value)) t)))
+    (should (llm-openai-compatible-p default))
+    (should (equal (llm-openai-compatible-url default) "http://127.0.0.1:8081/v1/"))
+    (should (equal (llm-openai-compatible-embedding-model default) "nomic-embed-text"))))
 
 (ert-deftest acf-an-unknown-key-is-an-error-naming-it ()
   (acf-with-file "(:index-plan ((\"a\" . file)) :enabeld-collections (\"a\"))"
@@ -67,10 +75,9 @@
 
 (ert-deftest acf-bad-embedding-specs-are-errors ()
   (dolist (spec '((:provider openai :model "x")
-                  (:provider ollama)
-                  (:provider ollama :model "x" :port "11434")
-                  (:provider ollama :model "x" :size 0)
-                  (:provider ollama :model "x" :dims 768)))
+                  (:provider openai-compatible :url "http://x/v1/")
+                  (:provider openai-compatible :url "http://x/v1/" :model "x" :size 0)
+                  (:provider openai-compatible :url "http://x/v1/" :model "x" :dims 768)))
     (should-error (ordo-config--provider spec))))
 
 (ert-deftest acf-an-openai-compatible-provider-is-a-llama-server ()
@@ -97,13 +104,11 @@ is the shape `llm-openai' speaks."
      (should (llm-openai-compatible-p
               (alist-get 'ordo-embeddings-provider settings))))))
 
-(ert-deftest acf-each-provider-refuses-the-others-keys ()
+(ert-deftest acf-the-provider-refuses-keys-it-does-not-take ()
   "A `:host' handed to an HTTP endpoint names something the endpoint does not
 have; refusing it keeps the file honest about what the process will do."
   (should-error (ordo-config--provider
                  '(:provider openai-compatible :url "http://x/v1/" :model "m" :host "localhost")))
-  (should-error (ordo-config--provider
-                 '(:provider ollama :model "m" :url "http://x/v1/")))
   ;; the endpoint is required, and named as a URL
   (should-error (ordo-config--provider '(:provider openai-compatible :model "m")))
   (should-error (ordo-config--provider
@@ -113,7 +118,7 @@ have; refusing it keeps the file honest about what the process will do."
     (should (string-match-p "openai-compatible" (error-message-string err))))
   ;; and a repeated key is still refused
   (should-error (ordo-config--provider
-                 '(:provider ollama :model "m" :host "h" :host "g"))))
+                 '(:provider openai-compatible :url "http://x/v1/" :model "m" :model "n"))))
 
 (ert-deftest acf-malformed-files-are-errors ()
   (dolist (contents '(""
@@ -164,7 +169,7 @@ variable set after ordo loads replaces the file's."
              " (setq ordo-enabled-collections '(\"after\"))"
              " (prin1 (list ordo-index-plan ordo-enabled-collections"
              "              (mapcar #'car ordo-scope-presets) ordo-embedding-size"
-             "              (llm-ollama-embedding-model ordo-embeddings-provider))))")))
+             "              (llm-openai-compatible-embedding-model ordo-embeddings-provider))))")))
       (with-temp-buffer
         (should (= 0 (call-process emacs nil (list t nil) nil
                                    "-Q" "-batch" "-L" acf-root

@@ -160,7 +160,8 @@ to sqlite-vec when the widths agree.  The refusal names the fix."
      (are--seed-chunks)
      (should (equal (list (ordo-embedder-model) 3) (ordo-stored-embedder)))
      (ordo-check-embedder)
-     (let ((ordo-embeddings-provider (make-llm-ollama :embedding-model "other-embed")))
+     (let ((ordo-embeddings-provider (make-llm-openai-compatible :url "http://x/v1/"
+                                                                  :embedding-model "other-embed")))
        (let ((err (should-error (ordo-check-embedder) :type 'user-error)))
          (should (string-match-p "ordo-recalculate-embeddings" (cadr err))))
        (should-error (ordo--find-similar "alpha" nil 'semantic) :type 'user-error)

@@ -248,7 +248,7 @@ hanging the whole suite the way the defect hangs a daemon."
                  (expand-file-name invocation-name invocation-directory)
                  ;; The child is `-Q', so it has to be told where the
                  ;; dependencies are, as `test/run.sh' tells its own Emacs;
-                 ;; without it `ordo-db' cannot require `llm-ollama'.
+                 ;; without it `ordo-db' cannot require `llm-openai'.
                  "-Q" "-batch"
                  "--eval" "(progn (require 'package) (package-initialize))"
                  "-L" asf-root

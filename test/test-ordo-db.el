@@ -30,6 +30,48 @@ gains them at its next open."
                                        column)))))
        (should (string-match-p "USING .*INDEX" plan))))))
 
+(defun adb--seed (collection path text)
+  "Index TEXT as one chunk of PATH in COLLECTION, with a vector and an FTS row.
+Return the chunk's id."
+  (let* ((cid (ordo--collection-id collection))
+         (sid (ordo-source-upsert (list :kind "file" :path path :hash "h")))
+         (id (progn
+               (sqlite-execute (ordo-db)
+                (format "INSERT INTO data (source_id, collection_id, chunk) VALUES (%d, %d, %s);"
+                        sid cid (ordo--sql-quote text)))
+               (caar (sqlite-select (ordo-db) "SELECT last_insert_rowid();")))))
+    (sqlite-execute (ordo-db)
+     (format "INSERT INTO data_embeddings (rowid, embedding) VALUES (%d, %s);"
+             id (ordo-vector-to-sqlite (make-vector ordo-embedding-size 1.0))))
+    (sqlite-execute (ordo-db)
+     (format "INSERT INTO data_fts (rowid, data) VALUES (%d, %s);" id (ordo--sql-quote text)))
+    id))
+
+(defun adb--count (sql)
+  (caar (sqlite-select (ordo-db) sql)))
+
+(ert-deftest adb-dropping-a-collection-deletes-only-its-rows ()
+  "A dead collection's chunks, vectors, FTS rows, provenance and the sources
+only it held go; a source another collection shares stays, with that
+collection's rows."
+  (ordo-test-with-temp-db
+   (let ((dead (adb--seed "dead" "/tmp/adb-dead.txt" "alpha"))
+         (shared-dead (adb--seed "dead" "/tmp/adb-shared.txt" "beta"))
+         (live (adb--seed "live" "/tmp/adb-shared.txt" "gamma")))
+     (ordo-set-collection-provenance "dead" "rev")
+     (should (= 2 (ordo-drop-collection "dead")))
+     (dolist (id (list dead shared-dead))
+       (dolist (table '("data" "data_embeddings" "data_fts"))
+         (should (= 0 (adb--count (format "SELECT count(*) FROM %s WHERE rowid = %d;"
+                                          table id))))))
+     (dolist (table '("data" "data_embeddings" "data_fts"))
+       (should (= 1 (adb--count (format "SELECT count(*) FROM %s WHERE rowid = %d;"
+                                        table live)))))
+     (should (= 0 (adb--count "SELECT count(*) FROM collections WHERE name = 'dead';")))
+     (should-not (ordo-source-by-path "/tmp/adb-dead.txt"))
+     (should (ordo-source-by-path "/tmp/adb-shared.txt"))
+     (should (= 0 (ordo-drop-collection "dead"))))))
+
 (ert-deftest adb-sources-table-exists ()
   (ordo-test-with-temp-db
    (let ((sql (caar (sqlite-select (ordo-db)

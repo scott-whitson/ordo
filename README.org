@@ -15,9 +15,9 @@ ordo is a fork of [[http://github.com/s-kostyaev/elisa][ELISA]] by Sergey Kostya
 ** Network access
 
 With the default configuration, query-time retrieval makes no outbound
-*internet* requests: embeddings use a local [[https://ollama.com][Ollama]] instance
-and nothing else is contacted. A custom ~ordo-embeddings-provider~ may be
-remote; the default is loopback (Ollama on ~localhost:11434~), but a
+*internet* requests: embeddings use a local llama.cpp ~llama-server~ and
+nothing else is contacted. A custom ~ordo-embeddings-provider~ may be
+remote; the default is loopback (~http://127.0.0.1:8081/v1/~), but a
 non-loopback setting is not local-only. The
 keyword arm (for example, ~bin/ordo search ... --arm keyword~) skips embedding
 calls entirely. There is no web search or remote document-conversion service
@@ -672,7 +672,7 @@ parks proposed changes on you; it never edits a brief itself.
 ** Models
 
 The retrieval engine does not require a chat model. The default embedding
-provider is local [[https://ollama.com][Ollama]] with ~nomic-embed-text~; callers may
+provider is a local ~llama-server~ with ~nomic-embed-text~; callers may
 configure another, potentially remote, embedding provider. Keyword-only
 retrieval skips embedding calls.
 
@@ -822,21 +822,14 @@ The legacy collection-management commands -- ~ordo-parse-file~,
 
 *** 1. Prepare the embedding provider
 
-The default embedding provider is local [[https://ollama.com][Ollama]]. Pull the embedding
-model before indexing:
+The default embedding provider is a llama.cpp ~llama-server~ started with
+~--embedding~ and serving ~nomic-embed-text~ on port 8081, reached through
+its OpenAI-compatible API. Set ~ordo-embeddings-provider~ if the machine
+uses another provider. Retrieval never contacts a chat model.
 
-#+begin_src sh
-ollama pull nomic-embed-text
-#+end_src
-
-Set ~ordo-embeddings-provider~ if the machine uses another provider.
-Retrieval never contacts a chat model.
-
-A llama.cpp ~llama-server~ started with ~--embedding~ also works, through
-its OpenAI-compatible API. The author's machine does this in
-~~/.config/ordo/config.eld~ (see [[file:docs/mcp.md][docs/mcp.md]] and
-~ordo-config.el~), which every process that loads ordo reads, including
-the ~ordo~ serving daemon:
+The provider can also be set in ~~/.config/ordo/config.eld~ (see
+[[file:docs/mcp.md][docs/mcp.md]] and ~ordo-config.el~), which every process
+that loads ordo reads, including the ~ordo~ serving daemon:
 
 #+begin_src elisp
 (:embedding (:provider openai-compatible :url "http://127.0.0.1:8081/v1/"
@@ -865,13 +858,12 @@ describe *this* machine, not yours:
  ("home"        . "~")
  ("emacs"       . "~/.config/emacs")
  ("claude"      . "~/.claude")
- ("agent-shell" . "~/.agent-shell")
  ("sessions"    . ordo-session-directory)
  ("mail"        . "~/.mail"))
 
 ;; ordo-index-plan defaults to (note: no "mail"):
 (("vault" . org) ("home" . file) ("emacs" . file)
- ("claude" . file) ("agent-shell" . file)
+ ("claude" . file)
  ("sessions" . file)
  ("nix options" . nixopt) ("hm options" . hmopt)
  ("builtin manuals" . info))

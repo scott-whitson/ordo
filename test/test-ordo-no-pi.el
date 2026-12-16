@@ -30,7 +30,10 @@ exactly what the deletion was for.")
 
 (ert-deftest anp-the-shipped-backend-is-not-pi ()
   "`ordo-session-backends' ships no pi agent, so no name resolves to it."
-  (should-not (assoc "pi" ordo-session-backends)))
+  (should-not (assoc "pi" ordo-session-backends))
+  (dolist (backend ordo-session-backends)
+    (should-not (string-match-p "\\`pi\\(-bolt\\)?\\'"
+                                (file-name-nondirectory (cadr backend))))))
 
 (ert-deftest anp-no-live-file-names-a-pi-artifact ()
   "No root ordo*.el and no README.org names a pi program, package or path.

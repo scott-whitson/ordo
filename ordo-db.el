@@ -13,14 +13,10 @@
 (require 'json)
 (require 'seq)
 
-;; The defcustom default-value forms below construct llm-ollama structs
-;; unconditionally at file-load time (defcustom evaluates its default
-;; value on load, not lazily on first access), so this require is not
-;; optional and is not merely a byte-compiler courtesy -- promoting it
-;; to a real top-level form gives the byte-compiler's existing
-;; special-case for top-level `require' something to resolve
-;; `make-llm-ollama' against, with identical runtime behavior.
-(require 'llm-ollama)
+;; The default embeddings provider below is built when this file loads,
+;; because a defcustom evaluates its default then, so `llm-openai' must
+;; already be loaded.
+(require 'llm-openai)
 ;; Before any defcustom in ordo: `ordo-config-load' runs when this loads and
 ;; binds the variables the operator's config file sets, which the
 ;; defcustoms here and in `ordo-scope' and `ordo-index' then keep.  Every
@@ -28,9 +24,13 @@
 ;; first, so this one require covers every entry point.
 (require 'ordo-config)
 
-(defcustom ordo-embeddings-provider (make-llm-ollama
-				     :embedding-model "nomic-embed-text")
-  "Embeddings provider to generate embeddings."
+(defcustom ordo-embeddings-provider
+  (make-llm-openai-compatible :url "http://127.0.0.1:8081/v1/"
+                              :embedding-model "nomic-embed-text")
+  "Embeddings provider to generate embeddings.
+The default is a `llama-server' on this machine's port 8081 serving
+nomic-embed-text.  The trailing slash in the URL is required: `llm'
+appends `embeddings' to it."
   :type '(sexp :validate llm-standard-provider-p)
   :group 'ordo)
 
@@ -366,6 +366,37 @@ That is every chunk, embedding and FTS row of the source."
   (ordo--delete-data-for-source id)
   (sqlite-execute (ordo-db) (format "DELETE FROM sources WHERE id = %d;" id))
   nil)
+
+(defun ordo-drop-collection (name)
+  "Delete collection NAME and everything indexed under it.
+Return the number of chunks deleted.  That is its chunks with their
+vectors and FTS rows, its provenance, and every source no other
+collection still holds, all in one transaction, so a failure leaves the
+collection whole.  This is for a collection the index plan no longer
+names: nothing else removes its rows, and they keep ranking in every
+unscoped search."
+  (let ((db (ordo-db)))
+    (if-let* ((cid (caar (sqlite-select
+                          db (format "SELECT id FROM collections WHERE name = %s;"
+                                     (ordo--sql-quote name))))))
+        (with-sqlite-transaction db
+          (let* ((rows (sqlite-select
+                        db (format "SELECT id, source_id FROM data WHERE collection_id = %d;" cid)))
+                 (ids (mapcar #'car rows))
+                 (sids (delete-dups (delq nil (mapcar #'cadr rows)))))
+            (when ids
+              (let ((idlist (ordo-sqlite-format-int-list ids)))
+                (sqlite-execute db (format "DELETE FROM data_embeddings WHERE rowid IN %s;" idlist))
+                (sqlite-execute db (format "DELETE FROM data_fts WHERE rowid IN %s;" idlist))
+                (sqlite-execute db (format "DELETE FROM data WHERE id IN %s;" idlist))))
+            (when sids
+              (sqlite-execute
+               db (format "DELETE FROM sources WHERE id IN %s
+                           AND id NOT IN (SELECT source_id FROM data WHERE source_id IS NOT NULL);"
+                          (ordo-sqlite-format-int-list sids))))
+            (sqlite-execute db (format "DELETE FROM collections WHERE id = %d;" cid))
+            (length ids)))
+      0)))
 
 (defun ordo--init-db (db)
   "Initialize the ordo DB.

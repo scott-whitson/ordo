@@ -432,7 +432,6 @@ the database is closed and another opened, and the previous one's
     ("home"        . ,(expand-file-name (getenv "HOME")))
     ("emacs"       . ,(expand-file-name ".config/emacs" (getenv "HOME")))
     ("claude"      . ,(expand-file-name ".claude" (getenv "HOME")))
-    ("agent-shell" . ,(expand-file-name ".agent-shell" (getenv "HOME")))
     ("sessions"    . ordo-session-directory)
     ("mail"        . ,(expand-file-name ".mail" (getenv "HOME"))))
   "Map a collection name to the directory it indexes.
@@ -448,7 +447,7 @@ prose; measure your own rather than trusting a number from someone
 else's.  Its overlap with `vault' is excluded through
 ~/.ordoignore; see `ordo-ignore-patterns-files'.
 
-That same exclusion is why `emacs', `claude' and `agent-shell' are
+That same exclusion is why `emacs' and `claude' are
 separate entries: they hold data, they live under dotted roots, and
 `home' cannot see them.  Turning `ordo-ignore-invisible-files' off
 globally to reach them is not the alternative -- that would admit
@@ -481,7 +480,7 @@ A symbol names a variable and is read now, not when the alist was built."
 
 (defcustom ordo-index-plan
   '(("vault" . org) ("home" . file) ("emacs" . file)
-    ("claude" . file) ("agent-shell" . file)
+    ("claude" . file)
     ("sessions" . file)
     ("nix options" . nixopt) ("hm options" . hmopt) ("builtin manuals" . info))
   "Collections to build and the chunker each uses.
@@ -684,8 +683,8 @@ indexing the same file is not an error at any layer below this one.
 The reach test is `ordo--path-indexable-p', the same predicate the walk
 filters with, asked about a hypothetical file inside INNER.  Sharing it
 is what makes this agree with the walk rather than approximate it --
-notably, it is why the three dotted roots (`emacs', `claude',
-`agent-shell') do NOT report: `ordo-ignore-invisible-files' already
+notably, it is why the dotted roots (`emacs' and `claude') do NOT
+report: `ordo-ignore-invisible-files' already
 keeps `home' out of them, and the predicate knows that."
   (let ((planned (seq-filter (lambda (cell)
                                (assoc (car cell) ordo-collection-directory-alist))

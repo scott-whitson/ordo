@@ -29,7 +29,7 @@
 
 (ert-deftest acl-dotted-data-roots-are-their-own-collections ()
   "`home' cannot reach them: `ordo-ignore-invisible-files' is t."
-  (dolist (name '("emacs" "claude" "agent-shell"))
+  (dolist (name '("emacs" "claude"))
     (should (assoc name ordo-collection-directory-alist))
     (should (eq 'file (alist-get name ordo-index-plan nil nil #'equal)))))
 
@@ -45,12 +45,12 @@
   (should-not (assoc "dotfiles" ordo-index-plan))
   (should-not (assoc "eminix" ordo-index-plan)))
 
-(ert-deftest acl-the-pi-collections-are-gone ()
+(ert-deftest acl-the-dead-collections-are-gone ()
   "pi and the three skill trees it owned left with pi as the default
-backend.  A name must leave both alists together: a directory with no
-plan row indexes nothing, and a plan row with no directory signals when
-a reindex runs."
-  (dolist (name '("pi" "pi-lens" "pi-intercom" "pi-subagents"))
+backend, and nothing writes ~/.agent-shell any more.  A name must leave
+both alists together: a directory with no plan row indexes nothing, and
+a plan row with no directory signals when a reindex runs."
+  (dolist (name '("pi" "pi-lens" "pi-intercom" "pi-subagents" "agent-shell"))
     (should-not (assoc name ordo-collection-directory-alist))
     (should-not (assoc name ordo-index-plan))))
 
