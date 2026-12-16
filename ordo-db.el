@@ -120,13 +120,9 @@ made with.  Without it nothing could tell a query embedded by one model
 from vectors stored by another, and KNN between the two returns
 confident nonsense rather than an error.  See `ordo-check-embedder'.
 
-4 added `mutations': the self-improvement loop's journal.  It is not
-retrieval data, and it is deliberately in this database anyway -- WAL,
-`ordo--init-db' and the migration list already exist here, and one file is
-the point of the exercise.  The table describes changes to ordo rather than
-documents ordo indexes, which is why it is documented in ordo-loop.el and in
-docs/superpowers/specs/2026-11-28-self-improvement-loop-design.md rather
-than in the README's data-model section.
+4 added `mutations', the journal of a self-improvement loop ordo no
+longer has.  The table is no longer created; a database that has it
+keeps it, and nothing reads it.
 
 3 added `collections.provenance': freshness for the kinds whose content
 cannot change without an underlying store path or flake.lock changing.
@@ -176,36 +172,6 @@ covers all five kinds."
   line_start INTEGER,
   line_end INTEGER,
   title TEXT
-);")
-
-(defun ordo-mutations-create-table-sql ()
-  "Generate sql for creating the mutations table.
-The self-improvement loop's journal -- see `ordo-loop-gate-proposal'.  `diff' is
-stored verbatim rather than referenced, because a rejected candidate is
-never committed and its scratch copy is deleted; the journal is the only
-survivor, and the only place that can answer what exactly was tried.
-`eval_set_hash' and `corpus_generation' are per row, not per run: they
-are what make two rows comparable, which is the whole property the table
-exists to provide.  Lineage columns -- which trial produced which -- are
-deliberately absent until there is a proposer to fill them, and arrive by
-`ordo--ensure-column' like every earlier migration."
-  "CREATE TABLE IF NOT EXISTS mutations (
-  id INTEGER PRIMARY KEY,
-  created_at INTEGER NOT NULL,
-  class TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  target TEXT NOT NULL,
-  diff TEXT NOT NULL,
-  eval_set_hash TEXT NOT NULL,
-  corpus_generation TEXT,
-  static_gate TEXT,
-  test_gate TEXT,
-  objective_before TEXT,
-  objective_after TEXT,
-  dev_before REAL,
-  dev_after REAL,
-  status TEXT NOT NULL,
-  note TEXT
 );")
 
 (defun ordo--sql-quote (value)
@@ -449,7 +415,6 @@ exactly `vec0.so' (or your platform's loadable-module suffix)"
     ;; from before them gains them at its next open.
     (sqlite-execute db "CREATE INDEX IF NOT EXISTS data_source ON data (source_id);")
     (sqlite-execute db "CREATE INDEX IF NOT EXISTS data_collection ON data (collection_id);")
-    (sqlite-execute db (ordo-mutations-create-table-sql))
     (sqlite-execute db (ordo-data-embeddings-create-table-sql))
     (sqlite-execute db (ordo-data-fts-create-table-sql))
     (ordo--migrate-db db)))

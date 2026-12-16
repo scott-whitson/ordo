@@ -32,7 +32,7 @@
             every thirty-nine-chunk note outranks every one-chunk option
             on structure alone.
 
-`max' is the measured default, not a placeholder.  `ordo-eval-rollup-sweep'
+`max' is the measured default, not a placeholder.  A rollup sweep
 against the 33-question eval set gave max 0.73/0.82 recall at k=5/10,
 against 0.64/0.73 for `top-n' (n=3) and 0.58/0.67 for `sum' -- max ahead
 at both cutoffs, no tie to break.  See

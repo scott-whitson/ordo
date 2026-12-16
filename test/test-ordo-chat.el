@@ -9,7 +9,6 @@
 (require 'ordo-test-helpers)
 (require 'ordo-acp)
 (require 'ordo-chat-parity)
-(require 'ordo-self)                     ; the only maker of proposals
 
 (defvar ach--shell-root (make-temp-file "ordo-chat-shell" t)
   "Scratch `ordo-shell-root-path', so the input ring is not written to the
@@ -352,105 +351,14 @@ whichever buffer opened it."
         (should (ordo-session-add-entry s '(:type agent :text "x"))))
       (should (cl-some (lambda (m) (string-match-p "bang" m)) messages)))))
 
-;;;; Proposals
-
-(defvar ach--acts nil "The actions a hand-built proposal's :act received.")
-
-(defun ach--proposal (verdict &rest extra)
-  "Add a proposal with VERDICT and EXTRA entry keys; return the entry."
-  (setq ach--acts nil)
-  (ordo-session-add-entry
-   ordo-chat--session
-   (append (list :type 'proposal :diff "d" :files '("ordo-x.el") :verdict verdict
-                 :act (lambda (a) (push a ach--acts)))
-           extra)))
-
-(defun ach--has (regexp)
-  "Return non-nil when the buffer text matches REGEXP, case-sensitively."
-  (let ((case-fold-search nil)) (string-match-p regexp (ach--text))))
-
-(defun ach--at-proposal ()
-  "Put point in the proposal's body, where its keys are."
-  (goto-char (point-min))
-  (search-forward "Proposal to ordo")
-  (search-forward "ordo-x.el"))
-
-(ert-deftest achat-proposal-keys ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted" :static "ok" :test "ok"))
-    (should (ach--has "▼ Proposal to ordo"))
-    (ach--at-proposal)
-    (should (eq (key-binding (kbd "RET")) #'ordo-chat-proposal-diff))
-    (should (eq (key-binding "a") #'ordo-chat-proposal-approve))
-    (should (eq (key-binding "A") #'ordo-chat-proposal-apply))))
-
-(ert-deftest ach-a-gating-proposal-offers-only-the-diff ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "gating" :stage "static"))
-    (should (ach--has "gating (static)"))
-    (should (ach--has "\\[RET\\] view diff"))
-    (should-not (ach--has "\\[A\\]"))))
-
-(ert-deftest ach-an-accepted-proposal-offers-apply ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted" :static "ok" :test "ok"))
-    (should (ach--has "\\[A\\] apply \\+ reload"))
-    (ach--at-proposal)
-    (call-interactively (key-binding "A"))
-    (should (equal ach--acts '(apply)))))
-
-(ert-deftest ach-a-needs-you-proposal-offers-approve-not-apply ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "needs-you" :static "ok" :test "ok"))
-    (should (ach--has "\\[a\\]pprove"))
-    (should-not (ach--has "\\[A\\]"))
-    (ach--at-proposal)
-    (should-error (call-interactively (key-binding "A")) :type 'user-error)
-    (should-not ach--acts)))
-
-(ert-deftest ach-an-approved-proposal-offers-apply ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "needs-you" :static "ok" :test "ok") :approved t)
-    (should (ach--has "\\[A\\] apply"))
-    (should-not (ach--has "\\[a\\]pprove"))))
-
-(ert-deftest ach-a-superseded-proposal-offers-nothing ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted") :superseded t)
-    (should (ach--has "superseded by a newer proposal"))
-    (should-not (ach--has "\\[A\\]"))
-    (ach--at-proposal)
-    (should-error (call-interactively (key-binding "A")) :type 'user-error)
-    (should-not ach--acts)))
-
-(ert-deftest ach-an-applied-proposal-shows-its-commit ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted") :applied "abc123")
-    (should (ach--has "✓ applied as abc123"))
-    (should-not (ach--has "\\[A\\]"))))
-
-(ert-deftest ach-ret-on-a-proposal-asks-for-the-diff ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted"))
-    (ach--at-proposal)
-    (call-interactively (key-binding (kbd "RET")))
-    (should (equal ach--acts '(diff)))))
-
-(ert-deftest ach-a-retrieval-verdict-shows-the-score ()
-  (ach--with-chat (s b buf)
-    (ach--proposal '(:status "accepted" :static "ok" :test "ok"
-                     :before (0.5406) :after (0.5412)))
-    (should (ach--has "score 0.5406 -> 0.5412"))))
-
 ;;;; The mode and the prompt
 
 (ert-deftest achat-public-surface ()
   (dolist (f '(ordo-chat-open ordo-chat-buffer ordo-chat-draft-p
-               ordo-chat--proposal-applicable-p ordo-chat--render
+               ordo-chat--render
                ordo-chat-send ordo-chat-cancel ordo-chat-steer
                ordo-chat-allow ordo-chat-always ordo-chat-deny
                ordo-chat-conflict-keep ordo-chat-conflict-take ordo-chat-conflict-diff
-               ordo-chat-proposal-diff ordo-chat-proposal-approve ordo-chat-proposal-apply
                ordo-chat-send-region ordo-chat-mode))
     (should (fboundp f)))
   (should (boundp 'ordo-chat-before-send-hook))

@@ -486,8 +486,7 @@ A symbol names a variable and is read now, not when the alist was built."
     ("nix options" . nixopt) ("hm options" . hmopt) ("builtin manuals" . info))
   "Collections to build and the chunker each uses.
 `vault' must stay on the `org' chunker: the `file' chunker would index
-the same text without org ids or titles, and `ordo-eval''s `:org-id'
-expectations match on exactly those.  `mail' is absent on purpose; see
+the same text without org ids or titles.  `mail' is absent on purpose; see
 `ordo-collection-directory-alist'."
   :type '(alist :key-type string :value-type symbol) :group 'ordo)
 

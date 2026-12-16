@@ -149,8 +149,7 @@ Cosine on both vector paths: brute force computes it directly, and the
 KNN operator's L2 distance d relates to it as d^2/2, exactly, because
 `ordo-vector-to-sqlite' stores and queries unit vectors only -- so a
 threshold compared against the KNN path must be compared as d^2/2,
-never against d itself.  `ordo-eval' already reads `vec_distance_cosine'
-on both.
+never against d itself.
 nil disables the check, which is the default on purpose: the spec puts
 the threshold's *value* behind phase 5's eval harness, because picking
 one by intuition is how a retrieval layer quietly starts refusing
@@ -270,8 +269,8 @@ quality can be attributed rather than guessed at: nil or `fused' is the
 real query, `semantic' the vector arm alone, `keyword' the BM25 arm
 alone, `exact' a literal, case-insensitive substring match over the
 stored chunk text -- the arm for a string the user already knows.
-`ordo-eval' reports recall for the fused, semantic and keyword arms,
-which is how you learn that a question is failing because one arm is
+Measuring recall for the fused, semantic and keyword arms separately
+is how you learn that a question is failing because one arm is
 weak rather than because retrieval is \"bad\".  Only `fused' and
 `semantic' embed TEXT; the keyword and exact arms skip that work
 entirely.
@@ -329,8 +328,8 @@ and the same magnitude as a one-sided fused score."
        ;; The tie-break is explicit rather than left to the planner.  RRF
        ;; produces exact ties whenever both arms agree on a rank, and an
        ;; `ORDER BY score DESC' alone let SQLite choose between them.  That
-       ;; was invisible until the offline fusion in ordo-eval, which uses a
-       ;; fully determined comparator, disagreed with the live ranking on
+       ;; was invisible until an offline fusion with a fully determined
+       ;; comparator disagreed with the live ranking on
        ;; exactly the tied questions.  See test-ordo-rank-order.el, which
        ;; exists because this package has already been bitten once by output
        ;; that was correct only because of a query-planner choice.
@@ -443,7 +442,7 @@ rowid order and every trace of the hybrid ranking was thrown away
 between retrieval and its caller.  The consequences were not
 cosmetic: the caller received its context in essentially arbitrary
 order, citations were listed by rowid rather than relevance, and
-`ordo-eval' recall@k measured \"is the expected source among the k
+recall@k measured \"is the expected source among the k
 lowest rowids\" -- which is why asking for 20 candidates instead of 10
 changed recall@5, a result that makes no sense for a genuine ranking
 and is what exposed this.  The ordinal CTE below preserves the order

@@ -163,8 +163,7 @@ as failed."
 
 (defun ordo-native--modes (current)
   "Return the modes object, for display, with CURRENT as the current mode id.
-The modes and what they allow are ordo-native-tools.el's, which a
-self-improvement proposal may not change."
+The modes and what they allow are ordo-native-tools.el's."
   (list :currentModeId current
         :availableModes
         (vconcat (mapcar #'ordo-native--mode ordo-native-tools-modes))))

@@ -24,8 +24,7 @@
         (should (ordo-collection-directory name))))))
 
 (ert-deftest acl-vault-keeps-the-org-chunker ()
-  "Dropping ~/docs/org to the file chunker would lose org ids and titles,
-which `ordo-eval''s :org-id matching depends on."
+  "Dropping ~/docs/org to the file chunker would lose org ids and titles."
   (should (eq 'org (alist-get "vault" ordo-index-plan nil nil #'equal))))
 
 (ert-deftest acl-dotted-data-roots-are-their-own-collections ()

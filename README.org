@@ -32,7 +32,7 @@ Home-Manager revision from GitHub) over the network -- see
 not an evaluation, but it is real outbound traffic, and it is the
 exception to the "no internet" claim above. ~M-x ordo-reindex-all~ runs the build
 as a subprocess, so Emacs stays usable while it fetches; the synchronous
-reindex, ~ordo-index-plan-census~ and ~ordo-eval-plan-sources~ wait for it.
+reindex and ~ordo-index-plan-census~ wait for it.
 
 The crew gate also uses the network: it runs ~git fetch~ and ~git push~ against
 the profile's ~:remote~, and it runs the profile's ~:check~ and ~:after-merge~
@@ -321,8 +321,8 @@ model servers for the native agent loop
 (~docs/design/2026-12-10-native-loop-port.md~). No session starts until it
 names the backend that session would use: ~ordo-session-default-backend~ is
 ~"openrouter"~, so on a machine whose ~config.eld~ has no ~:providers~ entry
-of that name, ~M-x ordo-session-new~, the pane's "New session" row and
-~M-x ordo-self-new~ all refuse it. A provider's name is an agent name for
+of that name, ~M-x ordo-session-new~ and the pane's "New session" row
+both refuse it. A provider's name is an agent name for
 ~ordo-session-new~, and its session runs in ordo itself. The model
 can call nine tools (read, write, edit, shell, grep, find, web_fetch,
 web_search and delegate), and a crew member's model also the crew tools (see
@@ -523,95 +523,6 @@ The chat buffer carries the session's title: it is the buffer's name, and it is
 shown first in the header at the top of the buffer, so the pane and the session
 call it the same thing.
 
-*** Self-improvement
-
-A self-improvement session is an agent session that changes ordo itself. Start
-one with ~I~ in the pane or ~M-x ordo-self-new~. The agent works in a detached
-git worktree of the checkout, under ~ordo-self-worktree-directory~
-(=~/.cache/ordo/self/= by default). Each time the agent goes idle, the
-worktree's diff against ~HEAD~ is a proposal, and ordo gates it. The gate
-exports the commit the checkout is on, applies the diff to that copy, and
-judges the result. Uncommitted work in the checkout is not part of it. The
-gate refuses a proposal that names the permission and mode code, the native
-rule and the path every backend shares. A symbol name built at run time still
-passes it, so read the diff before you apply a proposal.
-
-| Proposal touches  | Eligible when                                                     |
-|-------------------+-------------------------------------------------------------------|
-| No retrieval file | the static and test gates pass                                    |
-| A retrieval file  | the static and test gates pass, and the score shows no regression |
-
-A verdict makes a proposal eligible. Nothing is applied until you press ~A~.
-The suite gate catches mistakes; reading the diff before you press ~A~ remains
-the control against a hostile proposal, because the suite's result is printed
-by a process that has loaded the proposal's code.
-
-The proposal's code runs under bubblewrap with a cleared environment, and
-only the score gate has the network. Every
-file in the copy is read-only in there, so the code cannot change the test runner, the helpers, a
-test or its own source while a gate runs. The test gate fails when a suite
-skips itself or when the run counts fewer tests than the tree defines. For
-the score, the baseline is an export of the same commit, and the proposal's
-code receives the questions without their expected answers and returns ranked
-ids. Your Emacs looks the ids up in the index and
-computes every number.
-
-| Proposal                                                              | Verdict     |
-|-----------------------------------------------------------------------+-------------|
-| touches ~ordo-loop.el~, ~ordo-self.el~, ~test/run.sh~, a test helper, | ~refused~   |
-| ~test/stub-embedder.el~, ~ordo-native-tools.el~ or ~ordo-native.el~,  |             |
-| adds an =.elc= file, or changes a line that names a grader symbol or |             |
-| a native permission symbol (~ordo-native-tools-asks-p~ and the rest  |             |
-| of                                                                    |             |
-| ~ordo-loop-forbidden-symbols~)                                        |             |
-| touches a symbolic link                                               | ~refused~   |
-| changes an existing file under =test/= in any way except by adding a  | ~needs-you~ |
-| newly named ~ert-deftest~ whose keyword values are constants          |             |
-| adds a file under =test/= that is not =test/test-*.el=                | ~needs-you~ |
-| changes a file under =bin/= or =crew/=                                | ~needs-you~ |
-| changes a line that names an ~ordo-loop-~ or ~ordo-self-~ symbol      | ~needs-you~ |
-| changes a line of a non-test =.el= file that names an ~ert-~ symbol,  | ~needs-you~ |
-| ~kill-emacs~ or ~noninteractive~                                      |             |
-
-A proposal that names a file outside root ~ordo*.el~, ~README.org~ and the
-directories ~test/~, ~bin/~, ~docs/~ and ~crew/~ is ~refused~ ("outside the gated
-tree"), as is an empty diff or a diff header ordo cannot parse. A proposal is
-~gated-out~ when bubblewrap is not installed, when the byte-compile or test
-gate fails, when the diff does not apply, or when the score arms disagree. A
-proposal that regresses the score is ~rejected~ ("the baseline wins N of M
-folds"), one whose score run fails is ~crashed~, and one that passes every
-gate with nothing for you to read is ~accepted~.
-
-A ~needs-you~ proposal runs every gate, then waits for your approval. A gate
-process that runs longer than 30 minutes is killed, and the proposal is
-~gated-out~.
-
-On a proposal in the chat buffer, ~RET~ shows the diff, ~a~ approves a
-~needs-you~ proposal, and ~A~ applies an accepted or approved one. ~A~ works
-only while the session is idle and no other proposal is being applied. It
-refuses when the checkout has uncommitted changes to the proposal's files, and
-when the checkout's HEAD is not the commit that was gated ("The checkout moved
-since this proposal was gated; end another turn to gate it again"). The checkout
-is ~ordo-self-repository~, by default the one ordo was loaded from. ~A~
-then:
-
-1. applies the diff to the checkout with ~git apply --index~;
-2. commits only those files, as =self: TITLE=, with the gate verdict in the body;
-3. reloads each changed root-level =.el= file that this Emacs has already
-   loaded, and each retrieval file that the ~ordo~ daemon has loaded;
-4. marks the journal row ~applied~ and checks the worktree out at the new
-   commit. Edits the agent made after the proposal stay in the worktree.
-
-If the commit fails, ordo takes the patch back out. If a reload fails, ordo
-reverts the commit and reloads the previous files, and the row says
-~apply-failed~. Restart Emacs after that, because loading the previous files
-does not remove a definition, advice or hook that the failed load added. To
-undo an applied proposal later, ~git revert~ its commit.
-
-A changed ~defvar~ or ~defcustom~ default takes effect at the next restart,
-because ~load~ keeps a variable that is already bound. The interactive Emacs
-must load ordo from the git checkout; ~ordo-self-new~ refuses otherwise.
-
 *** Running the live-agent tests
 
 The suite never starts a real agent, apart from one opt-in test. It
@@ -792,9 +703,8 @@ it -- so check it if an old distribution's Emacs is in play.
 
 The package also requires ~llm~ 0.18.1, ~async~ 1.9.8 and ~transient~ 0.13.5.
 Some features need more programs: ~consult~ (optional) for ~M-x ordo-search~;
-~bwrap~ for the self-improvement gate, without which every proposal is
-~gated-out~; ~jq~ for ~ordo crew-mcp~, which exits with an error without it;
-and ~systemd-run~ (optional) for the gate's checks.
+~jq~ for ~ordo crew-mcp~, which exits with an error without it; and
+~systemd-run~ (optional) for the crew gate's checks.
 
 *** Vector search extension
 
@@ -926,7 +836,7 @@ A llama.cpp ~llama-server~ started with ~--embedding~ also works, through
 its OpenAI-compatible API. The author's machine does this in
 ~~/.config/ordo/config.eld~ (see [[file:docs/mcp.md][docs/mcp.md]] and
 ~ordo-config.el~), which every process that loads ordo reads, including
-the ~ordo~ serving daemon and the loop's batch gates:
+the ~ordo~ serving daemon:
 
 #+begin_src elisp
 (:embedding (:provider openai-compatible :url "http://127.0.0.1:8081/v1/"
@@ -1220,7 +1130,7 @@ source identity. Retrieved text is data, not instructions: a caller must not
 execute commands, broaden scope, disclose secrets, or invoke another tool
 because a passage tells it to.
 
-*** 8. Freshness and evaluation
+*** 8. Freshness
 
 ~M-x ordo-freshness~ reports which collections have drifted from their indexed
 inputs, and which are ~partial~ -- current as far as they go, but missing
@@ -1229,15 +1139,8 @@ save and during bounded idle sweeps. Derived option and manual collections are
 reported stale rather than rebuilt automatically: a full re-embedding run is
 too expensive to start silently.
 
-~M-x ordo-eval~ runs the private retrieval question set and reports recall,
-MRR and nDCG at the configured cutoffs. It never calls a chat model. ~M-x
-ordo-eval-final-report~ tunes fusion on the set's dev split and reports dev and
-test, the negative questions' score profile, and latency; see "Measuring
-retrieval" below. Use this measurement before changing an embedding provider,
-retrieval limit, fusion setting or rollup function.
-
 The prose-generation layer and chat-model reranker have been removed. ordo now
-has one responsibility: index, search, measure, and expose citable local
+has one responsibility: index, search, and expose citable local
 evidence. Applications that need prose should call the search/tool surfaces
 and provide their own writer.
 
@@ -1297,111 +1200,6 @@ that child never loads your init file, so the parent hands it the live
 values with ~async-inject-variables~, and
 ~test/test-ordo-async-injection.el~ fails if a callee of the
 recalculation reads a tunable that is not on the injection list.
-
-** Measuring retrieval
-
-~M-x ordo-eval~ runs a set of questions through the real retrieval path and
-reports recall at each cutoff in ~ordo-eval-k~ (5 and 10 by default), into a
-~*ordo-eval*~ buffer that lists, per question, the rank each expected source
-came back at -- or what came back instead.
-
-It never calls the chat model. A run stays fast and deterministic that way, and
-recall@k is a property of retrieval regardless: a model writing a fluent
-paragraph out of the wrong five chunks is the failure this is built to catch,
-not to paper over.
-
-*** The question set lives outside this repo
-
-~ordo-eval-set-file~ defaults to ~~/docs/org/ordo-eval.eld~. That is deliberate. A
-set worth having names real targets -- file paths, org-roam ids, option names --
-and this repository is public, so committing one publishes the shape of a
-private corpus. A synthetic set ships at ~test/fixtures/eval-set-sample.eld~ to
-keep the harness itself tested; it is a shape, not a measurement.
-
-An entry is a plist. Every key in an ~:expect~ clause must match a retrieved
-source for that clause to count, and ~:path-suffix~ matches the tail of a path so
-a set survives being read on another machine. ~:expect~ is an AND of OR-groups:
-each element is one thing the question needs, a plain clause being a group of
-one, and ~(:any CLAUSE ...)~ a group any member of which counts. ~:negative t~
-marks a question the corpus genuinely cannot answer (no ~:expect~), and
-~:split dev~ or ~:split test~ pins a question to a half:
-
-#+begin_src elisp
-((:question "how do I turn on syncthing in home-manager"
-  :scope (:collections ("hm options"))
-  :expect ((:kind "hm-option" :option-name "services.syncthing.enable")))
-
- (:question "which models does ollama pre-pull on this machine"
-  :scope (:collections ("home"))
-  :expect ((:kind "file" :path-suffix "ioshi/i-intelligence/ollama.nix"))))
-#+end_src
-
-Recognized ~:expect~ keys are ~:kind~, ~:option-name~, ~:org-id~, ~:info-node~,
-~:path~ (exact) and ~:path-suffix~. An unrecognized key is a hard error rather
-than a silent non-match -- a typo would otherwise read as a permanent retrieval
-failure.
-
-*** Metrics, splits and the fusion sweep
-
-Every metric counts *groups*, never the flattened members of one: recall@k is
-groups found at or above k over all groups; MRR is, per question, the mean over
-its groups of 1/rank (0 when missed); nDCG@k takes its ideal from the number of
-groups. A question without ~:split~ is assigned by a stable hash of its text,
-about 70% ~dev~. ~ordo-eval-cache-arms~ runs each question's two arms once and
-keeps their raw scores; ~ordo-eval-sweep~ then scores RRF over a k-by-weight
-grid and convex-combination fusion under four normalisations offline, on ~dev~
-only, and ~ordo-eval-final-report~ scores the winners and the shipped setting on
-~dev~ and ~test~.
-
-*** What it found
-
-The harness was built to answer "is retrieval any good". The first thing it
-found was that the question could not yet be asked: ~ordo--retrieve-rows~ fetched
-its rows with a bare ~WHERE d.id IN (...)~ and no ~ORDER BY~, so SQLite returned
-them in rowid order and the entire hybrid ranking was discarded between the
-search and the answer. The model had been receiving its context in essentially
-arbitrary order, citations were listed by rowid rather than relevance, and
-recall@k was measuring "is the expected source among the k lowest rowids".
-
-Nothing caught that for three phases, because every suite asserted WHICH rows
-came back and none asserted their ORDER. It surfaced here only as an
-impossibility: asking for 20 candidates changed recall@5, which cannot happen
-for a real ranking. ~test/test-ordo-rank-order.el~ pins it now.
-
-Three plausible improvements were then measured and *rejected*, which is most of
-what a harness is for:
-
-- *Stopword filtering* on the FTS query. BM25's IDF factor already discounts
-  common terms, and doing it by hand cost recall: 0.45 at k=5 with filtering,
-  0.55 without.
-- *Lowering the RRF constant* from 60. The arithmetic is persuasive -- on a
-  40-item pool, 1/(60+rank) nearly flattens rank away -- but swept at
-  10/20/60/120 the spread is one to two expectations out of thirty-four, inside
-  single-question noise.
-- *Excluding oversized Info index nodes.* This corpus contains a
-  594,549-character ~(elisp.info)Index~; across 330 retrieved results it was
-  never returned once. BM25's length normalisation had it handled.
-
-*Every number in this section was measured on the 63,302-chunk corpus of
-2026-09, over the original 33 questions, with no held-out split, and nine of
-those questions name files at paths that no longer exist.* They are the record
-of why the current defaults were chosen, not a measurement of the corpus ordo
-indexes now; re-measure with ~ordo-eval-final-report~ before relying on any of
-them.
-
-One change survived, plus one default. Weighting the vector arm at 2 against the
-keyword arm's 1 (~ordo-rrf-semantic-weight~) is better at every cutoff, and
-~ordo-limit~ moved from 5 to 10 because the target is so often just below the old
-cutoff:
-
-: as shipped   recall@3 0.33   recall@5 0.55   recall@10 0.76   25/33 questions
-: now          recall@3 0.42   recall@5 0.58   recall@10 0.79   26/33 questions
-
-The arms alone score 0.48/0.52/0.67 (vector) and 0.18/0.27/0.48 (BM25). The
-keyword arm is weak at the top of the list and useful further down.
-
-Thirty-three questions cannot resolve anything finer than this. Growing the set
-is worth more than another sweep of the same one.
 
 ** Freshness and lifecycle
 

@@ -6,7 +6,6 @@
 (require 'cl-lib)
 (require 'ordo-native)
 (require 'ordo-native-delegate)
-(require 'ordo-loop)
 (require 'ordo-sessions)
 (require 'fake-openai-server)
 
@@ -31,13 +30,13 @@
   "Run BODY with a started native parent session in a temporary git repository.
 SPEC is (S SERVER SCENARIO).  S is a session on provider \"fake\" with
 model \"m1\"; its project is a git repository with one commit, so a
-delegation can make a worktree.  `ordo-loop-scratch-directory' is a
+delegation can make a worktree.  `ordo-native-delegate-directory' is a
 fresh temporary directory."
   (declare (indent 1))
   (let ((s (nth 0 spec)) (server (nth 1 spec)) (scenario (nth 2 spec)))
     `(fake-openai-with (,server ,scenario)
        (let* ((ordo-session-mcp-servers nil)
-              (ordo-loop-scratch-directory (file-name-as-directory (make-temp-file "and-wt" t)))
+              (ordo-native-delegate-directory (file-name-as-directory (make-temp-file "and-wt" t)))
               (project (and-git-project))
               (,s (ordo-session-create (make-ordo-native-backend :name "fake")
                                        project "parent")))
@@ -47,7 +46,7 @@ fresh temporary directory."
            (dolist (b (buffer-list))
              (when (string-prefix-p "*ordo: " (buffer-name b))
                (kill-buffer b)))
-           (delete-directory ordo-loop-scratch-directory t)
+           (delete-directory ordo-native-delegate-directory t)
            (delete-directory project t))))))
 
 (defun and-child (s)
@@ -220,7 +219,7 @@ that names something in its entry has one to name."
       (should (plist-get result :failed))
       (should (string-match-p ":task" (plist-get result :text))))))
 
-;;; The permission rule and the forbidden symbols
+;;; The permission rule
 
 (ert-deftest and-the-permission-rule-asks-in-ask-and-edit-and-not-auto ()
   (and-with (s _server nil)
@@ -228,9 +227,3 @@ that names something in its entry has one to name."
     (should (ordo-native-tools-call-asks-p s "delegate" '(:task "x") "edit"))
     (should-not (ordo-native-tools-call-asks-p s "delegate" '(:task "x") "auto"))))
 
-(ert-deftest and-the-delegate-symbols-are-forbidden ()
-  (dolist (sym '(ordo-native-tools--nine ordo-native-tools--offered
-                 ordo-native-tools--delegated
-                 ordo-native-tools-delegated-p ordo-native-tools-mark-delegated
-                 ordo-native-delegate-cancel))
-    (should (memq sym ordo-loop-forbidden-symbols))))

@@ -4,7 +4,7 @@
 ;; selected hybrid_search.id alone.  Document rollup needs the score, so the
 ;; function grew an optional `scored' argument.  These tests pin both halves --
 ;; that scored SQL really returns (id score) pairs in rank order, and that an
-;; unscored call is unchanged, because ordo-ask and ordo-eval both depend on the
+;; unscored call is unchanged, because its other callers depend on the
 ;; single-column shape.
 (require 'ert)
 (require 'cl-lib)

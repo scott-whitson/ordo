@@ -1,26 +1,24 @@
 # Working in ordo
 
 This file is the contract for every agent that changes this repository: a
-session the human runs, a crew member, or a self-improvement session. Read it
+session the human runs or a crew member. Read it
 before you edit. `README.org` describes behaviour; this file describes how to
 change it.
 
 ## Purpose
 
-ordo is an Emacs package with four parts that share one Emacs: local retrieval
+ordo is an Emacs package with three parts that share one Emacs: local retrieval
 over this machine's files, notes and options; coding-agent sessions over the
-Agent Client Protocol; a crew work queue for several sessions; and a gated loop
-that lets a session propose changes to ordo itself.
+Agent Client Protocol; and a crew work queue for several sessions.
 
 ## Ownership
 
 | Subsystem | Files |
 |---|---|
-| Retrieval | `ordo.el`, `ordo-db.el`, `ordo-index.el`, `ordo-source*.el`, `ordo-chunk.el`, `ordo-scope.el`, `ordo-config.el`, `ordo-search*.el`, `ordo-rollup.el`, `ordo-watch.el`, `ordo-tool.el`, `ordo-serve.el`, `ordo-eval.el`, `ordo-corpus.el`, `bin/ordo`, `docs/mcp.md` |
+| Retrieval | `ordo.el`, `ordo-db.el`, `ordo-index.el`, `ordo-source*.el`, `ordo-chunk.el`, `ordo-scope.el`, `ordo-config.el`, `ordo-search*.el`, `ordo-rollup.el`, `ordo-watch.el`, `ordo-tool.el`, `ordo-serve.el`, `ordo-corpus.el`, `bin/ordo`, `docs/mcp.md` |
 | Sessions | `ordo-acp*.el`, `ordo-native*.el`, `ordo-session*.el`, `ordo-chat-queue.el`, `ordo-chat-permission.el`, `ordo-chat-elicit.el`, `nix/agent-acp*.nix` |
 | Chat | `ordo-chat*.el` (the rest), `ordo-shell.el`, `ordo-ui.el`, `ordo-markdown.el`, `ordo-faces.el`, `ordo-styles.el` |
 | Crew | `ordo-crew*.el`, `crew/briefs/`, `docs/crew-design.md` |
-| Self-improvement | `ordo-loop.el`, `ordo-self.el` |
 | Documentation index | `docs/README.md`, `docs/drift/` |
 
 ## Local contracts
@@ -42,10 +40,6 @@ that lets a session propose changes to ordo itself.
   human's Emacs restarted. A change that touches only retrieval needs only the
   `ordo-serve` daemon restarted. Any other function edit reloads in place. Say
   which applies when you hand off.
-- A self-improvement proposal may not change the files in
-  `ordo-loop-forbidden-targets` or change the symbols in
-  `ordo-loop-forbidden-symbols`. README.org "Self-improvement" lists what makes
-  a proposal wait for the human.
 - Plans and designs are dated records in `docs/design/YYYY-MM-DD-<topic>.md`.
   Earlier dated records (`docs/2026-*.md`) sit directly in `docs/`. Dated
   records are not rewritten after the fact. `README.org` changes in the same

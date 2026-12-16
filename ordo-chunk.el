@@ -50,7 +50,7 @@ paragraphs are joined, in order, while the joined piece stays at or
 under this target; a paragraph already at or over it stands alone.  nil
 \(the default) keeps one paragraph per chunk, which is what every index
 built so far holds: changing it rechunks every prose file at its next
-reindex, so it is a setting to measure with `ordo-eval' before
+reindex, so it is a setting to measure before
 adopting, not a default to flip.  It is capped at
 `ordo-chunk-size-ceiling' either way."
   :type '(choice (const nil) natnum) :group 'ordo)

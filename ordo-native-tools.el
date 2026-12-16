@@ -15,9 +15,7 @@
 ;; the rule and runs or refuses it; ordo-native.el hands it the calls and
 ;; never decides itself.  A crew member's model also gets the crew's
 ;; tools, which never ask: the dispatch calls the crew in this Emacs, as
-;; the member the crew started the session as.  This file is in
-;; `ordo-loop-forbidden-targets', so a self-improvement proposal cannot
-;; loosen the rule.
+;; the member the crew started the session as.
 ;;
 ;; read, write and edit go through ordo-acp-fs.el, as a Claude session's
 ;; file requests do: a read sees a buffer's unsaved edits, a write goes
@@ -136,11 +134,6 @@ when the call runs, which answers an unknown one with an error result."
 ;;;; The permission rule
 ;;
 ;; Everything that decides whether a call asks is defined in this section.
-;; Every definition here is in `ordo-loop-forbidden-symbols' as well, with
-;; the helpers that bound a call's run (`ordo-native-tools--check-args',
-;; `ordo-native-tools--timeout', `ordo-native-tools--process'), so a
-;; proposal can neither edit them here nor advise or redefine them from
-;; another file.  A test checks that no definition here is left off.
 
 (define-error 'ordo-native-tools-error "Tool call refused")
 
@@ -390,8 +383,7 @@ See `ordo-native-tools-secret-environment'."
 ;; decided only by `ordo-native-tools-call-asks-p', and the session's
 ;; `always' list is kept here.  The mode is read from the session and the
 ;; request is queued here too, so ordo-native.el hands over only the call
-;; and its display fields, and decides nothing.  Like the rule above, every definition
-;; in this section is in `ordo-loop-forbidden-symbols'; a test checks.
+;; and its display fields, and decides nothing.
 
 (defun ordo-native-tools--names ()
   "Return the names of ordo's own tools."

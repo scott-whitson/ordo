@@ -16,10 +16,9 @@
 (require 'ordo-serve)
 
 (ert-deftest asv-loading-it-brings-up-the-surfaces-the-daemon-serves ()
-  "The CLI and MCP need `ordo-tool', and the loop needs the gate."
+  "The CLI and MCP need `ordo-tool'."
   (should (featurep 'ordo-serve))
-  (dolist (sym '(ordo-tool-mcp-dispatch ordo-tool-search-filtered
-                 ordo-loop-gate-proposal))
+  (dolist (sym '(ordo-tool-mcp-dispatch ordo-tool-search-filtered))
     (should (fboundp sym))))
 
 (ert-deftest asv-it-does-not-start-the-watcher ()

@@ -20,21 +20,6 @@
     (should (equal (ordo-session-backend-for "~/work/x") "claude"))
     (should (equal (ordo-session-backend-for "/elsewhere/") "openrouter"))))
 
-(ert-deftest asn-a-prefix-argument-asks ()
-  (let ((ordo-session-backends '(("openrouter" "p") ("claude" "c")))
-        (ordo-session-project-backends nil)
-        (ordo-session-default-backend "openrouter")
-        asked)
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt collection &rest _)
-                 (setq asked (all-completions "" collection))
-                 "claude")))
-      (should (equal (ordo-session--choose-backend "/x/" t) "claude"))
-      (should (equal asked '("openrouter" "claude")))
-      (setq asked nil)
-      (should (equal (ordo-session--choose-backend "/x/" nil) "openrouter"))
-      (should-not asked))))
-
 (ert-deftest asn-an-unknown-backend-is-named ()
   (let ((ordo-session-backends '(("openrouter" "p"))))
     (should (string-match-p "nope" (error-message-string
@@ -201,19 +186,6 @@ ARGS is the prefix argument, or nothing.  Return the new session."
           (should (member "or · a/b" picked))
           (should-not (member "or · x/cached" picked)))))))
 
-(ert-deftest asn-choose-backend-offers-providers ()
-  (let ((ordo-session-providers '(("gonk" :url "http://x/v1")))
-        (ordo-session-backends '(("openrouter" "p")))
-        (ordo-session-project-backends nil)
-        (ordo-session-default-backend "openrouter")
-        offered)
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt collection &rest _)
-                 (setq offered (all-completions "" collection))
-                 "gonk")))
-      (should (equal (ordo-session--choose-backend "/p/" t) "gonk"))
-      (should (equal (sort offered #'string<) '("gonk" "openrouter"))))))
-
 (ert-deftest asess-a-model-change-updates-last-used ()
   (asess-with-agents '(("claude" . t))
     (let ((session (asess-start)))
@@ -305,9 +277,6 @@ BODY binds one."
                             (ordo-session-title (car row))
                           (car row)))
           (ordo-sessions--rows)))
-
-(ert-deftest asp-capital-i-starts-a-self-session ()
-  (should (eq 'ordo-self-new (lookup-key ordo-sessions-mode-map "I"))))
 
 (ert-deftest asp-rows-order-by-last-change ()
   (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" needs-you 0.5)

@@ -61,7 +61,6 @@
 ;;   elicitation  :message :schema :toolCallId :request :answer :content
 ;;                :schema is the ACP form schema, :request opaque.
 ;;   conflict     :path :incoming :answer :resolve
-;;   proposal     :diff :files :verdict :approved :applied :superseded :act
 ;;
 ;; Only the head of `permissions' is shown, so the person answers one
 ;; question at a time and the oldest first.

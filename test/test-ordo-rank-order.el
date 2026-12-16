@@ -4,7 +4,7 @@
 ;; `WHERE d.id IN (...)' and no ORDER BY, so SQLite returned rows in rowid
 ;; order and the hybrid ranking was discarded between the search and the
 ;; answer.  Nothing caught it: every suite asserted WHICH rows came back, none
-;; asserted their ORDER.  It surfaced only when ordo-eval's recall@5 changed
+;; asserted their ORDER.  It surfaced only when measured recall@5 changed
 ;; depending on how many candidates were requested -- impossible for a real
 ;; ranking.
 ;;

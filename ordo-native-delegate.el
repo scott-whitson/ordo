@@ -7,7 +7,7 @@
 ;; session, which works in its own git worktree, and waits for its
 ;; answer.  The child is a plain native session on the parent's backend,
 ;; started in a detached worktree of the parent's HEAD under
-;; `ordo-loop-scratch-directory', so it does not work in the tree the
+;; `ordo-native-delegate-directory', so it does not work in the tree the
 ;; parent works in.  It inherits the parent's mode and cannot delegate
 ;; again (see `ordo-native-tools-delegated-p').
 ;;
@@ -27,7 +27,13 @@
 (require 'ordo-native-tools)
 
 (declare-function ordo-chat-open "ordo-chat" (session))
-(defvar ordo-loop-scratch-directory)
+
+(defcustom ordo-native-delegate-directory
+  (expand-file-name "ordo-delegate" temporary-file-directory)
+  "Directory under which each delegated child gets its own git worktree.
+The worktrees are left in place for the person to take the work from,
+and the system clears this directory on reboot."
+  :type 'directory :group 'ordo)
 
 (defcustom ordo-native-delegate-timeout 600
   "Seconds one `delegate' call waits for a child before saying it is still running.
@@ -46,11 +52,8 @@ read or its parent's turn is cancelled.")
   "Count of children started, so each gets a name of its own.")
 
 (defun ordo-native-delegate--scratch-directory ()
-  "Return the directory a child's worktree is made under.
-That is `ordo-loop-scratch-directory', loaded here so a session that
-has not loaded the loop can still delegate."
-  (require 'ordo-loop)
-  (file-name-as-directory (expand-file-name ordo-loop-scratch-directory)))
+  "Return the directory a child's worktree is made under."
+  (file-name-as-directory (expand-file-name ordo-native-delegate-directory)))
 
 (defun ordo-native-delegate--name ()
   "Return the name of the next child, `delegate-N'."

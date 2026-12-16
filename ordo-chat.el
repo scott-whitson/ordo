@@ -34,9 +34,9 @@
 ;; requests gathered in activity groups.  An entry holds every update
 ;; merged, so the chat keeps what agent-shell keeps per notification: how
 ;; much of a message it has drawn, and the tool calls it has seen.
-;; Streamed text is batched as agent-shell batches it.  Conflict and
-;; proposal entries are ordo's own; they are drawn in the permission card's
-;; style with ordo's keys.
+;; Streamed text is batched as agent-shell batches it.  Conflict entries
+;; are ordo's own; they are drawn in the permission card's style with
+;; ordo's keys.
 ;;
 ;; While the session starts, the chat shows agent-shell's bootstrap block.
 ;; Entries added meanwhile, a `session/load' replay among them, are drawn
@@ -1433,63 +1433,6 @@ TITLE goes between the icons, TEXT below it and KEYS, a string, last."
                                :body (propertize body 'ordo-entry-id id)
                                :expanded t :navigation 'never :markdown nil)))
 
-(defvar ordo-chat--proposal-map
-  (define-keymap
-    "RET" #'ordo-chat-proposal-diff
-    "a" #'ordo-chat-proposal-approve
-    "A" #'ordo-chat-proposal-apply)
-  "Keys of a proposal entry, attached to its text.")
-
-(declare-function ordo-self--applicable-p "ordo-self")
-
-(defun ordo-chat--proposal-applicable-p (entry)
-  "Return non-nil when proposal ENTRY may be applied now.
-`ordo-self--applicable-p' decides.  ordo-self.el requires this file and
-is the only maker of proposals, so it is loaded wherever one is drawn."
-  (and (fboundp 'ordo-self--applicable-p)
-       (ordo-self--applicable-p entry)))
-
-(defun ordo-chat--proposal-text (entry)
-  "Return the body of proposal ENTRY: files, verdict, note and keys."
-  (let* ((v (plist-get entry :verdict))
-         (status (plist-get v :status))
-         (before (car (plist-get v :before)))
-         (after (car (plist-get v :after))))
-    (concat
-     (mapconcat #'identity (plist-get entry :files) ", ")
-     "  "
-     (if (equal status "gating")
-         (format "gating (%s)…" (plist-get v :stage))
-       (concat (format "static %s · test %s" (plist-get v :static) (plist-get v :test))
-               (and before after (format " · score %s -> %s" before after))
-               "  " (or status "")))
-     (when-let* ((note (plist-get v :note))
-                 ((not (string-empty-p note))))
-       (concat "\n" (propertize (car (split-string note "\n"))
-                                'font-lock-face 'ordo-section-annotation)))
-     "\n"
-     (cond ((plist-get entry :applied)
-            (propertize (format "✓ applied as %s" (plist-get entry :applied))
-                        'font-lock-face 'ordo-section-annotation))
-           ((plist-get entry :superseded)
-            (propertize "superseded by a newer proposal" 'font-lock-face 'ordo-section-annotation))
-           (t (concat "[RET] view diff"
-                      (and (equal status "needs-you")
-                           (not (plist-get entry :approved))
-                           "  [a]pprove")
-                      (and (ordo-chat--proposal-applicable-p entry)
-                           "  [A] apply + reload")))))))
-
-(defun ordo-chat--draw-proposal (entry)
-  "Draw proposal ENTRY: a block headed \"Proposal to ordo\" with ordo's keys."
-  (let ((id (plist-get entry :id)))
-    (ordo-chat--update-fragment
-     :block-id (format "proposal-%s" id)
-     :label-left (propertize "Proposal to ordo" 'font-lock-face 'ordo-section-heading)
-     :body (propertize (ordo-chat--proposal-text entry)
-                       'ordo-entry-id id 'keymap ordo-chat--proposal-map)
-     :expanded t :markdown nil)))
-
 ;;;; Notices and errors
 
 (defun ordo-chat--error-text (code message raw)
@@ -1757,8 +1700,7 @@ and then its update, as a replay of both would draw it."
     ('permission (ordo-chat--draw-permission entry))
     ('elicitation (ordo-chat--draw-elicitation entry))
     ('notice (ordo-chat--draw-notice entry))
-    ('conflict (ordo-chat--draw-conflict entry))
-    ('proposal (ordo-chat--draw-proposal entry))))
+    ('conflict (ordo-chat--draw-conflict entry))))
 
 (defun ordo-chat--render (entry &optional whole)
   "Draw ENTRY, or the change to it, above the prompt.
@@ -3204,20 +3146,6 @@ diffs are shown."
 (defun ordo-chat-conflict-keep () "Keep the unsaved edits; the agent's write is refused." (interactive) (ordo-chat--resolve 'keep))
 (defun ordo-chat-conflict-take () "Replace the buffer with the agent's text, and save it." (interactive) (ordo-chat--resolve 'take))
 (defun ordo-chat-conflict-diff () "Show the buffer against the agent's text; the conflict stays open." (interactive) (ordo-chat--resolve 'diff))
-
-(defun ordo-chat--proposal-act (action)
-  "Call the proposal at point's :act with ACTION."
-  (let* ((id (get-text-property (point) 'ordo-entry-id))
-         (entry (and id (ordo-session--entry ordo-chat--session id))))
-    (unless (and entry (eq (plist-get entry :type) 'proposal))
-      (user-error "Not on a proposal"))
-    (when (and (eq action 'apply) (not (ordo-chat--proposal-applicable-p entry)))
-      (user-error "This proposal cannot be applied"))
-    (funcall (plist-get entry :act) action)))
-
-(defun ordo-chat-proposal-diff () "Show the proposal's diff." (interactive) (ordo-chat--proposal-act 'diff))
-(defun ordo-chat-proposal-approve () "Approve the proposal at point." (interactive) (ordo-chat--proposal-act 'approve))
-(defun ordo-chat-proposal-apply () "Apply the proposal at point and reload ordo." (interactive) (ordo-chat--proposal-act 'apply))
 
 ;;;; Sending a region
 

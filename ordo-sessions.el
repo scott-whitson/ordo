@@ -55,16 +55,6 @@ else `ordo-session-default-backend'."
                       :test #'equal))
         ordo-session-default-backend)))
 
-(defun ordo-session--choose-backend (project ask)
-  "Return a backend name for PROJECT, asking when ASK is non-nil.
-`ordo-self-new' uses it; `ordo-session-new' picks an agent and model."
-  (if ask
-      (completing-read "Backend: "
-                       (append (mapcar #'car ordo-session-providers)
-                               (mapcar #'car ordo-session-backends))
-                       nil t nil nil (ordo-session-backend-for project))
-    (ordo-session-backend-for project)))
-
 ;; The pane buffer's `default-directory' is that of whichever buffer first
 ;; made the pane, so it says nothing about where the person is working.
 (defun ordo-session--project-to-offer ()
@@ -208,8 +198,6 @@ redraw sorts and prints every session.")
 A redraw reads the directory again only when one of them has moved; nil
 makes the next redraw read it whatever they are.")
 
-(autoload 'ordo-self-new "ordo-self" nil t)
-
 (defvar ordo-sessions-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map tabulated-list-mode-map)
@@ -220,7 +208,6 @@ makes the next redraw read it whatever they are.")
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
     (define-key map "m" #'ordo-session-distill)
-    (define-key map "I" #'ordo-self-new)
     map)
   "Keymap for `ordo-sessions-mode'; `g' comes from `tabulated-list-mode'.")
 
@@ -414,10 +401,6 @@ interval and not once a burst."
 
 (defun ordo-session--resume (session)
   "Resume SESSION, or fail it with a notice when its backend cannot start."
-  ;; A resumed session on ordo itself must be gated, and the gate's hook is
-  ;; installed when ordo-self.el loads.  Required here, not at top level,
-  ;; because ordo-self.el requires this file.
-  (require 'ordo-self)
   (condition-case err
       (ordo-backend-resume (ordo-session-backend session) session)
     (error (ordo-session-add-entry
@@ -746,7 +729,6 @@ hide it."
           (delete-window window)
         (select-window window))
     (let ((buffer (get-buffer-create ordo-sessions--buffer-name)))
-      (require 'ordo-self)              ; see `ordo-session--resume'
       ;; A failure is reported and the pane drawn anyway; `--loaded' stays
       ;; nil so the next call tries again.
       (unless ordo-sessions--loaded
