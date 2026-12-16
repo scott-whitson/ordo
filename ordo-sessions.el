@@ -445,7 +445,8 @@ A `done' or `failed' session has none.  Resuming rebuilds its entries,
 so a chat buffer drawn from the old ones is closed first."
   (unless (ordo-session-running-p session)
     (when-let* ((old (ordo-chat-buffer session)))
-      (kill-buffer old))
+      (let ((ordo-session--internal-kill t))
+        (kill-buffer old)))
     (ordo-session--resume session)))
 
 (defun ordo-sessions-toggle-crews ()
@@ -511,7 +512,8 @@ pointing at a record or a file that is gone; see
 `ordo-sessions--check-move' for when nothing moves."
   (ordo-sessions--check-move session dir)
   (when-let* ((chat (ordo-chat-buffer session)))
-    (kill-buffer chat))
+    (let ((ordo-session--internal-kill t))
+      (kill-buffer chat)))
   (when-let* ((visit (find-buffer-visiting (ordo-session-file session))))
     (kill-buffer visit))
   (ordo-session-delete session dir)
@@ -574,13 +576,14 @@ prefix it, as Claude Code's `mcp__unidex__unidex_remember'."
                (ordo-session-entries session)))
 
 ;;;###autoload
-(defun ordo-session-distill (session)
+(defun ordo-session-distill (session &optional auto)
   "Have SESSION's agent record its durable memories in unidex, then archive it.
 SESSION is the one at point in the sessions pane, else the chat
 buffer's.  A finished session is resumed first.  When the turn ends,
 the count of memories recorded is shown, and a yes ends the session and
 moves its transcript to `ordo-session-archive-directory'.  A turn that
-fails or is cancelled archives nothing."
+fails or is cancelled archives nothing.  AUTO non-nil is a distill a
+close started: both questions are taken as answered yes."
   (interactive (list (or (if (derived-mode-p 'ordo-sessions-mode)
                              (ordo-sessions--session-at-point)
                            (bound-and-true-p ordo-chat--session))
@@ -590,8 +593,8 @@ fails or is cancelled archives nothing."
       (user-error "Session %s is busy; distill it once its turn is over" title))
     (when (gethash session ordo-session--distilling)
       (user-error "Session %s is already being distilled" title))
-    (when (y-or-n-p (format "Distill session %s into unidex? " title))
-      (puthash session (list :origin session :phase 'waiting
+    (when (or auto (y-or-n-p (format "Distill session %s into unidex? " title)))
+      (puthash session (list :origin session :phase 'waiting :auto auto
                              :archive (ordo-session--archive-path session))
                ordo-session--distilling)
       (add-hook 'ordo-session-events-functions #'ordo-session--distill-event)
@@ -680,6 +683,7 @@ The archive path carries over.  A failure to start one ends the distill."
                                            (ordo-session-model origin))))
                (fresh (buffer-local-value 'ordo-chat--session buffer)))
           (puthash fresh (list :origin origin :phase 'waiting
+                               :auto (plist-get job :auto)
                                :archive (plist-get job :archive)
                                :transcript text)
                    ordo-session--distilling))
@@ -690,15 +694,23 @@ The archive path carries over.  A failure to start one ends the distill."
 A yes ends SESSION and archives the transcript of its origin.  A fresh
 session that read that transcript holds only a copy, so it goes to the
 trash.  A no, or a move that cannot happen, keeps everything and sends
-the prompts queued during the turn."
+the prompts queued during the turn.  A distill a close started takes
+the answer as yes."
   (when-let* ((job (gethash session ordo-session--distilling)))
+    ;; The turn completed, so the origin is marked distilled whatever the
+    ;; answer below: a no keeps the session, and a later close of it must
+    ;; not spend a second turn on what this one already recorded.
+    (let ((origin (plist-get job :origin)))
+      (setf (ordo-session-distilled origin) (float-time))
+      (ordo-session--save-safely origin))
     (let* ((count (ordo-session--remembered session (plist-get job :after)))
            (origin (plist-get job :origin))
            (dir (file-name-directory (plist-get job :archive)))
-           (yes (y-or-n-p (if (= count 0)
-                              "No memories recorded. Archive anyway? "
-                            (format "%d %s recorded. Archive this conversation? "
-                                    count (if (= count 1) "memory" "memories")))))
+           (yes (or (plist-get job :auto)
+                    (y-or-n-p (if (= count 0)
+                                  "No memories recorded. Archive anyway? "
+                                (format "%d %s recorded. Archive this conversation? "
+                                        count (if (= count 1) "memory" "memories"))))))
            (refused nil))
       ;; Marked until answered, so `m' on the origin meanwhile is refused.
       (ordo-session--distill-done session)
@@ -717,6 +729,50 @@ the prompts queued during the turn."
         (ordo-session-send-queue session)
         (message "%s" (or refused (format "Kept session %s"
                                           (ordo-session-title session))))))))
+
+;;;; Distilling a session the person closes
+;;
+;; Killing a chat buffer by command is the person closing the session,
+;; and a conversation worth keeping is distilled then, as `m' would, with
+;; both questions answered yes.  ordo's own kills bind
+;; `ordo-session--internal-kill' and are not a close.  The distill runs
+;; from a timer, after the buffer is gone, because resuming a finished
+;; session would otherwise kill the buffer that is already being killed.
+
+(defun ordo-sessions--distill-due-p (session)
+  "Return non-nil when closing SESSION's chat buffer should distill it.
+Not for a crew lane, whose work is not the person's conversation; not
+for a session with fewer than two of the person's turns, which holds too
+little to be worth an agent turn; and not for one already distilled or
+being distilled.  A distill prompt is ordo's turn, so it does not count."
+  (and (not ordo-session--internal-kill)
+       (not (ordo-session-crew session))
+       (not (ordo-session-distilled session))
+       (not (gethash session ordo-session--distilling))
+       (>= (cl-count-if (lambda (e) (and (eq (plist-get e :type) 'user)
+                                         (not (plist-get e :distill))))
+                        (ordo-session-entries session))
+           2)))
+
+(defun ordo-sessions--distill-on-close ()
+  "For a chat buffer's `kill-buffer-hook': distill a session the person closed."
+  (when-let* ((session ordo-chat--session)
+              ((ordo-sessions--distill-due-p session)))
+    (run-at-time 0 nil #'ordo-sessions--distill-closed session)))
+
+(defun ordo-sessions--distill-closed (session)
+  "Distill SESSION, which the person closed.
+A refusal, such as a busy session's, is reported, not signalled."
+  (condition-case err
+      (ordo-session-distill session t)
+    (user-error (message "Session %s closed without a distill: %s"
+                         (ordo-session-title session) (error-message-string err)))))
+
+(defun ordo-sessions--watch-close ()
+  "Distill this chat buffer's session when the person kills the buffer."
+  (add-hook 'kill-buffer-hook #'ordo-sessions--distill-on-close nil t))
+
+(add-hook 'ordo-chat-mode-hook #'ordo-sessions--watch-close)
 
 ;;;###autoload
 (defun ordo-sessions ()

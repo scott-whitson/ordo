@@ -245,6 +245,13 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   unidex panel. A turn that fails or is cancelled archives nothing, and a
   session that is working or needs you is refused.
   ~ordo-session-distill-prompt~ holds the prompt text.
+- Closing a chat buffer yourself (~kill-buffer~, ~kill-current-buffer~)
+  distills its session as ~m~ does, without asking, and archives it when the
+  turn ends. Only a session with at least two of your turns is distilled, and
+  never a crew lane's session or one a distill has already completed for,
+  whatever its archive answer was. A completed distill is stored on the
+  session's row, so it survives a restart. ordo's own buffer kills, when it
+  resumes, deletes or archives a session, distill nothing.
 - ~k~ ends the session at point, after you confirm.
 - ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
   transcripts the pane does not list yet.

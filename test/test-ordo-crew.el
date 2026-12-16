@@ -145,6 +145,8 @@ The first one is the end of startup, which sends the intro."
       (should owner)
       (should check)
       (should (equal (ordo-session-title owner) "owner@my-app"))
+      ;; Marked, so closing a lane never distills it.
+      (should (ordo-session-crew owner))
       (should (equal (ordo-session-project check) root))
       (should (= (crew-test--starts) 2))
       ;; Nothing is sent before the session says it is ready.

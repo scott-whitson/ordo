@@ -1093,6 +1093,9 @@ be read; see `ordo-crew--start-refusal'."
                        (ordo-session-make-backend backend)
                        (ordo-crew--normal-root (or directory root))
                        member)))
+        ;; A lane's conversation is crew work, not the person's, so
+        ;; closing its buffer must never distill it.
+        (setf (ordo-session-crew session) t)
         ;; However it starts, it is no longer asleep.
         (setq ordo-crew--sleepers (delq (ordo-crew--asleep member root) ordo-crew--sleepers))
         (puthash (ordo-session-id session)

@@ -610,5 +610,23 @@ is more than its text."
         (should (equal (buffer-substring-no-properties (point-min) (line-end-position))
                        "# Fix the parser bug"))))))
 
+
+(ert-deftest ass-the-crew-and-distilled-marks-survive-the-store ()
+  (ass--with-store
+    (let ((s (ass--session)) (plain (ass--session)) (backend (make-ordo-test-backend)))
+      (setf (ordo-session-crew s) t (ordo-session-distilled s) 12.5)
+      (ordo-session-save s)
+      (ordo-session-save plain)
+      (clrhash ordo-session--registry)
+      (cl-letf (((symbol-function 'ordo-session-make-backend) (lambda (_name) backend)))
+        (ordo-session-load-stored))
+      (let ((loaded (ordo-session-get (ordo-session-id s)))
+            (other (ordo-session-get (ordo-session-id plain))))
+        (should (eq t (ordo-session-crew loaded)))
+        (should (= 12.5 (ordo-session-distilled loaded)))
+        ;; A record saved without them reads as neither.
+        (should-not (ordo-session-crew other))
+        (should-not (ordo-session-distilled other))))))
+
 (provide 'test-ordo-session-store)
 ;;; test-ordo-session-store.el ends here

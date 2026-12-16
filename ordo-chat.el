@@ -3866,7 +3866,8 @@ rather than return it half made."
           (setq made t)
           buffer)
       (unless made
-        (kill-buffer buffer)))))
+        (let ((ordo-session--internal-kill t))
+          (kill-buffer buffer))))))
 
 (defun ordo-chat--stop-following ()
   "Stop this buffer's subscription, its heartbeat and its stale-body timer.

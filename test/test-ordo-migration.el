@@ -56,7 +56,7 @@ takes the configured model and the width the table was created at -- not
      (should-not (sqlite-select db "SELECT name FROM sqlite_master WHERE name = 'sessions';"))
      (ordo--migrate-db db)
      (should (equal '("id" "backend" "backend_id" "project" "title" "status" "created" "updated"
-                      "model")
+                      "model" "crew" "distilled")
                     (mapcar (lambda (row) (nth 1 row))
                             (sqlite-select db "PRAGMA table_info(sessions);"))))
      (should (= ordo-db-schema-version
@@ -78,7 +78,7 @@ backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated RE
      (should-not (ordo--column-exists-p db "sessions" "model"))
      (ordo--migrate-db db)
      (should (ordo--column-exists-p db "sessions" "model"))
-     (should (= 7 (caar (sqlite-select db "PRAGMA user_version;"))))
+     (should (= ordo-db-schema-version (caar (sqlite-select db "PRAGMA user_version;"))))
      ;; The row survives, and a second run changes nothing.
      (ordo--migrate-db db)
      (should (equal '(("s1" "openrouter" nil))
@@ -90,6 +90,22 @@ backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated RE
      (ordo--migrate-db db)
      (ordo--migrate-db db)
      (should (ordo--column-exists-p db "sources" "tags")))))
+
+
+(ert-deftest am-a-v7-database-gains-the-crew-and-distilled-columns ()
+  (ordo-test-with-temp-db
+   (let ((db (ordo-db)))
+     (sqlite-execute db "DROP TABLE sessions;")
+     (sqlite-execute db "CREATE TABLE sessions (id TEXT PRIMARY KEY, backend TEXT,
+backend_id TEXT, project TEXT, title TEXT, status TEXT, created REAL, updated REAL,
+model TEXT);")
+     (sqlite-execute db "INSERT INTO sessions (id, backend) VALUES ('s1', 'claude');")
+     (sqlite-execute db "PRAGMA user_version = 7;")
+     (ordo--migrate-db db)
+     (should (= ordo-db-schema-version (caar (sqlite-select db "PRAGMA user_version;"))))
+     ;; The existing row reads as neither crew nor distilled.
+     (should (equal '(("s1" nil nil))
+                    (sqlite-select db "SELECT id, crew, distilled FROM sessions;"))))))
 
 (provide 'test-ordo-migration)
 ;;; test-ordo-migration.el ends here

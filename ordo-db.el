@@ -104,8 +104,12 @@ whatever the writer left; nothing is created or migrated.")
 (defconst ordo-kind-list '("file" "info" "org-node" "nix-option" "hm-option")
   "The source kinds ordo understands, in schema order.")
 
-(defconst ordo-db-schema-version 7
+(defconst ordo-db-schema-version 8
   "Current schema version.  Bump when adding a migration.
+8 added `sessions.crew' and `sessions.distilled'.  Closing a session's
+chat buffer distills it unless ordo-crew started it or a distill already
+completed, and both facts must survive a restart to hold.
+
 7 added `sessions.model': the model a session runs.  An ACP agent keeps
 its own model, but a native session (ordo-native.el) has no agent to ask,
 so a resumed one reads its model from here.
@@ -238,6 +242,9 @@ one interrupted midway through an earlier migration."
 );")
   ;; Version 7.
   (ordo--ensure-column db "sessions" "model" "TEXT")
+  ;; Version 8.
+  (ordo--ensure-column db "sessions" "crew" "INTEGER")
+  (ordo--ensure-column db "sessions" "distilled" "REAL")
   ;; Created and filled by every open until 2026-12, and never queried.
   (sqlite-execute db "DROP TABLE IF EXISTS kinds;")
   (sqlite-execute db (format "PRAGMA user_version = %d;" ordo-db-schema-version)))

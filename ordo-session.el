@@ -97,12 +97,15 @@
   ;; turn is over (see `ordo-session-cancel').  UPDATED is the time of the
   ;; last change, nil until the first one; `ordo-session-modified' reads
   ;; it or `created'.  ASKED-FROM is the status the session was in when it
-  ;; became `needs-you', which it goes back to once nothing waits.
+  ;; became `needs-you', which it goes back to once nothing waits.  CREW
+  ;; is t for a session ordo-crew started, which a close never distills.
+  ;; DISTILLED is when a distill of the session last completed, or nil.
+  ;; Both are stored with the row, so they outlive Emacs.
   id backend backend-id project title status entries queue permissions elicitations
   state created updated
   stale appended
   mcp-servers model usage modes config-options models commands stop-reason
-  startup hold-queue asked-from)
+  startup hold-queue asked-from crew distilled)
 
 (defun ordo-session-modified (session)
   "Return when SESSION last changed, for ordering.
@@ -122,6 +125,12 @@ This is the only way other code learns of session changes.")
 
 (defvar ordo-session--registry (make-hash-table :test #'equal)
   "All sessions of this Emacs, keyed by id.")
+
+(defvar ordo-session--internal-kill nil
+  "Non-nil while ordo itself kills a chat buffer.
+Resuming, deleting and archiving a session close its chat buffer, and
+that close is ordo's, not the person's, so it must not distill the
+session; see `ordo-sessions--distill-on-close'.")
 
 (defvar ordo-session--counter 0
   "Count of sessions made, to keep ids unique within one millisecond.")
@@ -819,16 +828,18 @@ See `ordo-session--write-file' for how."
                             (ordo-session--transcript session)))
 
 (defvar ordo-session--checked-db nil
-  "The database handle whose `sessions' table is known to have `model'.")
+  "The database handle whose `sessions' table is known to have every column.")
 
 (defun ordo-session-db ()
-  "Return `ordo-db', with the `sessions.model' column made sure of once.
-The migration adds the column when the database opens, but an Emacs that
-reloads this file in place keeps a handle opened before the column
-existed, and every save on it would fail."
+  "Return `ordo-db', with the `sessions' columns made sure of once.
+The migration adds them when the database opens, but an Emacs that
+reloads this file in place keeps a handle opened before they existed,
+and every save on it would fail."
   (let ((db (ordo-db)))
     (unless (eq db ordo-session--checked-db)
       (ordo--ensure-column db "sessions" "model" "TEXT")
+      (ordo--ensure-column db "sessions" "crew" "INTEGER")
+      (ordo--ensure-column db "sessions" "distilled" "REAL")
       (setq ordo-session--checked-db db))
     db))
 
@@ -845,15 +856,17 @@ The transcript goes first, so a row that cannot be written loses no text."
          (ordo-session--append-transcript session)))
   (sqlite-execute
    (ordo-session-db)
-   (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated, model)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+   (format "INSERT INTO sessions (id, backend, backend_id, project, title, status, created, updated, model, crew, distilled)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
                                backend_id = excluded.backend_id,
                                project = excluded.project,
                                title = excluded.title,
                                status = excluded.status,
                                updated = excluded.updated,
-                               model = excluded.model;"
+                               model = excluded.model,
+                               crew = excluded.crew,
+                               distilled = excluded.distilled;"
            (ordo--sql-quote (ordo-session-id session))
            (ordo--sql-quote (ordo-backend-name (ordo-session-backend session)))
            (ordo--sql-quote (ordo-session-backend-id session))
@@ -862,7 +875,9 @@ ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
            (ordo--sql-quote (ordo-session-status session))
            (ordo-session-created session) (ordo-session-modified session)
            (let ((model (ordo-session-model session)))
-             (ordo--sql-quote (and (stringp model) model))))))
+             (ordo--sql-quote (and (stringp model) model)))
+           (if (ordo-session-crew session) 1 "NULL")
+           (or (ordo-session-distilled session) "NULL"))))
 
 (defun ordo-session--save-safely (session)
   "Save SESSION, reporting a failure instead of signalling it.
@@ -1221,8 +1236,10 @@ and model become the last used."
 Each is `done' and has no process: it is a record until it is resumed
 with `ordo-backend-resume'.  A row whose backend is no longer configured
 is skipped."
-  (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated ,model)
-                 (sqlite-select (ordo-session-db) "SELECT id, backend, backend_id, project, title, created, updated, model
+  (pcase-dolist (`(,id ,backend ,backend-id ,project ,title ,created ,updated ,model
+                   ,crew ,distilled)
+                 (sqlite-select (ordo-session-db) "SELECT id, backend, backend_id, project, title, created, updated, model,
+crew, distilled
 FROM sessions;"))
     (unless (ordo-session-get id)
       (condition-case err
@@ -1230,7 +1247,8 @@ FROM sessions;"))
                           :id id :backend (ordo-session-make-backend backend)
                           :backend-id backend-id :project project :title title
                           :status 'done :created created :updated updated
-                          :model model :stale t :appended 0)))
+                          :model model :stale t :appended 0
+                          :crew (and crew t) :distilled distilled)))
             (puthash id session ordo-session--registry)
             (ordo-session--run session 'created))
         (error (message "ordo-session: skipping stored session %s: %s"

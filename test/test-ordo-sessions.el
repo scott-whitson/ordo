@@ -1346,3 +1346,114 @@ start is recorded and checked afterwards."
         (let ((walked (ordo--file-list ordo-session-directory)))
           (should (member kept walked))
           (should-not (cl-find-if (lambda (f) (string-search "archive" f)) walked)))))))
+
+;;; Distilling a session the person closes
+
+(defmacro asd-with-close (specs &rest body)
+  "Run BODY over sessions made from SPECS, with the distill recorded.
+`ordo-session-distill' is replaced, so a close that would start one
+pushes (SESSION AUTO) onto `distilled' instead of starting a turn."
+  (declare (indent 1))
+  `(asp-with-sessions ,specs
+     (asd-with-store
+       (let (distilled)
+         (cl-letf (((symbol-function 'ordo-session-distill)
+                    (lambda (session &optional auto) (push (list session auto) distilled))))
+           ,@body)))))
+
+(defun asd-turns (session n)
+  "Give SESSION N user turns, each answered."
+  (dotimes (i n)
+    (ordo-session-add-entry session (list :type 'user :text (format "turn %d" i)))
+    (ordo-session-add-entry session (list :type 'agent :text "ok"))))
+
+(defun asd-close (session)
+  "Open SESSION's chat buffer and kill it as a person does, by command."
+  (with-current-buffer (ordo-chat-open session)
+    (call-interactively #'kill-current-buffer))
+  (asd-settle))
+
+(ert-deftest asd-a-closed-session-of-two-turns-is-distilled-once ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (asd-close a)
+    (should (equal distilled (list (list a t))))))
+
+(ert-deftest asd-a-closed-crew-session-is-not-distilled ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (setf (ordo-session-crew a) t)
+    (asd-close a)
+    (should-not distilled)))
+
+(ert-deftest asd-a-closed-session-of-one-turn-is-not-distilled ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 1)
+    ;; The distill prompt is ordo speaking, not the person.
+    (ordo-session-add-entry a '(:type user :text "record it" :distill t))
+    (asd-close a)
+    (should-not distilled)))
+
+(ert-deftest asd-a-closed-session-distilled-before-is-not-distilled-again ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (setf (ordo-session-distilled a) 1.0)
+    (asd-close a)
+    (should-not distilled)))
+
+(ert-deftest asd-waking-a-finished-session-kills-its-buffer-undistilled ()
+  (asd-with-close ((a "/p/" done 1.0))
+    (asd-turns a 2)
+    (let ((buffer (ordo-chat-open a)))
+      (cl-letf (((symbol-function 'ordo-session--resume) #'ignore))
+        (ordo-sessions--wake a))
+      (asd-settle)
+      (should-not (buffer-live-p buffer))
+      (should-not distilled))))
+
+(ert-deftest asd-removing-a-session-kills-its-buffer-undistilled ()
+  (asd-with-close ((a "/p/" done 1.0))
+    (asd-turns a 2)
+    (asd-saved a)
+    (let ((buffer (ordo-chat-open a)))
+      (ordo-sessions--remove a)
+      (asd-settle)
+      (should-not (buffer-live-p buffer))
+      (should-not distilled))))
+
+(ert-deftest asd-a-completed-distill-marks-the-record-whatever-the-answer ()
+  (dolist (answer '(nil t))
+    (asp-with-sessions ((a "/p/" idle 1.0))
+      (asd-with-store
+        (asd-saved a)
+        (let ((asked 0))
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (&rest _) (cl-incf asked) (or (= asked 1) answer))))
+            (ordo-session-distill a)
+            (ordo-session-turn-ended a "end_turn")
+            (ordo-test-wait-until (lambda () (= asked 2)))))
+        (should (numberp (ordo-session-distilled a)))
+        (unless answer
+          ;; Kept, so the mark is on the stored row and outlives Emacs.
+          (should (sqlite-select (ordo-db) "SELECT 1 FROM sessions
+WHERE distilled IS NOT NULL;")))))))
+
+(ert-deftest asd-a-distill-on-close-asks-nothing-and-archives ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (&rest _) (ert-fail "asked"))))
+        (ordo-session-distill a t)
+        (ordo-session-turn-ended a "end_turn")
+        (ordo-test-wait-until (lambda () (file-exists-p (asd-archived a))))))))
+
+(ert-deftest asd-a-failed-distill-marks-nothing ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (asd-with-store
+      (asd-saved a)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (ordo-session-distill a)
+        (ordo-session-turn-ended a "cancelled")
+        (asd-settle))
+      (should-not (ordo-session-distilled a)))))
