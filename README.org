@@ -150,6 +150,13 @@ is configured, ~claude-agent-acp~, which must be on ~PATH~. The other kind of
 agent is a provider of ~:providers~ (see "Configuration"), which ordo runs
 itself.
 
+=nix/agent-acp.nix= is a Home Manager module that installs ~claude-agent-acp~,
+a wrapper that runs the adapter with a Nix-pinned node, and
+~claude-acp-update~, which installs or refreshes the adapter itself with npm.
+ordo has no flake, so import the module from ordo's source, as in
+~imports = [ "${ordoSrc}/nix/agent-acp.nix" ];~. =nix/agent-acp-check.nix= is a
+check for the consumer's flake that builds the wrapper and runs it.
+
 ~M-x ordo-session-new~ starts a session at once and asks nothing. It starts in
 the current buffer's project root, or in its directory when the buffer has no
 project, with the agent and model you started last. Before your first session
@@ -452,6 +459,13 @@ the agent's text. The chat shows a conflict entry, and ~k~ saves your buffer
 over the agent's version, ~t~ reverts the buffer to it, and ~d~ compares the
 two. Nothing waits on the answer, and the entry stays open if the turn is
 cancelled.
+
+Before each prompt, ordo saves the modified buffers that visit files under
+the chat's project, because the agent reads files from disk. A buffer whose
+file changed on disk since you visited it is skipped and named. Set
+~ordo-chat-save-before-prompt~ to nil to send without saving.
+
+The chat's mode line shows the session's cost once the agent reports one.
 
 *** Transcripts and resuming
 
@@ -1096,6 +1110,12 @@ entry points according to the surrounding Emacs configuration, e.g.:
 | ~ordo-reindex-all~ | Rebuild one or more collections (asynchronous when called interactively). |
 | ~ordo-reindex-cancel~ | Cancel an in-progress asynchronous reindex. |
 | ~ordo-freshness~ | Show which collections have drifted from their indexed inputs. |
+
+~(require 'ordo-corpus)~ is the author's own configuration, and a model
+for yours: it points the embedder at a ~llama-server~ on port 8081, enables
+every collection in ~ordo-index-plan~, turns on ~ordo-watch-mode~, and binds
+~C-c i~ to a map of the commands above, with ~n~ and ~o~ searching the
+=vault= and =options= scope presets. ordo never loads it by itself.
 
 The search buffer uses ~TAB~ to expand passages, ~g~ to rerun, ~s~ to change
 scope, and ~RET~ to visit the best-matching source location.

@@ -1030,11 +1030,11 @@ CAPABILITIES are the agent's, as its startup reported them."
                 (achat--select "speed" "Speed" "speed" "fast" '(("fast" . "Fast"))))
           (ordo-session-usage s) '(:used 68000 :size 1000000
                                   :cost (:amount 0.4237 :currency "USD")))
-    (let ((ordo-show-session-id t)
-          (ordo-show-cost-indicator t))
+    (let ((ordo-show-session-id t))
       (ordo-chat--update-header)
+      ;; The cost is the mode line's, not the header's.
       (should (equal (substring-no-properties header-line-format)
-                     " t ➤ Test ➤ Sonnet ➤ High ➤ Plan (+1) ➤ proj ➤ sid-1 ➤ 68k/1m (7%%) ➤ $0.43"))
+                     " t ➤ Test ➤ Sonnet ➤ High ➤ Plan (+1) ➤ proj ➤ sid-1 ➤ 68k/1m (7%%)"))
       ;; Model, thought level, mode and the count open menus on a click.
       (dolist (label '("Sonnet" "High" "Plan" "(+1)"))
         (let ((map (get-text-property (string-search label header-line-format)
@@ -1046,7 +1046,70 @@ CAPABILITIES are the agent's, as its startup reported them."
       ;; While the agent works, the busy frame ends the header.
       (setq ordo-chat--busy-beat 1)
       (ordo-chat--update-header)
-      (should (string-suffix-p "$0.43 ░░  " header-line-format)))))
+      (should (string-suffix-p "(7%%) ░░  " header-line-format)))))
+
+(ert-deftest achat-mode-line-shows-the-cost ()
+  ;; The session's cost has one display, the mode line, and none while the
+  ;; agent has reported none.
+  ;; `format-mode-line' renders nothing in batch, so the segment is checked
+  ;; for its place in the mode line and for its text separately.
+  (ach--with-chat (s b buf)
+    (should (member '(:eval (ordo-chat--mode-line-cost)) mode-line-misc-info))
+    (should-not (ordo-chat--mode-line-cost))
+    (setf (ordo-session-usage s) '(:cost (:amount 0.4237 :currency "USD")))
+    (should (equal (substring-no-properties (ordo-chat--mode-line-cost))
+                   "  Cost: $0.43"))
+    (should-not (boundp 'ordo-show-cost-indicator))
+    (should-not (fboundp 'ordo--cost-indicator))))
+
+(ert-deftest achat-save-project-buffers-saves-only-under-root ()
+  ;; A chat buffer's `default-directory' is one project, and saving every
+  ;; modified buffer would commit unrelated work.  The two files live in
+  ;; different directories, so a check that ignored the root would fail.
+  (let* ((root (make-temp-file "ordo-chat-root-" t))
+         (inside (expand-file-name "inside.txt" root))
+         (outside (make-temp-file "ordo-chat-outside-" nil ".txt" "b\n")))
+    (unwind-protect
+        (progn
+          (write-region "a\n" nil inside)
+          (dolist (f (list inside outside))
+            (with-current-buffer (find-file-noselect f)
+              (goto-char (point-max))
+              (insert "edited\n")))
+          (let ((saved (ordo-chat--save-project-buffers root)))
+            (should (member inside saved))
+            (should-not (member outside saved)))
+          (with-current-buffer (find-file-noselect inside)
+            (should-not (buffer-modified-p)))
+          (with-current-buffer (find-file-noselect outside)
+            (should (buffer-modified-p))))
+      (dolist (f (list inside outside))
+        (when-let* ((b (find-buffer-visiting f)))
+          (with-current-buffer b (set-buffer-modified-p nil))
+          (kill-buffer b)))
+      (delete-directory root t)
+      (delete-file outside))))
+
+(ert-deftest achat-send-saves-the-project-first ()
+  ;; The agent reads from disk, so a prompt is sent after the project's
+  ;; unsaved edits are written, and not when the setting is off.
+  (let* ((root (file-name-as-directory (make-temp-file "ordo-chat-send-" t)))
+         (file (expand-file-name "f.txt" root)))
+    (unwind-protect
+        (dolist (save '(nil t))
+          (write-region "a\n" nil file)
+          (let ((visiting (find-file-noselect file)))
+            (with-current-buffer visiting (insert "edited\n"))
+            (ach--with-chat (s b buf)
+              (setq default-directory root)
+              (goto-char (point-max))
+              (insert "go")
+              (let ((ordo-chat-save-before-prompt save))
+                (ordo-chat-send))
+              (should (eq (buffer-modified-p visiting) (not save))))
+            (with-current-buffer visiting (set-buffer-modified-p nil))
+            (kill-buffer visiting)))
+      (delete-directory root t))))
 
 (ert-deftest achat-heartbeat-follows-status ()
   ;; The busy indicator runs while the session works and stops after.

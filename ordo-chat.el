@@ -2731,14 +2731,14 @@ WHAT names the menu in the tooltip, with COMMAND's key."
   "Return the header without its busy frame.
 As agent-shell's text header (`agent-shell--render-header-model'):
 backend, model, thought level, mode with the count of the other
-options, project, session id, context used and cost, joined by \" ➤ \"."
+options, project, session id and context used, joined by \" ➤ \".
+The cost is the mode line's; see `ordo-chat--mode-line-cost'."
   (let ((model (ordo-chat--model-name))
         (thought-level (ordo-chat--thought-level-name))
         (mode (ordo-chat--mode-name))
         (more (length (ordo-chat--more-config-options)))
         (session-id (ordo-chat--session-id-indicator))
-        (context (ordo--context-usage-indicator))
-        (cost (ordo--cost-indicator)))
+        (context (ordo--context-usage-indicator)))
     (concat
      " "
      ;; The session's title first, so what the pane calls this session and
@@ -2777,8 +2777,7 @@ options, project, session id, context used and cost, joined by \" ➤ \"."
      (if session-id (concat " ➤ " session-id) "")
      (if context
          (concat (if (> (length context) 1) " ➤ " " ") context)
-       "")
-     (if cost (concat " ➤ " cost) ""))))
+       ""))))
 
 (defun ordo-chat--update-header (&optional cache-enabled)
   "Set the header line, as `agent-shell--update-header-and-mode-line'.
@@ -3023,6 +3022,7 @@ steered mid-turn joins it only when the queue sends it, as agent-shell's."
                (substring-no-properties
                 (ordo-chat--expand-truncated-regions
                  (buffer-substring (ordo-chat--input-start) (point-max)))))))
+    (ordo-chat--save-before-prompt)
     (run-hooks 'ordo-chat-before-send-hook)
     (unless busy
       (comint-add-to-input-history text)
@@ -3982,6 +3982,8 @@ the global hook would outlive both."
   (setq-local filter-buffer-substring-function #'ordo-chat--filter-buffer-substring)
   (setq-local beginning-of-defun-function #'ordo--beginning-of-block)
   (setq-local end-of-defun-function #'ordo--end-of-block)
+  (setq-local mode-line-misc-info
+              (append mode-line-misc-info '((:eval (ordo-chat--mode-line-cost)))))
   (ordo-chat-completion--setup)
   ;; The queue outlives the buffer, in the session, but not Emacs.
   (add-hook 'kill-emacs-query-functions #'ordo-chat--queue-confirm-kill-emacs)

@@ -29,6 +29,9 @@
 ;;
 ;; Provides session usage tracking functionality for ordo.
 ;;
+;; It also shows the session's cost in the chat's mode line, and saves
+;; the project's modified buffers before a prompt.
+;;
 ;; In ordo this file only displays usage.  `ordo-session-usage-summary' is
 ;; the one parser of the agent's usage payloads, so agent-shell's two
 ;; parsers (`--save-usage' and `--update-usage-from-notification') and
@@ -68,18 +71,6 @@ Only appears when the ACP server provides usage information."
   :type '(choice (const :tag "Hidden" nil)
                  (const :tag "Bar" t)
                  (const :tag "Detailed" detailed))
-  :group 'ordo)
-
-(defcustom ordo-show-cost-indicator nil
-  "Whether to show the session's cumulative cost in the header.
-
-When non-nil, the header shows the cost reported by the agent, for
-example \"$0.42\", after the context usage indicator.  Only appears
-once the ACP server reports a cost above zero.
-
-Has no effect when `ordo-header-style' is nil or none, since
-the cost is not shown in the mode line."
-  :type 'boolean
   :group 'ordo)
 
 (defun ordo--format-number-compact (num)
@@ -200,20 +191,66 @@ gives \"$0.01\", and no cost gives \"$0.00\"."
                                         1e-9))
                             100.0))))
 
-(defun ordo--cost-indicator ()
-  "Return the session's cumulative cost for the header, or nil.
+(defun ordo-chat--mode-line-cost ()
+  "Return the session's cumulative cost for the mode line, or nil.
+This is the one place the chat shows the cost.  An agent that reports
+no cost leaves the mode line unchanged, and nothing here may signal,
+because it runs during redisplay.
 
-Shown only when `ordo-show-cost-indicator' is non-nil and the
-ACP server has reported a cost above zero, so agents that never
-report cost leave the header unchanged.
-
-For example, a session at 0.4237 USD gives \"$0.42\"."
-  (when-let* ((ordo-show-cost-indicator)
+For example, a session at 0.4237 USD gives \"  Cost: $0.43\"."
+  (when-let* ((ordo-chat--session)
               (usage (ordo--session-usage))
-              ((> (or (map-elt usage :cost-amount) 0) 0)))
-    (propertize (ordo--format-cost usage)
-                'face 'ordo-secondary
-                'help-echo (ordo--format-usage usage))))
+              ((numberp (map-elt usage :cost-amount))))
+    (concat "  " (propertize (concat "Cost: " (ordo--format-cost usage))
+                             'face 'ordo-secondary
+                             'help-echo (ordo--format-usage usage)))))
+
+;;; Saving the project before a prompt
+
+(defcustom ordo-chat-save-before-prompt t
+  "When non-nil, save modified project buffers before each prompt.
+The agent reads files from disk, so without this it cannot see edits
+you have not saved.  With it, every prompt writes your unsaved work,
+which mixes your edits with the agent's in file history.  A save also
+runs `before-save-hook', so a formatter there reformats a file you may
+be midway through editing in another window."
+  :type 'boolean
+  :group 'ordo)
+
+(defun ordo-chat--save-project-buffers (root)
+  "Save modified file-visiting buffers under ROOT.  Return the paths saved.
+A buffer whose file changed on disk since it was visited is skipped and
+named, because `basic-save-buffer' would ask whether to overwrite it:
+yes clobbers the agent's edit and no aborts the prompt.  Each save that
+fails becomes a message, so one unwritable file cannot stop the prompt."
+  (let ((root (file-name-as-directory (expand-file-name root)))
+        saved stale)
+    (dolist (buf (buffer-list))
+      (with-current-buffer buf
+        (when (and buffer-file-name
+                   (buffer-modified-p)
+                   (string-prefix-p root (expand-file-name buffer-file-name)))
+          (if (not (verify-visited-file-modtime))
+              (push buffer-file-name stale)
+            (when (with-demoted-errors "ordo-chat: could not save buffer: %S"
+                    (save-buffer)
+                    t)
+              (push buffer-file-name saved))))))
+    (when stale
+      (message "ordo-chat: not saving %d buffer(s) whose file changed on disk: %s"
+               (length stale)
+               (mapconcat #'file-name-nondirectory (nreverse stale) ", ")))
+    (nreverse saved)))
+
+(defun ordo-chat--save-before-prompt ()
+  "Save the chat's project buffers, if `ordo-chat-save-before-prompt' says so.
+The chat buffer runs in its session's project, so `default-directory'
+is the root to save under.  The save is a cost the user accepted, so it
+is announced."
+  (when ordo-chat-save-before-prompt
+    (when-let* ((saved (ordo-chat--save-project-buffers default-directory)))
+      (message "ordo-chat: saved %d modified buffer(s) before prompting"
+               (length saved)))))
 
 (defun ordo--context-usage-face (percentage)
   "Return the face for context usage at PERCENTAGE.
