@@ -6,8 +6,7 @@
 ;; a directory that exists on no host here, and ordo-index.el treats a missing
 ;; directory as an ordinary reported skip -- so that collection indexed nothing
 ;; and said nothing.  docs/design/ is deliberately exempt: those are dated
-;; records, and 2026-08-29-design.md is ABOUT a hardcoded-path bug, so rewriting
-;; it would destroy the evidence.
+;; records, and rewriting one would change what it records.
 ;;
 ;; The rest of docs/ IS scanned, which it was not when that sentence was first
 ;; written -- the comment claimed docs/design/ was the exemption while the scan
@@ -36,9 +35,7 @@
 than using it, and so must contain the literal string on purpose.")
 
 (defconst aem-exempt-directory "docs/design/"
-  "Directory exempt from the scan: dated records, not live documentation.
-`docs/design/2026-08-29-design.md' is ABOUT a hardcoded-path bug, so
-rewriting it would destroy the evidence it exists to preserve.")
+  "Directory exempt from the scan: dated records, not live documentation.")
 
 (ert-deftest aem-no-stale-distribution-name ()
   "Live code, docs, tests and fixtures say emanix."

@@ -18,10 +18,9 @@ fail=0
 
 # `-Q' skips the init file, which is where `package-initialize' normally
 # runs, so a suite's dependencies have to be reachable without it.  Locally
-# they are (Nix puts them on the default load-path); on a bare runner they
-# are installed into `package-user-dir', so initialise it explicitly -- a
-# no-op where no elpa directory exists, and what makes CI work where one
-# does.
+# they are (Nix puts them on the default load-path); elsewhere they are
+# installed into `package-user-dir', so initialise it explicitly -- a no-op
+# where no elpa directory exists.
 emacs_args=(-Q -batch -L . --eval "(progn (require 'package) (package-initialize))")
 
 # No suite may reach the operator's real database. `ordo-db-directory'
@@ -128,10 +127,9 @@ done
 # not otherwise distinguishable from the shell's own exit status alone.
 echo "---"
 for f in "${unisolated[@]}"; do echo "unisolated suite: $f"; done
-# Locally a skip is a choice (no vec0 installed); in CI it means the suites
-# that cover the index, search and tool surfaces did not run while the job
-# went green. ORDO_REQUIRE_VEC0=1, which CI sets, turns any skip into a
-# failure.
+# A skip means the suites that cover the index, search and tool surfaces
+# did not run while the run still passed. ORDO_REQUIRE_VEC0=1 turns any skip
+# into a failure, for a run that must cover them.
 if [ "${ORDO_REQUIRE_VEC0:-}" = 1 ] && [ "$skipped" -gt 0 ]; then
   echo "ORDO_REQUIRE_VEC0=1 and ${skipped} suite(s) skipped" >&2
   fail=1

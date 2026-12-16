@@ -16,13 +16,13 @@ live documents listed below and historical records.
   into ordo.
 - [`mcp.md`](mcp.md) — local stdio MCP configuration, the five read-only tools,
   source preview workflow, and the retrieved-data trust boundary.
-- [`drift/`](drift/) — dated reports that compare these documents with the
-  code.
+- [`2026-11-29-next-steps.md`](2026-11-29-next-steps.md) — the status table
+  of what is done and what is next.
 
-## Historical design records
+## Design records
 
-The dated files under `design/` and the dated `2026-*` files directly in this
-directory record decisions, plans and first-test notes at the time they were
-written. They are intentionally not rewritten to match today's implementation:
-some describe the former prose-answer surface or rejected alternatives. Use
-`README.org` and `mcp.md` for current behavior.
+The dated files under `design/` are the designs a source file or the README
+cites for why the code is the way it is. They record decisions at the time
+they were written and are not rewritten to match today's implementation. Use
+`README.org` and `mcp.md` for current behavior. Executed plans and other dated
+records were deleted; git history keeps them.

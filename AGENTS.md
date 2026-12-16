@@ -19,7 +19,7 @@ Agent Client Protocol; and a crew work queue for several sessions.
 | Sessions | `ordo-acp*.el`, `ordo-native*.el`, `ordo-session*.el`, `ordo-chat-queue.el`, `ordo-chat-permission.el`, `ordo-chat-elicit.el`, `nix/agent-acp*.nix` |
 | Chat | `ordo-chat*.el` (the rest), `ordo-shell.el`, `ordo-ui.el`, `ordo-markdown.el`, `ordo-faces.el`, `ordo-styles.el` |
 | Crew | `ordo-crew*.el`, `crew/briefs/`, `docs/crew-design.md` |
-| Documentation index | `docs/README.md`, `docs/drift/` |
+| Documentation index | `docs/README.md` |
 
 ## Local contracts
 
