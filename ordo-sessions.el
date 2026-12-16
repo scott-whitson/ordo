@@ -754,21 +754,49 @@ being distilled.  A distill prompt is ordo's turn, so it does not count."
                         (ordo-session-entries session))
            2)))
 
+(defcustom ordo-session-distill-ask-above 3
+  "Ask before distilling when one command closes more sessions than this.
+Each distill spends an agent turn, and a command that kills many buffers
+at once rarely means them all as finished conversations.  Up to this
+many closes distill without a question; more ask once for all of them.
+nil never asks."
+  :type '(choice (const :tag "Never ask" nil) natnum)
+  :group 'ordo)
+
+(defvar ordo-sessions--closed nil
+  "Sessions closed by the running command and due a distill, newest first.")
+
 (defun ordo-sessions--distill-on-close ()
   "For a chat buffer's `kill-buffer-hook': distill a session the person closed.
 Only a kill made while a command runs is the person's: one from a timer
-or a program, with `this-command' nil, is not a close."
+or a program, with `this-command' nil, is not a close.  The session
+joins the command's batch, which a timer the first close arms takes
+once the command is over, whether it finished or signalled."
   (when-let* ((session ordo-chat--session)
               (this-command)
               ((ordo-sessions--distill-due-p session)))
-    (run-at-time 0 nil #'ordo-sessions--distill-closed session)))
+    (unless ordo-sessions--closed
+      (run-at-time 0 nil #'ordo-sessions--distill-batch))
+    (push session ordo-sessions--closed)))
+
+(defun ordo-sessions--distill-batch ()
+  "Distill the sessions the last command closed, asking first for many.
+See `ordo-session-distill-ask-above'."
+  (let* ((sessions (nreverse ordo-sessions--closed))
+         (n (length sessions)))
+    (setq ordo-sessions--closed nil)
+    (when (or (null ordo-session-distill-ask-above)
+              (<= n ordo-session-distill-ask-above)
+              (y-or-n-p (format "Distill %d closed sessions? " n)))
+      (mapc #'ordo-sessions--distill-closed sessions))))
 
 (defun ordo-sessions--distill-closed (session)
   "Distill SESSION, which the person closed.
-A refusal, such as a busy session's, is reported, not signalled."
+A refusal, such as a busy session's, is reported, not signalled, so
+one session's failure leaves the rest of a batch to distill."
   (condition-case err
       (ordo-session-distill session t)
-    (user-error (message "Session %s closed without a distill: %s"
+    (error (message "Session %s closed without a distill: %s"
                          (ordo-session-title session) (error-message-string err)))))
 
 (defun ordo-sessions--watch-close ()

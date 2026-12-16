@@ -251,7 +251,10 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   never a crew lane's session or one a distill has already completed for,
   whatever its archive answer was. A completed distill is stored on the
   session's row, so it survives a restart. ordo's own buffer kills, when it
-  resumes, deletes or archives a session, distill nothing.
+  resumes, deletes or archives a session, distill nothing, and neither does a
+  kill from a timer or a program. When one command closes more than
+  ~ordo-session-distill-ask-above~ (3) such sessions, ordo asks once whether
+  to distill them all; nil never asks.
 - ~k~ ends the session at point, after you confirm.
 - ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
   transcripts the pane does not list yet.

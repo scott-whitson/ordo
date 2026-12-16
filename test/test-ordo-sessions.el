@@ -1480,3 +1480,71 @@ WHERE distilled IS NOT NULL;")))))))
     (asd-settle)
     (should-not (ordo-chat-buffer a))
     (should-not distilled)))
+
+;;; Closing many sessions in one command
+
+(defun asd-close-together (sessions)
+  "Kill the chat buffers of SESSIONS within one command, then let it end."
+  (let ((buffers (mapcar #'ordo-chat-open sessions))
+        (this-command 'kill-some-buffers))
+    (mapc #'kill-buffer buffers))
+  (asd-settle))
+
+(defmacro asd-with-batch (n answer &rest body)
+  "Run BODY over N sessions of two turns each, the question answered ANSWER.
+`sessions' holds them, `asked' the questions asked, `distilled' as for
+`asd-with-close'."
+  (declare (indent 2))
+  `(asd-with-close ()
+     (let* ((sessions (cl-loop for i below ,n
+                               collect (let ((s (ordo-session-create
+                                                 backend "/p/" (format "s%d" i))))
+                                         (setf (ordo-session-status s) 'idle)
+                                         (asd-turns s 2)
+                                         s)))
+            asked)
+       (cl-letf (((symbol-function 'y-or-n-p)
+                  (lambda (prompt) (push prompt asked) ,answer)))
+         ,@body))))
+
+(ert-deftest asd-three-closes-in-one-command-distill-without-asking ()
+  (asd-with-batch 3 nil
+    (asd-close-together sessions)
+    (should-not asked)
+    (should (= 3 (length distilled)))))
+
+(ert-deftest asd-four-closes-in-one-command-ask-once ()
+  (asd-with-batch 4 t
+    (asd-close-together sessions)
+    (should (equal asked '("Distill 4 closed sessions? ")))
+    (should (= 4 (length distilled)))
+    (should (cl-every (lambda (d) (eq (cadr d) t)) distilled))))
+
+(ert-deftest asd-a-no-to-the-batch-question-distills-none ()
+  (asd-with-batch 4 nil
+    (asd-close-together sessions)
+    (should (= 1 (length asked)))
+    (should-not distilled)))
+
+(ert-deftest asd-ineligible-closes-are-not-counted-in-the-batch ()
+  (asd-with-batch 3 t
+    (let ((crew (ordo-session-create backend "/p/" "crew"))
+          (short (ordo-session-create backend "/p/" "short"))
+          (resumed (ordo-session-create backend "/p/" "resumed")))
+      (setf (ordo-session-crew crew) t)
+      (asd-turns crew 2)
+      (asd-turns short 1)
+      (asd-turns resumed 2)
+      (let ((buffer (ordo-chat-open resumed)))
+        (let ((this-command 'kill-some-buffers))
+          (let ((ordo-session--internal-kill t)) (kill-buffer buffer))
+          (asd-close-together (append sessions (list crew short))))))
+    (should-not asked)
+    (should (= 3 (length distilled)))))
+
+(ert-deftest asd-the-batch-question-can-be-turned-off ()
+  (let ((ordo-session-distill-ask-above nil))
+    (asd-with-batch 5 nil
+      (asd-close-together sessions)
+      (should-not asked)
+      (should (= 5 (length distilled))))))
