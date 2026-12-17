@@ -1,8 +1,11 @@
 # ordo next steps (2026-11-29)
 
+This is a dated record. Its status table was last updated on 2026-12-12 and
+is not kept current; the package README describes current behavior.
+
 This is the plan for making ordo the place where the agentic workflows on rafik
-and whistle meet. The evidence behind it is in
-[`2026-11-29-review-findings.md`](2026-11-29-review-findings.md).
+and whistle meet. The evidence behind it was in `2026-11-29-review-findings.md`,
+which was deleted; git history keeps it.
 
 ## Status (2026-12-12)
 
@@ -13,11 +16,11 @@ and whistle meet. The evidence behind it is in
 | 2: make the contract explicit | Done | `e119ea2`, config file in `ordo-config.el` |
 | 3: make CI prove it | Done, but the job has been red since `4e50c3e` for three reasons: the byte-compile gate on a bundled transient older than the declared 0.13.5, the checkdoc pass over the whole package, and six `achat-perm-*` tests | `0d56b96`, `1078862` |
 | 4: the read path (option B) | Done, except the whistle latency measurement | `db10404`; unit in `~/dotfiles/home/scott/default.nix` |
-| 5: merge the crew | Done and merged to `main`; first manual test in `docs/2026-12-01-crew-first-test.md` | `feat/crew` |
+| 5: merge the crew | Done and merged to `main` | `feat/crew` |
 | 6: per-host index, serving | Serving settled (llama.cpp on rafik); per-host plan not started | `046bc00`, `2a64959` |
 | 7: one registry in dotfiles | Not started | |
 | 8: deletions and structure | Not started | |
-| Sessions, steps 1 to 3 (agent sessions in ordo: ACP backend, chat buffer, sessions pane, file conflicts) | Done and merged to `main`. Step 4 (self-improvement) done on `feat/self-improvement`; first manual test in `docs/2026-11-30-self-improvement-first-test.md`. Step 5 (the crew) done on `feat/crew`; step 6 (removals) done 2026-12-05: agent-shell, acp.el, shell-maker, pi-acp and their glue removed from emanix and dotfiles | `feat/sessions`, `feat/self-improvement` |
+| Sessions, steps 1 to 3 (agent sessions in ordo: ACP backend, chat buffer, sessions pane, file conflicts) | Done and merged to `main`. Step 4 (self-improvement) done on `feat/self-improvement`. Step 5 (the crew) done on `feat/crew`; step 6 (removals) done 2026-12-05: agent-shell, acp.el, shell-maker, pi-acp and their glue removed from emanix and dotfiles | `feat/sessions`, `feat/self-improvement` |
 | Native loop, part 1 (providers, the native backend, tools, resume, compaction, native crew members) | Done and merged at `bbb1690`, live-tested on Gonk | `docs/design/2026-12-10-native-loop-port.md` |
 | Native loop, part 2 (MCP tools, unidex recall and remembering) | Built 2026-12-11 at `6630f25`; unidex needs `:trust t` in the config, and the serving daemon needs `~/.local/bin` on its PATH | `docs/design/2026-12-11-native-loop-part-2-mcp.md` |
 
@@ -274,7 +277,7 @@ option C is ever needed, and the unit on whistle itself.
 
 ### Phase 5: merge agent-shell-crew into ordo (decision 2)
 
-Superseded by `docs/superpowers/plans/2026-12-01-ordo-crew.md`, which moved the
+Superseded by the 2026-12-01 ordo-crew plan (deleted; git history keeps it), which moved the
 crew onto ordo sessions instead of declaring an agent-shell dependency (so step 8
 no longer applies). Steps 5 and 6 stay open; see the follow-up below.
 

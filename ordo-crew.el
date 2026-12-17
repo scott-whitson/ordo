@@ -1204,9 +1204,9 @@ lose."
 (defun ordo-crew--maybe-refresh (session)
   "Give SESSION's member a new session if it is due one and nothing blocks it.
 The new session gets the brief and, through `ordo-crew--intro', the
-items the member still owns with their checkpoints: Pi's reset to a
-handoff note.  Nudges SESSION was holding move to the new session.  When
-something blocks it, it stays due and the next turn end tries again.
+items the member still owns with their checkpoints.  Nudges SESSION was
+holding move to the new session.  When something blocks it, it stays
+due and the next turn end tries again.
 Returns the new session, or nil."
   (when-let* (((ordo-crew--get session :refresh))
               ((ordo-crew--live-p session))

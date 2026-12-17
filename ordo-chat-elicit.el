@@ -20,26 +20,14 @@
 ;; own field, the typed text in its `_custom' companion, and both may be
 ;; present.  A question without options is read by its type.
 ;;
-;; A question with choices does not always arrive as an elicitation.
-;; pi's `select' reaches a client over `session/request_permission', with
-;; one option per choice and every one of them `allow_once': there is
-;; nothing to permit, so nothing is refused, and rendering that as the
-;; allow/reject decision menu would be wrong.  Such a request is a
-;; question here, asked in the same numbered prompt, and the reply names
-;; the chosen row's own option id.  Its free-text half is pi's own last
-;; choice ("N. Type something."): taking it makes pi ask an
-;; `elicitation/create' of its own, which this file answers like any
-;; other question.
-;;
 ;; Quitting a prompt with C-g cancels the elicitation.  C-c C-d inside the
 ;; prompt defers the whole form, leaving a one-line reminder under the
 ;; card naming C-c C-e (`ordo-chat-elicit-answer'), which reopens it.
 ;; Answering every question with nothing replies `decline'.  A session
 ;; that ends drops its questions.
 ;;
-;; `ordo-chat-permission-mode' never opens its menu for a question: a
-;; request whose options are a question's choices is not queued for it.
-;; A real permission request is untouched by this file.
+;; `ordo-chat-permission-mode' answers permission requests; it reuses
+;; this file's queue and reminder helpers.
 
 ;;; Code:
 
@@ -58,14 +46,9 @@
 
 (cl-defstruct (ordo-chat-elicit--item
                (:constructor ordo-chat-elicit--item-make (session entry)))
-  "A question: SESSION's ENTRY, an elicitation or a question-shaped permission.
+  "A queued request: SESSION's ENTRY, an elicitation or a permission request.
 OVERLAY is the reminder of a deferred question."
   session entry overlay)
-
-(defconst ordo-chat-elicit--choice-field "_choice"
-  "The field a question-shaped permission's answer is folded into.
-Its value is the chosen option's own id, which the permission reply
-carries.  The name is local to this file: a permission sends no content.")
 
 (defvar ordo-chat-elicit--queue nil
   "The questions waiting for an answer, oldest first.")
@@ -111,48 +94,6 @@ CUSTOM is the name of its free-text companion field, or nil."
           :title (plist-get schema :title)
           :description (plist-get schema :description)
           :options (ordo-chat-elicit--options schema))))
-
-(defun ordo-chat-elicit--choices-p (options)
-  "Return non-nil when OPTIONS are a question's choices, not a permission's.
-A permission request offers a reject variant, because there is something
-to refuse.  A question's choices are all the same allow-once kind,
-because there is nothing to permit: that is how pi's `select' reaches a
-client over the permission channel."
-  (let ((kinds (delq nil (mapcar (lambda (option) (plist-get option :kind))
-                                 (append options nil)))))
-    (and kinds (seq-every-p (lambda (kind) (equal kind "allow_once")) kinds))))
-
-(defun ordo-chat-elicit--permission-question (entry)
-  "Return permission ENTRY, a question with choices, as a question.
-Its rows are pi's own option names, which pi already numbers, and each
-row's value is that option's id, so the reply names the row the person
-picked rather than the first of its kind."
-  (let ((tool (plist-get entry :toolCall)))
-    (list :name ordo-chat-elicit--choice-field
-          :custom nil
-          :type "string"
-          :multi nil
-          :title (or (plist-get tool :title) (plist-get entry :title) "Question")
-          :description nil
-          :options (mapcar (lambda (option)
-                             (list :value (plist-get option :optionId)
-                                   :title (plist-get option :name)
-                                   :description nil))
-                           (append (plist-get entry :options) nil)))))
-
-(defun ordo-chat-elicit--entry-questions (entry)
-  "Return ENTRY's questions: a schema's, or a question-shaped permission's."
-  (if (eq (plist-get entry :type) 'permission)
-      (list (ordo-chat-elicit--permission-question entry))
-    (ordo-chat-elicit--questions (plist-get entry :schema))))
-
-(defun ordo-chat-elicit--question-entry-p (entry)
-  "Return non-nil when ENTRY is a question to be asked in a prompt.
-Every elicitation is; a permission request is when its options are a
-question's choices."
-  (or (eq (plist-get entry :type) 'elicitation)
-      (and (eq (plist-get entry :type) 'permission)
-           (ordo-chat-elicit--choices-p (plist-get entry :options)))))
 
 (defun ordo-chat-elicit--questions (schema)
   "Return SCHEMA's questions in field order.
@@ -344,27 +285,6 @@ question is left unanswered or its type is unsupported."
         (lambda () (read-string (ordo-chat-elicit--prompt-text question message " (yes/no)"))))))
      (t nil))))
 
-(defun ordo-chat-elicit--answer-permission (session entry entries)
-  "Answer SESSION's permission ENTRY with ENTRIES, the prompt's answer.
-ENTRIES holds the chosen row's option id under
-`ordo-chat-elicit--choice-field', or nothing when the person gave no
-choice.  A question's choices all carry one kind, so the permission path
--- which answers by kind -- cannot tell them apart; the request is
-narrowed to the chosen option for that reply, and to none of them when
-there is no choice, which the path sends as `cancelled'.  The reply on
-the wire is the one the path already builds."
-  (let* ((id (cdr (assq ordo-chat-elicit--choice-field entries)))
-         (option (cl-find id (append (plist-get entry :options) nil)
-                          :test #'equal
-                          :key (lambda (o) (plist-get o :optionId))))
-         (head (car (ordo-session-permissions session))))
-    (when (and head (eql (plist-get head :entry-id) (plist-get entry :id)))
-      (setcar (ordo-session-permissions session)
-              (plist-put (copy-sequence head) :request
-                         (plist-put (copy-sequence (plist-get head :request))
-                                    :options (and option (list option)))))
-      (ordo-session-answer session 'allow))))
-
 (defun ordo-chat-elicit--answer-elicitation (session entry action content)
   "Answer SESSION's elicitation ENTRY with ACTION and CONTENT.
 Only while ENTRY is still the head of SESSION's elicitations: a prompt
@@ -376,37 +296,26 @@ answer must not go to the question asked after it."
 
 (defun ordo-chat-elicit--prompt (item)
   "Prompt for ITEM's questions and answer its session.
-An elicitation's questions come from its schema and are answered over the
-elicitation channel.  A permission request that is a question with
-choices is answered over the permission channel, with the picked row's
-own option id.  Quitting a prompt, or an error while reading one,
-cancels the ask, so its request never stays held.  Deferring returns
-non-nil so the caller leaves a reminder.  Leaving every question empty
-declines an elicitation, and cancels a question-shaped permission: the
-agent hears that no choice was made, which is what pi's own dismissal
-means."
+The questions come from the elicitation's schema.  Quitting a prompt, or
+an error while reading one, cancels the elicitation, so its request never
+stays held.  Deferring returns non-nil so the caller leaves a reminder.
+Leaving every question empty declines the elicitation."
   (let ((session (ordo-chat-elicit--item-session item))
-        (entry (ordo-chat-elicit--item-entry item))
-        (permission (eq (plist-get (ordo-chat-elicit--item-entry item) :type)
-                        'permission)))
+        (entry (ordo-chat-elicit--item-entry item)))
     (catch ordo-chat-elicit--prompt-tag
       (condition-case nil
-          (let* ((questions (ordo-chat-elicit--entry-questions entry))
+          (let* ((questions (ordo-chat-elicit--questions (plist-get entry :schema)))
                  (message (and (= 1 (length questions)) (plist-get entry :message)))
                  (entries nil))
             (dolist (question questions)
               (setq entries (append entries (ordo-chat-elicit--ask question message))))
-            (if permission
-                (ordo-chat-elicit--answer-permission session entry entries)
-              (if entries
-                  (ordo-chat-elicit--answer-elicitation
-                   session entry "accept" (ordo-chat-elicit--plist entries))
-                (ordo-chat-elicit--answer-elicitation session entry "decline" nil)))
+            (if entries
+                (ordo-chat-elicit--answer-elicitation
+                 session entry "accept" (ordo-chat-elicit--plist entries))
+              (ordo-chat-elicit--answer-elicitation session entry "decline" nil))
             nil)
         ((quit error)
-         (if permission
-             (ordo-chat-elicit--answer-permission session entry nil)
-           (ordo-chat-elicit--answer-elicitation session entry "cancel" nil))
+         (ordo-chat-elicit--answer-elicitation session entry "cancel" nil)
          nil)))))
 
 ;;;; Keeping a queue in step
@@ -470,15 +379,16 @@ A deferred item, which has a reminder, waits for its own key."
 (defun ordo-chat-elicit--on-event (session event entry)
   "Keep the queue in step with SESSION's EVENT on ENTRY."
   (ordo-chat-elicit--track 'ordo-chat-elicit--queue session event entry
-                           (ordo-chat-elicit--question-entry-p entry)
+                           (eq (plist-get entry :type) 'elicitation)
                            #'ordo-chat-elicit--schedule #'ordo-chat-elicit--remind))
 
 ;;;; Reminders
 
 (defun ordo-chat-elicit--card-end (item)
   "Return where ITEM's card ends in its chat buffer, which is current.
-A permission request, question-shaped or not, is drawn on its card slot,
-so its reminder is attached there; see `ordo-chat--draw-permission-card'."
+A permission request, queued by `ordo-chat-permission', is drawn on its
+card slot, so its reminder is attached there; see
+`ordo-chat--draw-permission-card'."
   (let* ((entry (ordo-chat-elicit--item-entry item))
          (tool (plist-get entry :toolCall))
          (suffix (if (eq (plist-get entry :type) 'permission)
@@ -553,12 +463,8 @@ later question is not deadlocked behind it."
 ;;;; Commands
 
 (defun ordo-chat-elicit--pending-p (session)
-  "Return non-nil when SESSION has a question waiting for an answer.
-That is a pending elicitation, or a permission request whose options are
-a question's choices."
-  (or (car (ordo-session-elicitations session))
-      (when-let* ((head (car (ordo-session-permissions session))))
-        (ordo-chat-elicit--choices-p (plist-get head :options)))))
+  "Return non-nil when SESSION has an elicitation waiting for an answer."
+  (car (ordo-session-elicitations session)))
 
 (defun ordo-chat-elicit--item-for (session)
   "Return the queued question of SESSION, making one from its head."
@@ -569,18 +475,10 @@ a question's choices."
         (ordo-chat-elicit--item-make
          session
          (seq-find (lambda (entry) (eql (plist-get entry :id) (plist-get head :entry-id)))
-                   (ordo-session-entries session))))
-      (let ((permission (car (ordo-session-permissions session))))
-        (when (and permission
-                   (ordo-chat-elicit--choices-p (plist-get permission :options)))
-          (let ((entry (seq-find (lambda (e) (eql (plist-get e :id)
-                                                 (plist-get permission :entry-id)))
-                                 (ordo-session-entries session))))
-            (when entry (ordo-chat-elicit--item-make session entry)))))))
+                   (ordo-session-entries session))))))
 
 (defun ordo-chat-elicit-answer ()
-  "Answer this chat buffer's pending question in the minibuffer.
-A question that travelled as a permission request is asked the same way."
+  "Answer this chat buffer's pending question in the minibuffer."
   (interactive)
   (unless (ordo-chat-elicit--pending-p ordo-chat--session)
     (user-error "No question is pending"))

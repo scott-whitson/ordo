@@ -49,7 +49,7 @@ Each element is a plist (:name STRING :command STRING :args (STRING...)
 :env ((NAME . VALUE)...) :trust BOOL).  The default gives the agent
 ordo's own search tools; `ordo' must be on PATH.
 
-A Claude or pi session hands the list to its agent, which starts the
+A Claude session hands the list to its agent, which starts the
 servers; a native session starts them itself (ordo-native-mcp.el).  A
 server marked `:trust t' has its tools run without asking in every mode,
 ask included, so only a server whose tools write to something of the

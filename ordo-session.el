@@ -918,7 +918,7 @@ storage is appended to, and so has that line rewritten in place."
 ;;
 ;; A title starts as the project directory's name and changes when the
 ;; agent names the session, which is ACP's `session_info_update': Claude
-;; sends one, and pi sends one only once `/name' has been used.  A
+;; sends one, but an agent may never name the session at all.  A
 ;; session nothing names is therefore called after its directory, and
 ;; every session of one project shares that name, which says nothing in
 ;; the pane.  The first prompt names it instead, unless the title is
@@ -970,7 +970,7 @@ A prompt that is blank, or nothing but markers, gives nil."
 (defun ordo-session--name-from-prompt (session event entry)
   "Hook function: name SESSION after its first prompt, when nothing else has.
 The title starts as the project directory's name and stays that until an
-agent names the session, which pi does only when asked to.  A session
+agent names the session, which an agent may never do.  A session
 nothing names is called after its directory, so every session of one
 project shares a name and the pane says nothing.  This takes the prompt
 instead.  Three things leave the title alone: a title that is not the

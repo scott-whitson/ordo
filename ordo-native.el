@@ -114,11 +114,11 @@ output.  When a stored belief turns out to be wrong, reject it with
   "The memory section of a native session's system message.
 It is there when unidex is a configured MCP server, and %s is the path
 of the session's transcript, which is the evidence a claim cites.  It
-follows pi's unidex skill, cut to what a native session does.")
+tells the model when to recall, remember and reject, and what not to
+record.")
 
 (defconst ordo-native--recall-limit 6
-  "How many beliefs a native session is given at its start.
-It is what pi's unidex extension recalls.")
+  "How many beliefs a native session is given at its start.")
 
 (defconst ordo-native--note-limit 2
   "How many beliefs a native session is given before a prompt.")
@@ -375,9 +375,8 @@ once per session."
 (defun ordo-native--recall-start (s)
   "Give session S's system message the beliefs unidex holds for its project.
 It runs once, before the first request of a start or a resume, and asks
-with the project directory's name, as pi's unidex extension does.  A
-session with no unidex server, and one whose recall fails or times out,
-simply has no such section."
+with the project directory's name.  A session with no unidex server,
+and one whose recall fails or times out, simply has no such section."
   (unless (ordo-native--state s :recalled)
     (ordo-native--put s :recalled t)
     (when-let* ((text (ordo-native--recall

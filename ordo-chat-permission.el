@@ -9,12 +9,7 @@
 ;;
 ;; With `ordo-chat-permission-mode' on, the permission requests of every
 ;; session join one queue, oldest first, and a chat buffer draws its
-;; permission card without buttons.  A request whose options are all the
-;; same allow-once kind is a question with choices, not a permission:
-;; pi's `select' arrives this way, and `ordo-chat-elicit-mode' asks
-;; those in its numbered prompt.  They never reach this queue, because
-;; the menu's answer -- by kind -- could only ever pick the first choice.
-;; When the selected window shows a
+;; permission card without buttons.  When the selected window shows a
 ;; requesting session's chat buffer, `ordo-chat-permission-menu' opens for
 ;; that request: y allows once, ! always, n rejects and cancels the turn,
 ;; v shows the diff and q defers.  The menu never opens for, nor selects,
@@ -73,13 +68,10 @@ upkeep are the ones `ordo-chat-elicit' keeps for questions.")
          (plist-get (ordo-chat-elicit--item-entry item) :id))))
 
 (defun ordo-chat-permission--on-event (session event entry)
-  "Keep the queue in step with SESSION's EVENT on ENTRY.
-A question with choices is left to `ordo-chat-elicit': answering it by
-kind would pick its first option whatever the person chose."
+  "Keep the queue in step with SESSION's EVENT on ENTRY."
   (ordo-chat-elicit--track
    'ordo-chat-permission--queue session event entry
-   (and (eq (plist-get entry :type) 'permission)
-        (not (ordo-chat-elicit--choices-p (plist-get entry :options))))
+   (eq (plist-get entry :type) 'permission)
    #'ordo-chat-permission--schedule #'ordo-chat-permission--remind))
 
 (defun ordo-chat-permission--remind (item)

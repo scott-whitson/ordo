@@ -3,7 +3,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;; Commentary:
 
-;; A Claude or pi session gets its outside tools from the agent program's
+;; A Claude session gets its outside tools from the agent program's
 ;; own MCP client.  A native session runs no agent program, so ordo is
 ;; the client: this file starts each server of `ordo-session-mcp-servers'
 ;; over stdio, lists its tools, and calls one when the model asks.
@@ -15,7 +15,7 @@
 ;; 2's non-goals).
 ;;
 ;; A tool is offered to the model as `mcp__<server>__<tool>', the name
-;; Claude Code and pi use, so instructions and habits carry over.  A
+;; Claude Code uses, so instructions and habits carry over.  A
 ;; character a provider may refuse is replaced, and a name longer than
 ;; `ordo-native-mcp--name-max' is cut and marked with a hash of what it
 ;; was; each offered name maps back to the server's own tool name.

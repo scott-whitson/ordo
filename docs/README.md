@@ -16,8 +16,6 @@ live documents listed below and historical records.
   into ordo.
 - [`mcp.md`](mcp.md) — local stdio MCP configuration, the five read-only tools,
   source preview workflow, and the retrieved-data trust boundary.
-- [`2026-11-29-next-steps.md`](2026-11-29-next-steps.md) — the status table
-  of what is done and what is next.
 
 ## Design records
 
@@ -26,3 +24,9 @@ cites for why the code is the way it is. They record decisions at the time
 they were written and are not rewritten to match today's implementation. Use
 `README.org` and `mcp.md` for current behavior. Executed plans and other dated
 records were deleted; git history keeps them.
+
+## Dated records
+
+- [`2026-11-29-next-steps.md`](2026-11-29-next-steps.md) — the phase plan
+  from 2026-11-29 and its status table as of 2026-12-12. It is not kept
+  current.
