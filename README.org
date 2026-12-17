@@ -153,7 +153,10 @@ itself.
 =nix/agent-acp.nix= is a Home Manager module that installs ~claude-agent-acp~,
 a wrapper that runs the adapter with a Nix-pinned node, and
 ~claude-acp-update~, which installs or refreshes the adapter itself with npm.
-ordo has no flake, so import the module from ordo's source, as in
+The adapter goes under =$XDG_DATA_HOME/claude-agent-acp= (else
+=~/.local/share/claude-agent-acp=), so run ~claude-acp-update~ once per host.
+Until then the wrapper exits with an error that names that command. The module
+has no options. ordo has no flake, so import the module from ordo's source, as in
 ~imports = [ "${ordoSrc}/nix/agent-acp.nix" ];~. =nix/agent-acp-check.nix= is a
 check for the consumer's flake that builds the wrapper and runs it.
 
@@ -560,9 +563,8 @@ does not leave finished work sitting in an owner's pending list to be redone.
 
 It is optional and needs no agent-shell: ordo's core loads without it. Load it
 with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick
-roles. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew,
-~ordo-crew-decide~ answers a parked item, and ~w~ in the crew list groups it by
-piece of work to show what got done. A past member opened from the sessions pane resumes as an ordinary
+roles. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew, and
+~ordo-crew-decide~ answers a parked item. A past member opened from the sessions pane resumes as an ordinary
 session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in
 ~crew/briefs/~.
@@ -678,6 +680,37 @@ one item to review that file, or the ~HISTORY.md~ beside the lead's own brief
 file when it has one. The item is created when the lead starts and by
 ~ordo-crew-watch-mode~ while it runs. The lead records a verdict per rule and
 parks proposed changes on you; it never edits a brief itself.
+
+*** The crew list
+
+~ordo-crew-list~ groups the open items by member. Each member has one row per
+open item it owns, or one row with no item when it owns none, with its session
+status beside it. The items you own come last, and an item owned by a name that
+is no longer a member keeps its row. A parked item reads "← decide". The keys:
+
+- ~RET~ opens the member's session, and wakes a sleeping member first.
+- ~d~ answers the parked item on the row.
+- ~n~ creates an item, and ~o~ opens the queue file.
+- ~g~ redraws the list.
+- ~w~ groups the list by piece of work, and again back by member.
+
+Grouped by work, the list shows what got done. Every item that shares a ref is
+one piece of work, and an item with no ref is its own. A row shows the ref, the
+latest item's state, the summed cost of its items, one column per stage, the
+title of its first item, and the one sentence its owner last wrote on where it
+stands. Finished work whose branch has reached the trunk reads ~MERGED~. The
+trunk is the profile's ~:trunk~, else ~ordo-crew-trunk~ (~"main"~), and the
+stages are the profile's ~:stages~, else ~ordo-crew-stages~. In this grouping:
+
+- ~RET~ opens the queue file at the row's latest item.
+- ~e~ rewrites the row's status sentence.
+- ~s~ records that the work reached a stage, and asks how you know.
+- ~b~ records the row's branch.
+- ~a~ shows or hides housekeeping rows: closed items with no ref. They are
+  hidden at first, and the mode line counts them.
+
+~e~, ~s~ and ~b~ work only in the work grouping. The design is under "Grouped
+by work" in [[file:docs/crew-design.md][docs/crew-design.md]].
 
 ** Models
 
@@ -818,7 +851,7 @@ letting it surface later and more confusingly at first real use.
 
 *** What's built and what isn't
 
-Indexing, retrieval, freshness tracking, evaluation, document search, and
+Indexing, retrieval, freshness tracking, document search, and
 the agent-facing tool surface are implemented. A query can be scoped to a
 subset of collections, kinds, org tags, or a path prefix. ordo returns
 retrieval results; a caller that needs prose supplies its own model. The
@@ -1079,8 +1112,7 @@ boosts. It is nil by default and never learns from clicks, opened results, or
 browsing history. A rule matches a query regexp plus one source identity
 constraint (path prefix, kind, option name, org ID, or Info node), then adds a
 fixed numeric boost before the document limit is applied. Ties remain
-stable. Keep the rules disabled when running retrieval evaluation so the
-baseline stays measurable.
+stable.
 
 For example, a consuming configuration can prefer the local Emanix source for
 syncthing questions without changing the underlying retrieval scores:
