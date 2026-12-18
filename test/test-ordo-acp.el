@@ -790,6 +790,13 @@ EVENTS names a variable holding the events seen, newest first."
     (should (equal (ordo-session-title s) "Fix the parser"))
     (should (equal seen '(info-changed)))))
 
+(ert-deftest aacp-crew-session-keeps-its-title ()
+  (aac--with-unit (s seen)
+    (setf (ordo-session-crew s) t)
+    (ordo-acp--update s '(:sessionUpdate "session_info_update" :title "Fix the parser"))
+    (should (equal (ordo-session-title s) "t"))
+    (should-not seen)))
+
 (ert-deftest aacp-empty-title-kept ()
   (aac--with-unit (s seen)
     (ordo-acp--update s '(:sessionUpdate "session_info_update" :title ""))

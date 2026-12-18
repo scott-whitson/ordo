@@ -895,8 +895,10 @@ keeps its place in the text."
      (ordo-acp--keep-config session (plist-get update :configOptions)))
     ("session_info_update"
      ;; An empty or missing title leaves the one shown, as in agent-shell.
+     ;; A crew member keeps its NAME@PROJECT title, the agent's never wins.
      (let ((title (plist-get update :title)))
        (when (and (stringp title) (not (string-empty-p title))
+                  (not (ordo-session-crew session))
                   (not (equal title (ordo-session-title session))))
          (setf (ordo-session-title session) title)
          (ordo-session-info-changed session))))))

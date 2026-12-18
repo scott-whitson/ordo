@@ -819,6 +819,14 @@ type at the row the way a person would."
       (should (string-match-p "▸ Crews (2)\\'"
                               (aref (cadr (asp--crews-heading)) 1))))))
 
+(ert-deftest asp-a-crew-flagged-session-folds-whatever-its-title ()
+  (let ((ordo-sessions--crews-open nil))
+    (asp-with-sessions ((a "/p/" idle 5.0) (b "/p/" idle 9.0))
+      (setf (ordo-session-crew b) t)
+      (should (equal (asp-ids) '(new new-home "/p/" "a" crews)))
+      (should (string-match-p "▸ Crews (1)\\'"
+                              (aref (cadr (asp--crews-heading)) 1))))))
+
 (ert-deftest asp-the-collapsed-heading-counts-who-needs-you ()
   (let ((ordo-sessions--crews-open nil))
     (asp-with-sessions ((lead@p "/p/" needs-you 9.0) (bob@q "/q/" idle 8.0)

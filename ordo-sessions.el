@@ -353,7 +353,8 @@ nothing written: see `ordo-sessions--adopt'."
   (ordo-sessions--adopt)
   (let (plain crews)
     (dolist (session (ordo-session-all))
-      (if (ordo-sessions--crew-p (ordo-session-title session))
+      (if (or (ordo-session-crew session)
+              (ordo-sessions--crew-p (ordo-session-title session)))
           (push session crews)
         (push session plain)))
     (append ordo-sessions--actions
