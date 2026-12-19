@@ -395,8 +395,7 @@ differ only in what they ask the agent next."
                               default-directory))
          (name (format "ordo-acp %s" (ordo-session-id session)))
          ;; `jsonrpc.el' finds the agent's stderr by this exact name, so
-         ;; it owns the buffer and forwards what the agent prints there to
-         ;; its events log.
+         ;; it owns the buffer.
          (stderr (get-buffer-create (format "*%s stderr*" name)))
          (proc (condition-case err
                    (make-process
@@ -412,6 +411,8 @@ differ only in what they ask the agent next."
                    'ordo-acp-connection
                    :name name
                    :process proc
+                   ;; No events log: it grows for as long as the agent runs.
+                   :events-buffer-config '(:size 0)
                    :request-dispatcher #'ordo-acp--request
                    :notification-dispatcher
                    (lambda (_conn method params)
@@ -537,23 +538,9 @@ live."
 (defun ordo-acp--kill-buffers (session)
   "Kill the buffers `jsonrpc.el' made for SESSION's agent.
 The stderr buffer stays when SESSION has `failed', for diagnosis."
-  (when-let* ((conn (ordo-acp--get session :conn))
-              (proc (ordo-acp--get session :process)))
-    ;; A kept stderr buffer forwards each line later written to it into
-    ;; the events buffer, which would make that buffer again once killed
-    ;; (jsonrpc.el 1.0.25, Emacs 30).  Cutting the forwarding hook, which
-    ;; is buffer-local, leaves the stderr text itself intact.
-    (when-let* ((stderr (process-get proc 'jsonrpc-stderr))
-                ((buffer-live-p stderr)))
-      (with-current-buffer stderr
-        (kill-local-variable 'after-change-functions)))
-    ;; The events buffer goes last: killing the others still logs to it.
-    (dolist (buffer (list (process-buffer proc)
-                          (unless (eq (ordo-session-status session) 'failed)
-                            (process-get proc 'jsonrpc-stderr))
-                          (get-buffer (format "*%s events*" (jsonrpc-name conn)))))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
+  (when-let* ((proc (ordo-acp--get session :process)))
+    (ordo-acp-connection-kill-buffers
+     proc (eq (ordo-session-status session) 'failed))))
 
 (defun ordo-acp--shutdown (session)
   "Handle SESSION's agent process being gone.
@@ -659,12 +646,10 @@ included, go here."
 ;; only if the signal reaches it.  A hung or detached agent would outlive
 ;; the editor, so every live one is killed on the way out.
 (defun ordo-acp--stop-all ()
-  "Save and kill every live agent's session.  Runs from `kill-emacs-hook'.
-A kill we asked for changes no status, so nothing else would save what a
-turn still running has streamed."
+  "Kill every live agent.  Runs from `kill-emacs-hook'.
+`ordo-session--save-running' has saved the sessions by then."
   (maphash (lambda (_conn session)
              (when (ordo-acp--live-p session)
-               (ordo-session--save-safely session)
                (ordo-acp--kill session)))
            ordo-acp--sessions))
 

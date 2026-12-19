@@ -571,9 +571,11 @@ S is a session on provider \"fake\" with model \"m1\", already started."
                                      '("call-1" "write" "{\"path\":\"n.el\",\"content\":\"x\"}")))))
     (ordo-session-send s "go")
     (anl-wait-status s 'needs-you)
-    (ordo-session-end s)
-    (should (eq (ordo-session-status s) 'done))
-    (should (eq (plist-get (ordo-session-last-entry s 'permission) :answer) 'cancelled))
+    ;; Held before the end, which drops the session's entries.
+    (let ((card (ordo-session-last-entry s 'permission)))
+      (ordo-session-end s)
+      (should (eq (ordo-session-status s) 'done))
+      (should (eq (plist-get card :answer) 'cancelled)))
     (should-not (ordo-session-permissions s))))
 
 (ert-deftest anl-steer-during-a-stream-arrives-before-the-next-request ()
@@ -1463,6 +1465,38 @@ request past 80 % of the window, and the older part is that history."
     (should (= 1 (cl-count-if (lambda (e) (string-match-p "leads outside"
                                                           (or (plist-get e :text) "")))
                               (ordo-session-entries s))))))
+
+;;; Ending releases the run
+
+(ert-deftest anl-ending-clears-the-run-s-state ()
+  (anl-with (s _server '(:replies (((:text "ok") (:finish "stop")))))
+    (anl-turn s "hello")
+    (should (ordo-native--state s :messages))
+    (ordo-session-end s)
+    (should-not (ordo-session-state s))))
+
+(ert-deftest anl-a-prompt-to-an-ended-session-is-refused ()
+  "Its state went at the end, so the prompt must not reach the backend."
+  (anl-with (s server '(:replies (((:text "ok") (:finish "stop")))))
+    (anl-turn s "hello")
+    (ordo-session-end s)
+    (should-error (ordo-session-send s "again") :type 'user-error)
+    (should-not (ordo-session-entries s))
+    (should (eq (ordo-session-status s) 'done))
+    (should (= 1 (length (fake-openai-requests server))))))
+
+(ert-deftest anr-an-ended-session-resumes-in-the-same-emacs ()
+  "Its entries went at the end, and the message log brings them back."
+  (anl-with (s _server anr-read-turn)
+    (anl-file "a.el")
+    (anl-turn s "read it")
+    (ordo-session-end s)
+    (should-not (ordo-session-entries s))
+    (anr-resume s)
+    (should (equal (mapcar (lambda (e) (plist-get e :type)) (ordo-session-entries s))
+                   '(user tool agent)))
+    (should-not (ordo-session-stale s))
+    (ordo-session-end s)))
 
 (provide 'test-ordo-native)
 ;;; test-ordo-native.el ends here

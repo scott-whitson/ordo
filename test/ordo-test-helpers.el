@@ -19,6 +19,15 @@ cleans up unconditionally, regardless of how BODY exits."
        (ordo-close-db)
        (delete-directory ordo-db-directory t))))
 
+(defmacro ordo-test-with-temp-store (&rest body)
+  "Run BODY against a throwaway database and transcript directory.
+For a test that ends a session holding entries: the end saves it."
+  (declare (indent 0))
+  `(ordo-test-with-temp-db
+    (let ((ordo-session-directory (file-name-as-directory (make-temp-file "ordo-test-sessions" t))))
+      (unwind-protect (progn ,@body)
+        (delete-directory ordo-session-directory t)))))
+
 (defconst ordo-test--dir (file-name-directory (or load-file-name buffer-file-name))
   "Directory holding the test helpers and the fake agent.")
 

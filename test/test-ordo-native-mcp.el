@@ -444,5 +444,31 @@ else: not into the stored history, and not into the tool rounds after it."
         (should (condition-case nil (progn (ordo-session-distill s) t)
                   (user-error nil)))))))
 
+;;;; Buffers
+
+(defun anm-buffers (s)
+  "Return the names of the buffers `jsonrpc.el' made for S's servers."
+  (cl-remove-if-not (lambda (n) (string-search (format "ordo-mcp fake %s" (ordo-session-id s)) n))
+                    (mapcar #'buffer-name (buffer-list))))
+
+(ert-deftest anm-a-running-server-logs-no-events ()
+  "`jsonrpc.el' makes the events buffer whatever it is told; it stays empty."
+  (anm-with (s ((:name "fake")) "{\"tools\":[]}")
+    (ordo-native-mcp-start s)
+    (ordo-native-mcp-wait s)
+    (let ((events (get-buffer (format "*ordo-mcp fake %s events*" (ordo-session-id s)))))
+      (should events)
+      (should (zerop (buffer-size events))))))
+
+(ert-deftest anm-stopping-kills-the-servers-buffers ()
+  (anm-with (s ((:name "fake")) "{\"tools\":[]}")
+    (ordo-native-mcp-start s)
+    (ordo-native-mcp-wait s)
+    (should (anm-buffers s))
+    (ordo-native-mcp-stop s)
+    ;; The sentinel may log its last line after the kill.
+    (accept-process-output nil 0.2)
+    (should-not (anm-buffers s))))
+
 (provide 'test-ordo-native-mcp)
 ;;; test-ordo-native-mcp.el ends here

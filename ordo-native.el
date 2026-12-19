@@ -935,10 +935,12 @@ and every tool call without a result gets \"cancelled by the user\"."
 `ordo-session-end' sets `done' itself.  A card still asking can no
 longer be answered.  The MCP servers stop last: `ordo-native--abort'
 has cleared the turn, so an answer they were still writing is
-dropped instead of run."
+dropped instead of run.  The run's state goes then: the message log
+holds the conversation, and `ordo-backend-resume' starts from it."
   (ordo-native--abort s)
   (ordo-session-drop-requests s 'cancelled 'cancelled)
-  (ordo-native-mcp-stop s))
+  (ordo-native-mcp-stop s)
+  (setf (ordo-session-state s) nil))
 
 (cl-defmethod ordo-backend-answer ((_backend ordo-native-backend) s request choice)
   "Answer S's REQUEST with CHOICE.

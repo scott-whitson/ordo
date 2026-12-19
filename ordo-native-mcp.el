@@ -146,9 +146,11 @@ nothing: sampling and roots are what this refuses."
   (jsonrpc-error "ordo-native: Does not serve %s" method))
 
 (defun ordo-native-mcp--kill (server)
-  "Stop SERVER's process, if it has one, and forget its connection."
+  "Stop SERVER's process, if it has one, and forget its connection.
+The buffers `jsonrpc.el' made for it go with it."
   (when-let* ((proc (ordo-native-mcp--server-process server)))
-    (when (process-live-p proc) (delete-process proc)))
+    (when (process-live-p proc) (delete-process proc))
+    (ordo-acp-connection-kill-buffers proc))
   (setf (ordo-native-mcp--server-process server) nil
         (ordo-native-mcp--server-connection server) nil))
 
@@ -199,11 +201,16 @@ A server that cannot start carries WHY instead of a process."
                 (make-instance 'ordo-acp-connection
                                :name name
                                :process proc
+                               :events-buffer-config '(:size 0)
                                :request-dispatcher #'ordo-native-mcp--request
                                :notification-dispatcher #'ignore
                                :on-shutdown
                                (lambda (_conn)
-                                 (setf (ordo-native-mcp--server-connection server) nil))))
+                                 (setf (ordo-native-mcp--server-connection server) nil)
+                                 ;; After the sentinel's last line.  The
+                                 ;; stderr of a server that died says why,
+                                 ;; and stays until the server is stopped.
+                                 (ordo-acp-connection-kill-buffers proc t))))
           (ordo-native-mcp--initialize session server))
       (error (ordo-native-mcp--give-up server (error-message-string err))))
     server))

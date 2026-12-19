@@ -576,14 +576,15 @@ SCHEMA is the `requestedSchema', a single string question by default."
       (ordo-test-wait-until (lambda () (not (aac--buffers-of s)))))))
 
 (ert-deftest aac-a-dead-agent-keeps-only-its-stderr-buffer ()
-  (aac--with-session (s '(:turns (((:exit 3)))))
-    (aac--prompt s)
-    (aac--wait-status s 'failed)
-    (ordo-test-wait-until
-     (lambda () (equal (aac--buffers-of s)
-                       (list (format " *ordo-acp %s stderr*" (ordo-session-id s))))))
-    (ordo-session-end s)
-    (should-not (aac--buffers-of s))))
+  (ordo-test-with-temp-store
+    (aac--with-session (s '(:turns (((:exit 3)))))
+      (aac--prompt s)
+      (aac--wait-status s 'failed)
+      (ordo-test-wait-until
+       (lambda () (equal (aac--buffers-of s)
+                         (list (format " *ordo-acp %s stderr*" (ordo-session-id s))))))
+      (ordo-session-end s)
+      (should-not (aac--buffers-of s)))))
 
 (ert-deftest aac-ending-a-failed-session-saves-it-as-done ()
   (let* ((seen nil) (saved nil)
@@ -608,6 +609,14 @@ SCHEMA is the `requestedSchema', a single string question by default."
     (ordo-backend-start (ordo-session-backend s) s)
     (should (eq (ordo-session-status s) 'failed))
     (should-not (aac--buffers-of s))))
+
+(ert-deftest aac-a-running-agent-logs-no-events ()
+  "`jsonrpc.el' makes the events buffer whatever it is told; it stays empty."
+  (aac--with-session (s '(:turns nil))
+    (aac--wait-status s 'idle)
+    (let ((events (get-buffer (format "*ordo-acp %s events*" (ordo-session-id s)))))
+      (should events)
+      (should (zerop (buffer-size events))))))
 
 ;;; test-ordo-acp.el ends here
 

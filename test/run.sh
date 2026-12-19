@@ -51,6 +51,9 @@ emacs_args+=(--eval "(setq ordo-shell-root-path \"$scratch_shell/\")")
 # outlives a test's own binding (a timer, a process sentinel) lands there.
 scratch_sessions="$(mktemp -d)"
 emacs_args+=(--eval "(setq ordo-session-directory \"$scratch_sessions/\")")
+# A suite leaves sessions running in the registry, and the exit hook
+# saves every one of those; a test of the hook calls it itself.
+emacs_args+=(--eval "(with-eval-after-load 'ordo-session (remove-hook 'kill-emacs-hook #'ordo-session--save-running))")
 
 # Likewise no suite may read the operator's configuration file
 # (~/.config/ordo/config.eld, see `ordo-config-file'): it would replace the

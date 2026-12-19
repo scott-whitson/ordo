@@ -377,7 +377,12 @@ and nil is returned."
   "Prompt SESSION with TEXT, or queue it while the agent is not free.
 PROPS go on the user entry when TEXT is sent at once, and are dropped
 when it is queued instead: the queue holds text, and what joins it later
-is a different entry."
+is a different entry.  A `done' or `failed' session has no agent to
+prompt and is refused: resuming rebuilds the entries, so whoever shows
+them has to resume it, as the sessions pane does."
+  (when (memq (ordo-session-status session) '(done failed))
+    (user-error "Session %s has no agent; open it from the sessions pane to resume it"
+                (ordo-session-title session)))
   (if (memq (ordo-session-status session) '(starting working needs-you))
       (setf (ordo-session-queue session)
             (append (ordo-session-queue session) (list text)))
@@ -488,11 +493,14 @@ see `ordo-session--cancel-turn'."
 
 (defun ordo-session-end (session)
   "End SESSION: stop its backend, mark it done and announce `ended'.
-A pending elicitation is dropped; the `ended' event drops the rest."
+A pending elicitation is dropped; the `ended' event drops the rest.
+`ended' is what tells every layer to let go of what it holds for
+SESSION; its entries are released last, once every layer has run."
   (ordo-backend-stop (ordo-session-backend session) session)
   (setf (ordo-session-elicitations session) nil)
   (ordo-session-set-status session 'done)
-  (ordo-session--run session 'ended))
+  (ordo-session--run session 'ended)
+  (ordo-session--release session))
 
 (defun ordo-session-running-p (session)
   "Non-nil while SESSION's agent has not ended or failed.
@@ -1084,6 +1092,24 @@ runs: see `ordo-session-running-p'."
                                       (ordo--sql-quote id)))
     nil))
 
+(defun ordo-session--release (session)
+  "Save SESSION, which ended, and drop its entries once they are on disk.
+A finished session then costs what one `ordo-session-load-stored'
+registers does, and has that shape: stale, nothing appended, no entries.
+Opening it reads the transcript, and a resume rebuilds the entries.  A
+save that fails keeps them, so nothing is dropped that is not on disk.
+A request still pending is marked cancelled first: its entry is going."
+  (when (ordo-session-entries session)
+    (ordo-session-drop-requests session 'cancelled 'cancelled)
+    (condition-case err
+        (progn
+          (ordo-session-save session)
+          (setf (ordo-session-entries session) nil
+                (ordo-session-stale session) t
+                (ordo-session-appended session) 0))
+      (error (message "ordo-session: keeping the entries of %s: %s"
+                      (ordo-session-id session) (error-message-string err))))))
+
 (defun ordo-session--persist (session event entry)
   "Hook function: save SESSION when EVENT leaves it at rest or adds a prompt.
 A prompt is saved as it is sent, not only at the turn's end: a crash
@@ -1102,6 +1128,17 @@ entry it carries."
 ;; session then already carries the name its prompt gave it.
 (add-hook 'ordo-session-events-functions #'ordo-session--persist)
 (add-hook 'ordo-session-events-functions #'ordo-session--name-from-prompt)
+
+;; A kill at exit changes no status, so nothing above would save what a
+;; turn still running has streamed.  This runs before any backend's own
+;; exit hook kills its agents.
+(defun ordo-session--save-running ()
+  "Save every session whose agent still runs.  Runs from `kill-emacs-hook'."
+  (dolist (session (ordo-session-all))
+    (when (ordo-session-running-p session)
+      (ordo-session--save-safely session))))
+
+(add-hook 'kill-emacs-hook #'ordo-session--save-running -90)
 
 ;;;; The agent cache
 ;;

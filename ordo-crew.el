@@ -965,6 +965,9 @@ entry is input submitted, and an answered permission is logged."
              (ordo-crew--session-changed root))
             ('ended
              (remhash (ordo-session-id session) ordo-crew--members)
+             (setf (alist-get (ordo-session-id session) ordo-crew--limit-nudged
+                              nil 'remove #'equal)
+                   nil)
              (unless ordo-crew--restarting (ordo-crew--admit root))
              (ordo-crew--session-changed root)))
         (error (message "ordo-crew: %s: %s" (ordo-session-title session)

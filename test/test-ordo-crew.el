@@ -2001,4 +2001,13 @@ a head whose start fails stays at the head."
                      '(("item-x"))))
       (should-not ordo-crew--wake-expected))))
 
+(ert-deftest crew-an-ended-member-leaves-no-limit-nudge ()
+  (crew-main-test--with root
+    (let* ((ordo-crew--limit-nudged nil)
+           (s (car (ordo-crew-start root '("owner"))))
+           (id (ordo-session-id s)))
+      (setf (alist-get id ordo-crew--limit-nudged nil nil #'equal) (current-time))
+      (ordo-crew-end-member "owner@my-app" root)
+      (should-not ordo-crew--limit-nudged))))
+
 ;;; test-ordo-crew.el ends here

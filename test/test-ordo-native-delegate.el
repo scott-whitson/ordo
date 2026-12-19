@@ -155,13 +155,13 @@ that names something in its entry has one to name."
 (ert-deftest and-a-child-s-system-message-lists-the-eight-it-is-offered ()
   (and-with (s server '(:replies (((:text "ok") (:finish "stop")))))
     (and-run s "delegate" '(:task "x") nil)
-    (let* ((child (and-child s))
-           (child-prompt (plist-get (car (ordo-native--state child :messages)) :content))
-           (parent-prompt (plist-get (car (ordo-native--state s :messages)) :content))
-           (sent (plist-get (car (fake-openai-requests server)) :messages)))
+    ;; The child has ended, and its state went with it, so its system
+    ;; message is read from the request it sent.
+    (let* ((sent (plist-get (car (fake-openai-requests server)) :messages))
+           (child-prompt (plist-get (car sent) :content))
+           (parent-prompt (plist-get (car (ordo-native--state s :messages)) :content)))
       (should (string-search "You have 8 of the base tools" child-prompt))
       (should-not (string-search "\n- delegate:" child-prompt))
-      (should (equal (plist-get (car sent) :content) child-prompt))
       (should (string-search "You have 9 of the base tools" parent-prompt))
       (should (string-search "\n- delegate:" parent-prompt)))))
 
@@ -227,3 +227,27 @@ that names something in its entry has one to name."
     (should (ordo-native-tools-call-asks-p s "delegate" '(:task "x") "edit"))
     (should-not (ordo-native-tools-call-asks-p s "delegate" '(:task "x") "auto"))))
 
+
+(ert-deftest and-an-ended-child-closes-a-buffer-no-window-shows ()
+  (and-with (s _server '(:replies (((:text "ok") (:finish "stop")))))
+    (let ((display-buffer-overriding-action
+           '(display-buffer-no-window (allow-no-window . t))))
+      (and-run s "delegate" '(:task "x") nil))
+    (let ((child (and-child s)))
+      (should (eq (ordo-session-status child) 'done))
+      (should-not (ordo-chat-buffer child)))))
+
+(ert-deftest and-a-wait-answers-after-the-person-ended-the-child ()
+  "The answer is kept on the delegation: the child's entries go at its end."
+  (and-with (s _server '(:replies (((:pause 1) (:text "child answer") (:finish "stop")))))
+    (let* ((ordo-native-delegate-timeout 0.2)
+           (result (and-run s "delegate" '(:task "slow") nil))
+           (child (and-child s))
+           (name (ordo-session-title child)))
+      (should (string-match-p "still running" (plist-get result :text)))
+      (ordo-test-wait-until (lambda () (eq (ordo-session-status child) 'idle)))
+      (ordo-session-end child)
+      (should-not (ordo-session-entries child))
+      (let ((answer (and-run s "delegate" (list :wait name) nil)))
+        (should-not (plist-get answer :failed))
+        (should (equal (plist-get answer :text) "child answer"))))))

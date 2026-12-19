@@ -833,6 +833,12 @@ unit systemd no longer runs.  RUN-DIR holds the run."
                ;; It may have finished between the two looks.
                (not (ordo-crew-gate--exit run-dir)))))))
 
+(defun ordo-crew-gate--forget (run-dir)
+  "Drop what this Emacs holds for the run in RUN-DIR, which is over.
+The next run of the bundle gets a directory of its own."
+  (remhash run-dir ordo-crew-gate--processes)
+  (remhash run-dir ordo-crew-gate--probed))
+
 (defun ordo-crew-gate--step (root bundle-id state)
   "Advance ROOT's BUNDLE-ID in STATE, one that runs.
 Return non-nil when it moved on."
@@ -842,6 +848,7 @@ Return non-nil when it moved on."
                (code (ordo-crew-gate--exit run-dir)))
           (cond
            (code
+            (ordo-crew-gate--forget run-dir)
             (when-let* ((key (ordo-crew-gate--prop bundle "KEY")))
               (ordo-crew-gate--cache-put root key code run-dir))
             (ordo-crew-gate--result root bundle-id state code run-dir)
@@ -851,6 +858,7 @@ Return non-nil when it moved on."
            ;; was lost, never passed.
            ((and (equal runner "process")
                  (not (process-live-p (gethash run-dir ordo-crew-gate--processes))))
+            (ordo-crew-gate--forget run-dir)
             (ordo-crew-gate--retry
              root bundle-id "The check ran inside Emacs and did not survive a restart."
              (expand-file-name "output" run-dir))
@@ -858,6 +866,7 @@ Return non-nil when it moved on."
            ((and (equal runner "systemd")
                  (ordo-crew-gate--unit-lost-p root bundle-id
                                               (ordo-crew-gate--prop bundle "RUN") run-dir))
+            (ordo-crew-gate--forget run-dir)
             (ordo-crew-gate--retry
              root bundle-id
              "The check's systemd unit stopped without a result (a reboot, a kill or a stop)."

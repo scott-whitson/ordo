@@ -129,6 +129,7 @@ selected window shows none of the buffers; `transient-setup' is stubbed."
     (should-not ordo-chat-permission--queue)))
 
 (ert-deftest achat-perm-queue-order ()
+  (ordo-test-with-temp-store
   (achat-perm--with t ((s1 b1 buf1) (s2 b2 buf2))
     (achat-perm--ask s1 "First")
     (achat-perm--ask s2 "Second")
@@ -148,7 +149,7 @@ selected window shows none of the buffers; `transient-setup' is stubbed."
                    (list s1)))
     (achat-perm--select buf1)
     (should (equal (ordo-chat-permission--summary (car achat-perm--opened))
-                   "Third (execute): ls"))))
+                   "Third (execute): ls")))))
 
 (ert-deftest achat-perm-defer-overlay ()
   (achat-perm--with t ((s b buf))

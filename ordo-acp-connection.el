@@ -127,5 +127,24 @@ generic can take a message first, such as a request whose reply must wait."
                          (concat (json-serialize msg :false-object :json-false :null-object :null)
                                  "\n"))))
 
+(defun ordo-acp-connection-kill-buffers (proc &optional keep-stderr)
+  "Kill the buffers `jsonrpc.el' made for the connection over PROC.
+The stderr buffer stays when KEEP-STDERR is non-nil, for diagnosis."
+  ;; A kept stderr buffer forwards each line later written to it into
+  ;; the events buffer, which would make that buffer again once killed
+  ;; (jsonrpc.el 1.0.25, Emacs 30).  Cutting the forwarding hook, which
+  ;; is buffer-local, leaves the stderr text itself intact.
+  (when-let* ((stderr (process-get proc 'jsonrpc-stderr))
+              ((buffer-live-p stderr)))
+    (with-current-buffer stderr
+      (kill-local-variable 'after-change-functions)))
+  ;; The events buffer goes last: killing the others still logs to it.
+  (dolist (buffer (list (process-buffer proc)
+                        (unless keep-stderr (process-get proc 'jsonrpc-stderr))
+                        (when-let* ((conn (process-get proc 'jsonrpc-connection)))
+                          (get-buffer (format "*%s events*" (jsonrpc-name conn))))))
+    (when (buffer-live-p buffer)
+      (kill-buffer buffer))))
+
 (provide 'ordo-acp-connection)
 ;;; ordo-acp-connection.el ends here

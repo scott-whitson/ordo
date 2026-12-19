@@ -274,6 +274,7 @@
                    '("decline")))))
 
 (ert-deftest ael-ending-the-session-drops-the-question ()
+  (ordo-test-with-temp-store
   (let* ((backend (make-ordo-test-backend))
          (session (ordo-session-create backend "/proj" "t"))
          (ordo-session-events-functions (list #'ordo-chat-elicit--on-event))
@@ -284,7 +285,7 @@
     (should (= 1 (length ordo-chat-elicit--queue)))
     (ordo-session-end session)
     (should-not (ordo-session-elicitations session))
-    (should-not ordo-chat-elicit--queue)))
+    (should-not ordo-chat-elicit--queue))))
 
 (ert-deftest ael-a-deferred-question-leaves-a-reminder ()
   (let ((item (ael--item ael--single))

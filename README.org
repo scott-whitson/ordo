@@ -258,7 +258,11 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   kill from a timer or a program. When one command closes more than
   ~ordo-session-distill-ask-above~ (3) such sessions, ordo asks once whether
   to distill them all; nil never asks.
-- ~k~ ends the session at point, after you confirm.
+- ~k~ ends the session at point, after you confirm. An ended session is
+  saved and then keeps no conversation in memory, as one loaded from storage:
+  opening it resumes it, and its transcript holds what it said. Its chat
+  buffer stays open. The chat buffer of a crew member or of a delegate closes
+  with its session, unless a window shows it.
 - ~g~ redraws the pane, and reads ~ordo-session-directory~ again for
   transcripts the pane does not list yet.
 

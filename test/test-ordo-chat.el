@@ -209,6 +209,15 @@ transcript has the conversation."
     (should (equal (ordo-test-backend-methods b 'prompt) (list (list s "do the thing"))))
     (should (string-match-p "do the thing" (ach--text)))))
 
+(ert-deftest ach-send-to-an-ended-session-keeps-the-typed-text ()
+  (ach--with-chat (s b buf)
+    (setf (ordo-session-status s) 'done)
+    (goto-char (point-max))
+    (insert "do the thing")
+    (should-error (ordo-chat-send) :type 'user-error)
+    (should (equal (ach--input) "do the thing"))
+    (should-not (ordo-test-backend-methods b 'prompt))))
+
 (ert-deftest ach-draft-p-sees-unsent-prompt-text ()
   (ach--with-chat (s b buf)
     (should-not (ordo-chat-draft-p s))
@@ -1688,5 +1697,27 @@ Remove: M-x ordo-chat-queue-remove")
     (should (memq ordo-chat--subscriber ordo-session-events-functions))
     (fundamental-mode)
     (should-not ordo-session-events-functions)))
+
+;;; A session that ended
+
+(ert-deftest ach-an-ended-crew-session-closes-its-hidden-buffer ()
+  (ach--with-chat (s _b buf)
+    (setf (ordo-session-crew s) t)
+    (ordo-session-end s)
+    (should-not (buffer-live-p buf))
+    (should-not ordo-session-events-functions)))
+
+(ert-deftest ach-an-ended-crew-session-keeps-a-buffer-a-window-shows ()
+  (ach--with-chat (s _b buf)
+    (setf (ordo-session-crew s) t)
+    (save-window-excursion
+      (set-window-buffer (selected-window) buf)
+      (ordo-session-end s)
+      (should (buffer-live-p buf)))))
+
+(ert-deftest ach-an-ended-session-of-the-person-s-keeps-its-buffer ()
+  (ach--with-chat (s _b buf)
+    (ordo-session-end s)
+    (should (buffer-live-p buf))))
 
 (provide 'test-ordo-chat)

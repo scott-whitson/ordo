@@ -44,7 +44,10 @@ answer names it, and `delegate :wait NAME' waits again."
 (defvar ordo-native-delegate--live nil
   "The delegations a session is waiting on, oldest first.
 Each is a plist (:parent PARENT :child CHILD :name NAME :task TASK
-:limit LIMIT :sent SENT :ended ENDED :done DONE :timer TIMER).  A
+:limit LIMIT :sent SENT :ended ENDED :done DONE :timer TIMER :failed
+FAILED :notice NOTICE :answer ANSWER).  ENDED is non-nil once the child's
+turn is over; FAILED, NOTICE and ANSWER are what it left then, kept here
+because the child's entries go when its session ends.  A
 delegation is here from the moment its child starts until its answer is
 read or its parent's turn is cancelled.")
 
@@ -81,42 +84,51 @@ Signal an error when git refuses."
         (error "Git worktree add failed: %s" (string-trim (buffer-string)))))
     path))
 
-(defun ordo-native-delegate--result (child name limit)
-  "Return the tool result for CHILD's finished turn, named NAME, cut to LIMIT.
+(defun ordo-native-delegate--ended (record)
+  "Mark RECORD's child turn over, and keep what it answered with.
+The answer may be read later, by a `delegate :wait', and the person may
+have ended the child by then, which drops its entries."
+  (let ((child (plist-get record :child)))
+    (plist-put record :ended t)
+    (plist-put record :failed (eq (ordo-session-status child) 'failed))
+    (plist-put record :notice (plist-get (ordo-session-last-entry child 'notice) :text))
+    (plist-put record :answer (plist-get (ordo-session-last-entry child 'agent) :text))))
+
+(defun ordo-native-delegate--result (record limit)
+  "Return the tool result for RECORD's finished child turn, cut to LIMIT.
 A child that could not start, and a turn that ended in error or was
 cancelled, answer with that failure rather than with its text."
-  (cond
-   ((eq (ordo-session-status child) 'failed)
-    (ordo-native-tools--result
-     (or (plist-get (ordo-session-last-entry child 'notice) :text)
-         (format "Delegation %s could not start." name))
-     t limit))
-   ((equal (ordo-session-stop-reason child) "error")
-    (ordo-native-tools--result
-     (or (plist-get (ordo-session-last-entry child 'notice) :text)
-         (format "Delegation %s failed." name))
-     t limit))
-   ((equal (ordo-session-stop-reason child) "cancelled")
-    (ordo-native-tools--result
-     (format "Delegation %s was cancelled." name)
-     t limit))
-   (t
-    (ordo-native-tools--result
-     (or (plist-get (ordo-session-last-entry child 'agent) :text) "")
-     nil limit))))
+  (let ((child (plist-get record :child))
+        (name (plist-get record :name)))
+    (cond
+     ((plist-get record :failed)
+      (ordo-native-tools--result
+       (or (plist-get record :notice)
+           (format "Delegation %s could not start." name))
+       t limit))
+     ((equal (ordo-session-stop-reason child) "error")
+      (ordo-native-tools--result
+       (or (plist-get record :notice)
+           (format "Delegation %s failed." name))
+       t limit))
+     ((equal (ordo-session-stop-reason child) "cancelled")
+      (ordo-native-tools--result
+       (format "Delegation %s was cancelled." name)
+       t limit))
+     (t
+      (ordo-native-tools--result (or (plist-get record :answer) "") nil limit)))))
 
 (defun ordo-native-delegate--finish (record done)
   "Read RECORD's child answer, call DONE with it, and end the child.
 The child's worktree is left in place."
   (let ((child (plist-get record :child))
-        (name (plist-get record :name))
         (limit (plist-get record :limit)))
     (when-let* ((timer (plist-get record :timer)))
       (cancel-timer timer))
     (setq ordo-native-delegate--live (delq record ordo-native-delegate--live))
     (unless ordo-native-delegate--live
       (remove-hook 'ordo-session-events-functions #'ordo-native-delegate--on-event))
-    (let ((result (ordo-native-delegate--result child name limit)))
+    (let ((result (ordo-native-delegate--result record limit)))
       (ordo-session-end child)
       (funcall done result))))
 
@@ -143,13 +155,13 @@ was sent, is ready for it.  A child that `failed' could not start."
         ('idle
          (if (plist-get record :sent)
              (progn
-               (plist-put record :ended t)
+               (ordo-native-delegate--ended record)
                (when-let* ((done (plist-get record :done)))
                  (ordo-native-delegate--finish record done)))
            (plist-put record :sent t)
            (ordo-session-send session (plist-get record :task))))
         ('failed
-         (plist-put record :ended t)
+         (ordo-native-delegate--ended record)
          (when-let* ((done (plist-get record :done)))
            (ordo-native-delegate--finish record done)))))))
 
@@ -169,7 +181,8 @@ reads its turn end."
          (backend (ordo-session-backend parent))
          (child (ordo-session-create backend worktree name))
          (record (list :parent parent :child child :name name :task task
-                       :limit limit :sent nil :ended nil :done done :timer nil)))
+                       :limit limit :sent nil :ended nil :done done :timer nil
+                       :failed nil :notice nil :answer nil)))
     (setf (ordo-session-model child) (ordo-session-model parent))
     ;; Before the start: `ordo-backend-start' builds and stores the
     ;; child's system message, and the mark decides whether that message
@@ -192,7 +205,7 @@ reads its turn end."
        (plist-put record :sent t)
        (ordo-session-send child task))
       ('failed
-       (plist-put record :ended t)
+       (ordo-native-delegate--ended record)
        (ordo-native-delegate--finish record done)))
     nil))
 

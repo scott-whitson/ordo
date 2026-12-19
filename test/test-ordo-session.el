@@ -178,6 +178,16 @@
     (should (eq (car (last (ases--names))) 'ended))
     (should (ordo-test-backend-methods b 'stop))))
 
+(ert-deftest ases-send-to-a-session-without-an-agent-is-refused ()
+  "An ended or failed session is resumed first; nothing reaches its backend."
+  (dolist (status '(done failed))
+    (ases--with-session (b s)
+      (ordo-session-set-status s status)
+      (should-error (ordo-session-send s "hi") :type 'user-error)
+      (should-not (ases--prompts b))
+      (should-not (ordo-session-entries s))
+      (should (eq (ordo-session-status s) status)))))
+
 (ert-deftest ases-resume-default-is-a-user-error ()
   (ases--with-session (b s)
     (should-error (ordo-backend-resume b s) :type 'user-error)))

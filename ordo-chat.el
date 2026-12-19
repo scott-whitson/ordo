@@ -2880,7 +2880,17 @@ kept, so only `ordo-shell-finish-output-hook' runs."
                (not (seq-empty-p (ordo-session-commands ordo-chat--session))))
        (ordo-chat--draw-commands))
      (ordo-chat--follow-title)
-     (ordo-chat--update-header))))
+     (ordo-chat--update-header))
+    ;; A crew member's or a delegate's buffer was opened for it, not by
+    ;; the person, so it goes with the session unless they are looking at
+    ;; it.  A session the person started keeps its buffer.
+    ('ended
+     (when (and (or (ordo-session-crew ordo-chat--session)
+                    (and (fboundp 'ordo-native-tools-delegated-p)
+                         (ordo-native-tools-delegated-p ordo-chat--session)))
+                (not (get-buffer-window (current-buffer) t)))
+       (let ((ordo-session--internal-kill t))
+         (kill-buffer (current-buffer)))))))
 
 (defun ordo-chat--buffer-name (session)
   "Return the chat buffer name for SESSION: its title, as the pane shows it."
@@ -2987,6 +2997,9 @@ they are queued like any prompt."
              (when (and steer ordo-busy-submit-reroute-function)
                (funcall ordo-busy-submit-reroute-function))))
           ((and text (not (member text ordo-chat--builtins)))
+           ;; Refused before the input is taken, so the typed text stays.
+           (when (memq (ordo-session-status ordo-chat--session) '(done failed))
+             (user-error "This session has no agent; open it from the sessions pane to resume it"))
            (ordo-session-send ordo-chat--session (ordo-chat--take-input)))
           (t
            (ordo-shell-submit)
@@ -3815,6 +3828,7 @@ question."
 (ordo-shell-define-major-mode (make-ordo-shell-config :name ordo-chat--shell-name)
                              ordo-chat-mode-map)
 (declare-function ordo-chat-mode "ordo-chat")
+(declare-function ordo-native-tools-delegated-p "ordo-native-tools" (session))
 
 (defun ordo-chat--prompt (backend-name)
   "Return the prompt for a backend named BACKEND-NAME, as agent-shell's.

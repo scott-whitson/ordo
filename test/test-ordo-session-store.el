@@ -628,5 +628,50 @@ is more than its text."
         (should-not (ordo-session-crew other))
         (should-not (ordo-session-distilled other))))))
 
+;;; Releasing a session that ended
+
+(ert-deftest ass-an-ended-session-keeps-no-entries-and-reads-its-transcript ()
+  "An end saves, then leaves the session as `ordo-session-load-stored' would."
+  (ass--with-store
+    (let ((s (ass--session)))
+      (setf (ordo-session-status s) 'idle)
+      (ordo-session-end s)
+      (should-not (ordo-session-entries s))
+      (should (ordo-session-stale s))
+      (should (eql 0 (ordo-session-appended s)))
+      (should (equal (mapcar (lambda (e) (plist-get e :text))
+                             (ordo-session-transcript-tail s))
+                     '("hello agent" "hello human")))
+      ;; What it says next is added to the file, which is never rewritten
+      ;; from the one entry memory now holds.
+      (ordo-session-add-entry s '(:type user :text "one more"))
+      (ordo-session-save s)
+      (should (equal (mapcar (lambda (e) (plist-get e :text))
+                             (ordo-session-transcript-tail s))
+                     '("hello agent" "hello human" "one more"))))))
+
+(ert-deftest ass-an-end-that-cannot-save-keeps-the-entries ()
+  (ass--with-store
+    (let ((s (ass--session)))
+      (setf (ordo-session-status s) 'idle)
+      (cl-letf (((symbol-function 'ordo-session-save)
+                 (lambda (&rest _) (error "Disk full")))
+                ((symbol-function 'message) #'ignore))
+        (ordo-session-end s))
+      (should (= 4 (length (ordo-session-entries s))))
+      (should-not (ordo-session-stale s)))))
+
+(ert-deftest ass-the-exit-hook-saves-a-running-session-of-any-backend ()
+  "What a turn still running has streamed is in memory only."
+  (ass--with-store
+    (let ((s (ass--session)))
+      (setf (ordo-session-status s) 'working)
+      (ordo-session--save-running)
+      (should (string-match-p
+               "hello human"
+               (with-temp-buffer
+                 (insert-file-contents (ordo-session-file s))
+                 (buffer-string)))))))
+
 (provide 'test-ordo-session-store)
 ;;; test-ordo-session-store.el ends here

@@ -577,7 +577,8 @@ BODY binds one."
   (plist-get (ordo-session-state session) :process))
 
 (ert-deftest asp-killing-the-buffer-keeps-the-session ()
-  (let ((ordo-session--registry (make-hash-table :test #'equal))
+  (ordo-test-with-temp-store
+   (let ((ordo-session--registry (make-hash-table :test #'equal))
         (ordo-session-events-functions nil)
         (dir (file-name-as-directory (make-temp-file "asp-proj" t)))
         session chat)
@@ -605,7 +606,21 @@ BODY binds one."
         (kill-buffer ordo-sessions--buffer-name))
       (when (buffer-live-p chat) (kill-buffer chat))
       (when session (ordo-session-end session))
-      (delete-directory dir t))))
+      (delete-directory dir t)))))
+
+(ert-deftest asp-the-exit-hook-saves-before-the-agents-are-killed ()
+  "The runner takes the save off the hook, so the file's own form is run here."
+  (let ((kill-emacs-hook nil))
+    (with-temp-buffer
+      (insert-file-contents (locate-library "ordo-session.el"))
+      (re-search-forward "^(add-hook 'kill-emacs-hook")
+      (goto-char (match-beginning 0))
+      (eval (read (current-buffer)) t))
+    (should (equal kill-emacs-hook (list #'ordo-session--save-running)))
+    ;; ordo-acp loads after ordo-session, and adds its hook as it does there.
+    (add-hook 'kill-emacs-hook #'ordo-acp--stop-all)
+    (should (equal kill-emacs-hook
+                   (list #'ordo-session--save-running #'ordo-acp--stop-all)))))
 
 (ert-deftest asp-kill-emacs-leaves-no-agent-process ()
   (ordo-test-with-temp-db
@@ -622,6 +637,9 @@ BODY binds one."
             (should (cl-every (lambda (s) (process-live-p (asp-process s))) sessions))
             ;; What a turn still running has streamed is in memory only.
             (ordo-session-add-entry (car sessions) '(:type agent :text "half an answer"))
+            ;; The hook's order: every running session is saved, then
+            ;; the agents are killed.
+            (ordo-session--save-running)
             (ordo-acp--stop-all)
             (ordo-test-wait-until
              (lambda () (not (cl-some (lambda (s) (process-live-p (asp-process s)))
@@ -1388,6 +1406,30 @@ pushes (SESSION AUTO) onto `distilled' instead of starting a turn."
     (asd-turns a 2)
     (asd-close a)
     (should (equal distilled (list (list a t))))))
+
+(ert-deftest asd-a-closed-session-that-ended-is-still-distilled ()
+  "Its entries went at the end, so its turns are counted from the transcript."
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (ordo-chat-open a)
+    (ordo-session-end a)
+    (should-not (ordo-session-entries a))
+    (asd-close a)
+    (should (equal distilled (list (list a t))))))
+
+(ert-deftest asd-a-distill-prompt-in-the-transcript-is-not-a-turn ()
+  "A distill that failed left its prompt in the transcript as a `You' turn."
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 1)
+    (ordo-session-add-entry
+     a (list :type 'user :text (format ordo-session-distill-prompt "/archive/a.md" "")
+             :distill t))
+    (ordo-chat-open a)
+    (ordo-session-end a)
+    (should (= 2 (cl-count 'user (ordo-session-transcript-tail a most-positive-fixnum)
+                           :key (lambda (e) (plist-get e :type)))))
+    (asd-close a)
+    (should-not distilled)))
 
 (ert-deftest asd-a-closed-crew-session-is-not-distilled ()
   (asd-with-close ((a "/p/" idle 1.0))

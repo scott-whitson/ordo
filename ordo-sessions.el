@@ -745,14 +745,22 @@ the answer as yes."
 Not for a crew lane, whose work is not the person's conversation; not
 for a session with fewer than two of the person's turns, which holds too
 little to be worth an agent turn; and not for one already distilled or
-being distilled.  A distill prompt is ordo's turn, so it does not count."
+being distilled.  A distill prompt is ordo's turn, so it does not count.
+An ended session holds no entries, so its turns are read from its
+transcript, which marks nothing: a distill prompt is known there by how
+`ordo-session-distill-prompt' begins."
   (and (not ordo-session--internal-kill)
        (not (ordo-session-crew session))
        (not (ordo-session-distilled session))
        (not (gethash session ordo-session--distilling))
-       (>= (cl-count-if (lambda (e) (and (eq (plist-get e :type) 'user)
-                                         (not (plist-get e :distill))))
-                        (ordo-session-entries session))
+       (>= (cl-count-if (lambda (e)
+                          (and (eq (plist-get e :type) 'user)
+                               (not (plist-get e :distill))
+                               (not (string-prefix-p
+                                     (car (split-string ordo-session-distill-prompt "%s"))
+                                     (plist-get e :text)))))
+                        (or (ordo-session-entries session)
+                            (ordo-session-transcript-tail session most-positive-fixnum)))
            2)))
 
 (defcustom ordo-session-distill-ask-above 3

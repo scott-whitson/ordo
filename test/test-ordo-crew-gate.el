@@ -1215,5 +1215,20 @@
           (should (equal (ordo-crew-gate--first-bad dir) sha)))
       (delete-directory dir t))))
 
+(ert-deftest gate-a-finished-run-leaves-the-tables ()
+  "A run that has its result is not kept: the next gets its own directory."
+  (gate-test--with-crew root
+    (let* ((ordo-crew-gate--processes (make-hash-table :test #'equal))
+           (ordo-crew-gate--probed (make-hash-table :test #'equal))
+           (ordo-crew-gate-runner
+            (lambda (unit dir argv run-dir)
+              (puthash run-dir 'gone ordo-crew-gate--processes)
+              (gate-test--sync-run unit dir argv run-dir))))
+      (gate-test--ready root "b1" "x")
+      (gate-test--tick-bundle root)
+      (should (= (gate-test--runs) 1))
+      (should (zerop (hash-table-count ordo-crew-gate--processes)))
+      (should (zerop (hash-table-count ordo-crew-gate--probed))))))
+
 (provide 'test-ordo-crew-gate)
 ;;; test-ordo-crew-gate.el ends here
