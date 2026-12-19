@@ -153,6 +153,11 @@ evaluate() {
       # "could not" would shadow a real Lisp error and misreport it as a
       # dead daemon, sending a caller off to start a daemon that is
       # already running while discarding the actual failure.
+      # Neomacs's emacsclient prefixes its own connect failure with
+      # "*ERROR*: " too, as "*ERROR*: .../emacsclient: can't connect to
+      # SOCKET: ...", so that one transport failure is matched before the
+      # Lisp-error branch.
+      \*ERROR\*:*emacsclient:*"can't connect to"*) dead ;;
       \*ERROR\**) die "${out#\*ERROR\*: }" ;;
       # These are emacsclient's own transport failures, not anything the
       # daemon's Lisp said, so they are anchored on "emacsclient:" (the
