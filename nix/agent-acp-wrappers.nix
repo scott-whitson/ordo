@@ -35,6 +35,10 @@ let
           echo "Run: ${updateCommand}" >&2
           exit 127
         fi
+        # An agent and everything it starts (test workers, builds) go first
+        # when the kernel runs out of memory, ahead of the Emacs that hosts
+        # every session. Raising the score needs no privilege.
+        echo 1000 >/proc/self/oom_score_adj 2>/dev/null || :
         # node by store path, never the payload's own env-shebang: see
         # agent-acp-check.nix for why this is the whole point.
         exec ${pkgs.nodejs}/bin/node "$entry" "$@"
