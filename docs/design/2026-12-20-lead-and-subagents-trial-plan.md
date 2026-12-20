@@ -12,8 +12,8 @@ Steps 1 to 4 can be done at any time. Steps 5 to 7 need a package and Scott.
 
 ## 1. Trial directories and log
 
-- [ ] Create `NOTES/trial/briefs/` and `NOTES/trial/progress/`.
-- [ ] Create `NOTES/trial/log.md` with one heading per record the design
+- [x] Create `NOTES/trial/briefs/` and `NOTES/trial/progress/`.
+- [x] Create `NOTES/trial/log.md` with one heading per record the design
       lists (items 1 to 9) and a final `Verdict` heading left empty.
 
 Check: `ls NOTES/trial` shows `briefs`, `progress` and `log.md`.
@@ -23,7 +23,7 @@ Check: `ls NOTES/trial` shows `briefs`, `progress` and `log.md`.
 Each brief is written from the crew file named, with the inbox, peers and
 refresh rules removed. No brief copies a rule it cannot use.
 
-- [ ] `briefs/lead.md`, from `NOTES/briefs/lead.md` (169 lines). It carries:
+- [x] `briefs/lead.md`, from `NOTES/briefs/lead.md` (169 lines). It carries:
       the trial's scope (one package, named in the first prompt); how to make
       a worker worktree and branch; the three job prompts, each naming the
       role brief and the progress file; the limits (two jobs, one check job);
@@ -31,18 +31,18 @@ refresh rules removed. No brief copies a rule it cannot use.
       permission test; landing; steering by stop and re-dispatch; recovery
       after the session dies; what to append to `log.md` and when; and the
       rule to leave `openspec/roadmap.md` alone outside a worker's branch.
-- [ ] `briefs/worker.md`, from `NOTES/briefs/owner.md` (66 lines). It carries:
+- [x] `briefs/worker.md`, from `NOTES/briefs/owner.md` (66 lines). It carries:
       read `tasks.md` and own only the listed task numbers; first step
       `git reset --hard` and `git clean -fd` when the prompt says the job
       replaces another; commit after each task with a message that begins
       `<package> task <n>:`; every direct test command runs with `-n 0` under
       `flock "$(git rev-parse --git-common-dir)/gate.lock"`; the three kinds
       of progress line; no merge and no push; the `DONE` final line.
-- [ ] `briefs/reviewer.md`, from the Review loop section of Scott's global
+- [x] `briefs/reviewer.md`, from the Review loop section of Scott's global
       rules, since the crew has no reviewer brief. It carries: read the
       intent and the whole diff; do not re-run the worker's tests; one cause
       per send-back; the `SHIP` and `SEND BACK` final lines.
-- [ ] `briefs/check.md`, from `NOTES/briefs/check.md` (74 lines). It carries:
+- [x] `briefs/check.md`, from `NOTES/briefs/check.md` (74 lines). It carries:
       note the integration branch's sha; merge the shipped branch in the trial
       lead's worktree; run `scripts/check.sh`; on failure put the branch back
       (`git merge --abort` for a conflict, `git reset --hard <sha>`
@@ -55,9 +55,9 @@ briefs match the design character for character
 
 ## 3. The trial lead's worktree
 
-- [ ] `git -C REPO fetch origin`, then
+- [x] `git -C REPO fetch origin`, then
       `git -C REPO worktree add CREW/pearl-platform-trial -b trial/lead origin/main`.
-- [ ] In that worktree run `scripts/worktree-init.sh`, then
+- [x] In that worktree run `scripts/worktree-init.sh`, then
       `nix shell nixpkgs#uv --command uv sync --extra dev`.
 
 Do this step while no crew test run is in progress (see "Memory" below).
@@ -67,7 +67,7 @@ Check: `git -C REPO worktree list` shows the new worktree, and
 
 ## 4. The settings file
 
-- [ ] Write `CREW/pearl-platform-trial/.claude/settings.local.json` as a copy
+- [x] Write `CREW/pearl-platform-trial/.claude/settings.local.json` as a copy
       of `CREW/pearl-platform-lane-1/.claude/settings.local.json` with
       `Bash(git merge:*)` removed from `permissions.deny` and
       `Bash(nix shell nixpkgs#uv --command git push:*)` added. `allow` stays
