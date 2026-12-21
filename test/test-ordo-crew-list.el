@@ -173,6 +173,16 @@ Every member gets an `ordo-test-backend'."
     (ordo-crew-start root '("owner"))
     (should (eq (car (ordo-crew-health root)) 'idle))))
 
+(ert-deftest crew-health-a-bundle-mid-check-does-not-wait-on-the-human ()
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (crew-list-test--status root "owner@my-app" 'busy)
+    (let ((id (ordo-crew-queue-create root "gate" :title "Gate bundle" :owner "human")))
+      (ordo-crew-queue-record-gate root id '(("GATE_STATE" . "check")) "started the check")
+      (should (eq (car (ordo-crew-health root)) 'working))
+      (ordo-crew-queue-record-gate root id '(("GATE_STATE" . "await")) "the check passed")
+      (should (equal (ordo-crew-health root) '(attention . "1 waiting on you"))))))
+
 (ert-deftest crew-health-attention-for-a-parked-item-even-while-working ()
   (crew-list-test--with root
     (ordo-crew-start root '("owner"))

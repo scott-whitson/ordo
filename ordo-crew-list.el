@@ -810,7 +810,8 @@ STATE is, worst first:
               says a run is in progress and none is alive, or there is
               open work, no member is working and no run is alive;
   `attention' something waits on the human: a parked item, an item the
-              human owns, a member blocked on a prompt, a wake queued
+              human owns (a gate bundle only once its gate stops), a
+              member blocked on a prompt, a wake queued
               under :max-awake past `ordo-crew-stall-minutes', or -- when no
               member is working -- merged work at a stage the human owns;
   `limited'   a member waits inside a usage limit whose reset has not
@@ -844,9 +845,16 @@ REASON is one line saying why.  ALL-ITEMS is as for
                                    (and (not (equal owner "human"))
                                         (memq (funcall status-of owner) '(not-running nil)))))
                                open))
+         ;; A gate bundle the human owns asks nothing while its gate is
+         ;; still merging, checking or bisecting: it waits on the human
+         ;; only once it parks or its check passes (`await').
+         (gate-busy (lambda (r)
+                      (member (cdr (assoc "GATE_STATE" (plist-get (plist-get r :item) :gate)))
+                              '("merge" "check" "trunk" "bisect" "alone"))))
          (yours (seq-filter (lambda (r)
                               (or (equal (plist-get (plist-get r :item) :state) "PARKED")
-                                  (equal (plist-get r :member) "human")))
+                                  (and (equal (plist-get r :member) "human")
+                                       (not (funcall gate-busy r)))))
                             open))
          (crew-work (seq-remove (lambda (r) (equal (plist-get r :member) "human")) open))
          (title (lambda (r) (plist-get (plist-get r :item) :title)))
