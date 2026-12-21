@@ -22,6 +22,7 @@ the Pearl crew adopted them.
 | A REFUSED CLAIM (protocol) | 2026-12-07 | Twice a claim was refused for a dirty tree and the member worked anyway, which left finished work PENDING for the queue to offer again | - |
 | REACH OTHER MEMBERS ONLY THROUGH CREW ITEMS (protocol) | 2026-10-08 | Pearl crew: two messages sent to session names were lost on restart | - |
 | SMALL CHANGES (owner, check) | 2026-10-13 | Pearl crew: re-implemented helpers and leftover copies got past review | - |
+| SMALL CHANGES as nits, at most five, never a send-back on their own (check) | 2026-12-21 | Churn: in pearl's queue and archive 8 of 459 branches went back to their owner 5 or more times, `crew/215` 11 times (docs/crew-design.md). Anthropic's article on long-running Claude Code sessions reports a review loop that ran 50 rounds on findings of this kind | - |
 | CONTEST (owner) | 2026-11-04 | Pearl crew: an owner had no way to dispute a finding except to comply or stall | - |
 | REBASE (owner) | 2026-10-12 | Pearl crew: an owner parked twice asking to merge the trunk into its branch | - |
 | SECOND LOOK (check) | 2026-10-20 | Pearl crew: nothing bounded the check and owner loop, and a re-check re-read the whole diff | - |
@@ -31,7 +32,9 @@ the Pearl crew adopted them.
 | INTAKE (lead) | 2026-10-18 | Pearl crew: intake comes from outside, and pasted text can carry instructions | - |
 | ONE PACKAGE (lead) | 2026-10-13 | Pearl crew: the two batch items that bundled several changes cost the most of any items | - |
 | WEEKLY (lead) | 2026-10-18 | Pearl crew: the briefs only grew, and nothing retired a rule | - |
+| WEEKLY escaped bugs: a problem seen twice becomes a proposed test, lint rule or check.md line (lead) | 2026-12-21 | Anthropic's article on long-running Claude Code sessions: stop the same bugs getting through twice. Nothing in the weekly review read gate failures or the human's fixes after a crew_done | - |
 
 The `fail:` causes in check.md (2026-10-18, extended with `small-changes` and
-`spec` on 2026-10-20) make send-back causes countable. Unasked additions count
+`spec` on 2026-10-20; `small-changes` was removed on 2026-12-21, when those
+findings became capped nits) make send-back causes countable. Unasked additions count
 as `conformance` (2026-10-20, Pearl crew).

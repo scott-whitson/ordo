@@ -124,6 +124,61 @@ and the full gate take the same lock. The full gate chooses its own number of
 pytest workers; the trial does not change `scripts/check.sh`. The crew's own
 direct test runs do not take the lock, today or in the trial.
 
+### The worker's stop check
+
+Added 2026-12-21. A worker that ends with a `DONE` line can be wrong about its
+own tests, and the reviewer reads without re-running them. A `SubagentStop`
+hook, `~/docs/org/work/agents/pearl-platform/trial/worker-stop-check.sh`,
+runs a fast subset of `scripts/check.sh` in the worker's worktree. On a
+failure it exits 2, which keeps the worker running with the last 80 lines of
+output. Any other job, and a worker that ends blocked, stops untouched.
+
+- **Event.** `SubagentStop`, not `Stop`. The workers are subagents, and
+  `Stop` fires only when the trial lead ends a turn, which it does after every
+  reply to Scott and with no code of its own to check. `SubagentStop` fires
+  for every job, so the hook acts only on a final message whose last
+  `ITEM ... | DONE | branch <b>` line names a branch, and finds that branch's
+  worktree with `git worktree list`.
+- **Subset.** `scripts/check.sh` has no flag or variable for a subset; its
+  only reduced mode is `scope=docs`, chosen from the diff. The hook runs
+  ruff on the tree, `scripts/check_openspec.py`, `scripts/roadmap.py check`,
+  and pytest with `-n 0` on the test files the branch changed since
+  `trial/<package>`. It leaves out mypy, because a worker's venv is synced
+  with `--extra dev` and `scripts/mypy-baseline.py` refuses to run without
+  `--all-extras`, and the DB tier. The check job's full gate still covers
+  both.
+- **Lock.** The hook holds `<git-common-dir>/gate.lock` with `flock` for its
+  whole run. It is the lock `scripts/check.sh` takes and that every direct
+  test run in the trial takes, so the hook never runs beside another test run.
+- **Give-up.** A counter in the worktree's git directory counts failures and
+  is removed on a pass. After three failed tries the hook lets the worker stop
+  and prints a `systemMessage` naming the branch, so a wrong check cannot hold
+  a worker forever. The hook never exits 1, which Claude Code treats as a
+  broken hook.
+
+### Verifying findings, and one review round
+
+Added 2026-12-21, from Anthropic's article on long-running Claude Code
+sessions. A reviewer's finding can be wrong, and a worker sent a wrong finding
+spends a job on it.
+
+- **Verifier.** On `SEND BACK`, the trial lead dispatches one more fresh job,
+  the verifier, with `reviewer.md`, the diff and the reviewer's findings, and
+  nothing the worker said. It marks each finding `confirmed` or `refuted` with
+  the `file:line` that shows it, and ends with
+  `ITEM <id> | VERIFIED | sha <s> | <c> confirmed | <r> refuted`. Only
+  confirmed findings go to the fix job. When the send-back finding is refuted,
+  the trial lead logs a `SHIP` for the reviewed sha and dispatches the check.
+- **One round.** After the fix job, the reviewer's second look checks only
+  the earlier findings. A finding still open goes into the landing hand-off
+  for Scott, not to another worker, and the branch goes on to its check job.
+  The two-send-back limit, which a failed check still counts toward, and the
+  SETTLED and CHURN rules in the crew's check brief are unchanged.
+- **Evidence in the report.** A worker's `DONE` carries the tail of its last
+  fast-check run (the commands and their pass or fail lines) above its final
+  line. The trial lead sends a report without it back once, which is not a
+  send-back, and logs a second one as blocked.
+
 ### Before the first dispatch
 
 The trial lead dispatches one background job that makes an empty commit on a
@@ -196,6 +251,18 @@ the only thing keeping it from editing the roadmap.
 
 The remaining settings in the file (plugins, skills, connectors and memory
 off) are copied from the lane-1 settings file.
+
+Added 2026-12-21: the deny list also carries `Edit` rules for what decides a
+pass, in every `pearl-platform-trial*` worktree: `scripts/check.sh`,
+`scripts/test-db.sh`, `scripts/test-frontend.sh`,
+`scripts/lib/test-workers.sh`, `scripts/check_openspec.py`,
+`scripts/mypy-baseline.py`, `tests/mypy-baseline.txt`, `tests/conftest.py`
+(which can skip tests in bulk), `.claude/**` and `.githooks/**`, and the
+stop-check script itself. They stop a worker from
+passing a check by editing it. `Edit` rules cover the file-editing tools only.
+Bash rules match command text, so `sed -i` or a redirect onto the same paths
+is not stopped, and the reviewer reading the whole diff is the only guard
+there.
 
 These rules stop a command that begins with a denied prefix. They do not stop
 the same action reached another way, such as a push wrapped in a script. The

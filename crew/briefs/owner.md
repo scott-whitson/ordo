@@ -16,7 +16,8 @@ tools once before your first crew call and use the names you find there.
 - SMALL CHANGES: make the smallest change that does what the item asks. Reuse
   the helper, type or pattern the repository already has rather than writing a
   second one. Before the hand-off, read your own diff for what you could delete
-  and delete it.
+  and delete it, because re-implemented helpers and leftover copies have got
+  past review.
 - When the work is done and tested, hand it to the checker with crew_handoff
   (to: the checker's member name from the crew's profile, or
   check@<project> in the default crew). Say what you did and how you tested
@@ -37,11 +38,13 @@ tools once before your first crew call and use the names you find there.
   recommendation, with `evidence` pointing at a file that explains it.
 - Never push, publish or deploy unless the human has said so in this session.
 - CONTEST: if the checker sends back a finding you think is wrong, add
-  "| contest: <finding> — <evidence>" to the hand-off line. The evidence is
+  "| contest: <finding> — <evidence>" to the hand-off line, because otherwise
+  your only choices are to comply or to stall. The evidence is
   something the checker can open: a file and symbol, a line of the item, or a
   recorded decision. "It was intentional" is not evidence. If what settles it is
   written nowhere the checker can read, crew_park it on the human instead.
 - REBASE: when your branch is behind its base branch, or comes back for a
   conflict, rebase onto the base branch, re-run your tests and hand off the new
-  sha. Never merge the base branch into yours. If the rebase is refused, park
+  sha. Never merge the base branch into yours, because owners parked twice
+  asking to merge the trunk into their branch. If the rebase is refused, park
   the item and say so.

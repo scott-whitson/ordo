@@ -78,6 +78,48 @@ Check: `git -C REPO worktree list` shows the new worktree, and
 Check: `jq -S .permissions.deny` on the new file prints the eight lines the
 design lists, and `diff` against lane-1's file shows only those two lines.
 
+## 4b. The stop check and the edit denials (added 2026-12-21)
+
+- [x] Write `NOTES/trial/worker-stop-check.sh`, the `SubagentStop` hook the
+      design describes under "The worker's stop check". It protects against a
+      worker reporting `DONE` on a branch that fails lint or its own tests.
+- [x] Add the hook to `CREW/pearl-platform-trial/.claude/settings.local.json`
+      under `hooks.SubagentStop`, with a 1200-second timeout so that a wait
+      for the gate lock behind a full gate does not time it out.
+- [x] Add the design's `Edit` deny rules to the same file. They protect
+      against a worker passing a check by editing the check. Step 4's check
+      now prints those eleven lines as well as the eight, and its `diff` shows
+      the `hooks` key.
+- [ ] Start, or restart, the trial lead session. Claude Code reads hooks at
+      session start, so a lead that was already running will not run the
+      new `SubagentStop` hook.
+- [ ] Run the hook by hand while no test run holds the gate lock, with a
+      `DONE` line for a clean worker branch on stdin:
+
+          printf '%s' '{"cwd":"/home/scott/.local/share/pearl-crew/pearl-platform-trial","last_assistant_message":"ITEM t | DONE | branch <b> | sha <s> | tests 1p/0f | next: gate"}' \
+            | NOTES/trial/worker-stop-check.sh; echo "exit $?"
+
+      Expect `exit 0`. Then add a failing assertion to a test file on that
+      branch, commit it, run the same command and expect `exit 2`, the
+      failure on stderr and `Checks failed` on stdout. Reset the branch and
+      remove `<git-dir>/trial-stop-check.count` afterwards.
+- [ ] Confirm one `Edit` deny rule fires: ask the trial lead's session to
+      edit `scripts/check.sh` in its worktree and see it refused. The rules
+      use a `*` inside a path component, which is not yet tested here.
+
+## 4c. Verifier, one review round, evidence in the report (added 2026-12-21)
+
+- [x] `briefs/reviewer.md`: a "Verifying findings" section for a job whose
+      prompt carries `Findings to verify:`, the `VERIFIED` final line, and a
+      second look that never sends back to a worker.
+- [x] `briefs/lead.md`: the verifier's prompt, only confirmed findings to the
+      fix job, one review round with open findings in the landing hand-off,
+      six final lines, and a `DONE` without fast-check output sent back once.
+- [x] `briefs/worker.md`: the tail of the last fast-check run above the
+      `DONE` line.
+- [ ] Check: on the first `SEND BACK`, the log shows a verifier job and its
+      confirmed and refuted counts before any fix job.
+
 ## 5. Choose the package (Scott)
 
 - [ ] Scott tells the crew's lead that the next package it would split across
