@@ -1382,7 +1382,8 @@ pushes (SESSION AUTO) onto `distilled' instead of starting a turn."
   (declare (indent 1))
   `(asp-with-sessions ,specs
      (asd-with-store
-       (let (distilled)
+       (let ((ordo-session-distill-on-close t)
+             distilled)
          (cl-letf (((symbol-function 'ordo-session-distill)
                     (lambda (session &optional auto) (push (list session auto) distilled))))
            ,@body)))))
@@ -1406,6 +1407,14 @@ pushes (SESSION AUTO) onto `distilled' instead of starting a turn."
     (asd-turns a 2)
     (asd-close a)
     (should (equal distilled (list (list a t))))))
+
+;; The default leaves a closed session alone: no distill, no archive.
+(ert-deftest asd-a-close-distills-nothing-when-the-option-is-off ()
+  (asd-with-close ((a "/p/" idle 1.0))
+    (asd-turns a 2)
+    (let ((ordo-session-distill-on-close nil))
+      (asd-close a))
+    (should-not distilled)))
 
 (ert-deftest asd-a-closed-session-that-ended-is-still-distilled ()
   "Its entries went at the end, so its turns are counted from the transcript."

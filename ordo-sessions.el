@@ -740,6 +740,15 @@ the answer as yes."
 ;; from a timer, after the buffer is gone, because resuming a finished
 ;; session would otherwise kill the buffer that is already being killed.
 
+(defcustom ordo-session-distill-on-close nil
+  "Non-nil means closing a chat buffer distills and archives its session.
+The distill takes both of its questions as answered yes, so the session
+ends and its transcript moves to `ordo-session-archive-directory'.  nil
+leaves a closed session alone; `m' in the sessions pane still distills
+one on request."
+  :type 'boolean
+  :group 'ordo)
+
 (defun ordo-sessions--distill-due-p (session)
   "Return non-nil when closing SESSION's chat buffer should distill it.
 Not for a crew lane, whose work is not the person's conversation; not
@@ -748,8 +757,10 @@ little to be worth an agent turn; and not for one already distilled or
 being distilled.  A distill prompt is ordo's turn, so it does not count.
 An ended session holds no entries, so its turns are read from its
 transcript, which marks nothing: a distill prompt is known there by how
-`ordo-session-distill-prompt' begins."
-  (and (not ordo-session--internal-kill)
+`ordo-session-distill-prompt' begins.  Never when
+`ordo-session-distill-on-close' is nil."
+  (and ordo-session-distill-on-close
+       (not ordo-session--internal-kill)
        (not (ordo-session-crew session))
        (not (ordo-session-distilled session))
        (not (gethash session ordo-session--distilling))
