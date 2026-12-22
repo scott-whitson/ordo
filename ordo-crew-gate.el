@@ -390,8 +390,11 @@ It returns `systemd' or `process'.  Nil means
       (string-trim (buffer-string)))))
 
 (defconst ordo-crew-gate--wrapper
-  "out=$1; shift; \"$@\" >\"$out/output\" 2>&1; code=$?; printf '%s\\n' \"$code\" >\"$out/exit.tmp\" && mv \"$out/exit.tmp\" \"$out/exit\""
-  "Shell wrapper that runs a command and leaves `output' and `exit' in a directory.")
+  "echo 1000 >/proc/self/oom_score_adj 2>/dev/null; out=$1; shift; \"$@\" >\"$out/output\" 2>&1; code=$?; printf '%s\\n' \"$code\" >\"$out/exit.tmp\" && mv \"$out/exit.tmp\" \"$out/exit\""
+  "Shell wrapper that runs a command and leaves `output' and `exit' in a directory.
+It first raises its own OOM score to 1000, so a check's test workers are the
+kernel's first choice when memory runs out, ahead of the Emacs that hosts every
+session.  The ACP adapter wrapper does the same for agents.")
 
 (defun ordo-crew-gate--wrap (argv run-dir)
   "ARGV wrapped so its output and exit code land in RUN-DIR."

@@ -1096,6 +1096,18 @@
                      "--working-directory" "/t/" "--setenv=PATH=/a:/b"
                      "--" "sh" "-c" "s")))))
 
+(ert-deftest gate-check-runs-first-in-line-for-the-oom-killer ()
+  (skip-unless (file-readable-p "/proc/self/oom_score_adj"))
+  (let ((dir (make-temp-file "ordo-gate-oom" t)))
+    (unwind-protect
+        (let ((argv (ordo-crew-gate--wrap '("cat" "/proc/self/oom_score_adj") dir)))
+          (apply #'call-process (car argv) nil nil nil (cdr argv))
+          (should (equal (with-temp-buffer
+                           (insert-file-contents (expand-file-name "output" dir))
+                           (string-trim (buffer-string)))
+                         "1000")))
+      (delete-directory dir t))))
+
 (ert-deftest gate-a-remote-trunk-past-the-head-counts-as-landed ()
   (gate-test--with-crew root
     (let* ((bare (gate-test--bare root))
