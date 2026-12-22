@@ -291,7 +291,11 @@ a backend has to say what the window is."
       (should (= (length calls) 1))
       (should (equal (plist-get args :query)
                      (file-name-nondirectory (directory-file-name anm-project))))
-      (should (= (plist-get args :limit) ordo-native--recall-limit)))
+      (should (= (plist-get args :limit) ordo-native--recall-limit))
+      ;; ordo's own recalls are not uses, so they cannot keep a claim alive.
+      ;; The log reads JSON false as nil, so the key must be present and nil.
+      (should (plist-member args :touch))
+      (should-not (plist-get args :touch)))
     (ordo-native--recall-start s)
     (should (= (length (cl-remove-if-not (lambda (m) (equal (plist-get m :method) "tools/call"))
                                          (anm-log anm-dir)))

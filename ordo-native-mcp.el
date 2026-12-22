@@ -397,14 +397,17 @@ dropped by the caller's own liveness check."
 (defun ordo-native-mcp-recall (session text limit timeout)
   "Return what SESSION's unidex server recalls for TEXT, or nil.
 The call is `unidex_recall' with TEXT and LIMIT, and it waits up to
-TIMEOUT seconds.  A session with no unidex server, a call that fails, an
+TIMEOUT seconds.  It passes touch false: ordo recalls on its own at every
+start and prompt, and a claim shown that way has not been used, so it can
+still fade.  A session with no unidex server, a call that fails, an
 error result and one that times out all recall nothing."
   (when-let* ((server (ordo-native-mcp-unidex session))
               (conn (ordo-native-mcp--server-connection server)))
     (condition-case nil
         (let ((result (jsonrpc-request conn "tools/call"
                                        (list :name "unidex_recall"
-                                             :arguments (list :query text :limit limit))
+                                             :arguments (list :query text :limit limit
+                                                         :touch :json-false))
                                        :timeout timeout)))
           ;; An error result is a failure to recall, not a belief.
           (unless (ordo-native-mcp--failed-p result)
