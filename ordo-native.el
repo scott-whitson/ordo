@@ -394,9 +394,34 @@ and one whose recall fails or times out, simply has no such section."
 The note is added to the request and not to the history, so context does
 not grow turn by turn and a resume sees the same history."
   (when (stringp text)
-    (when-let* ((recalled (ordo-native--recall s text ordo-native--note-limit
+    (when-let* ((recalled (ordo-native--recall s (ordo-native--recall-query s text)
+                                               ordo-native--note-limit
                                                ordo-native--note-timeout)))
       (format "What unidex recalls about this request:\n\n%s" recalled))))
+
+(defun ordo-native--recall-query (s text)
+  "Return the recall query for TEXT, the next prompt of session S.
+A short reply such as \"yes, build it\" names no topic: the topic is in
+the assistant text it answers.  So the query is TEXT, the last 1500
+characters of the assistant text since the last user message, and TEXT
+again, so that the prompt still weighs most.  The assistant text and the
+repeated TEXT are lowercased because unidex recalls nothing for a query
+holding, past its first word, a capitalised word it has never stored, a
+check meant for names the user asks about."
+  (let* ((messages (ordo-native--state s :messages))
+         (at (cl-position "user" messages
+                          :key (lambda (m) (plist-get m :role)) :test #'equal :from-end t))
+         (reply (mapconcat #'identity
+                           (cl-loop for m in (nthcdr (if at (1+ at) 0) messages)
+                                    when (and (equal (plist-get m :role) "assistant")
+                                              (stringp (plist-get m :content)))
+                                    collect (plist-get m :content))
+                           "\n")))
+    (if (string-empty-p reply)
+        text
+      (concat text "\n\n"
+              (downcase (substring reply (max 0 (- (length reply) 1500))))
+              "\n\n" (downcase text)))))
 
 (defun ordo-native--fixed-size (s)
   "Return the estimated tokens of session S's system message and tool definitions.

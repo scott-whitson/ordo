@@ -310,6 +310,39 @@ a backend has to say what the window is."
                               :query)
                    "what is ordo"))))
 
+(ert-deftest anm-the-note-asks-with-the-reply-the-prompt-answers ()
+  "A short reply is recalled with the assistant text it answers: only the
+text since the last user message, cut to its end and lowercased, with the
+prompt on both sides."
+  (anm-with (s ((:name "unidex" :trust t)) anm-recall-scenario)
+    (anm-ready s)
+    (ordo-native-mcp-start s)
+    (ordo-native-mcp-wait s)
+    (ordo-native--put s :messages
+                      (list (list :role "system" :content "ordo's own prompt")
+                            (list :role "assistant" :content "Older Turn")
+                            (list :role "user" :content "deploy it")
+                            (list :role "assistant" :content :null :tool_calls [])
+                            (list :role "tool" :tool_call_id "1" :content "Tool Output")
+                            (list :role "assistant"
+                                  :content (concat (make-string 2000 ?x) "Shall I build The Cache?"))))
+    (ordo-native--recall-note s "yes build it")
+    (let ((query (plist-get (plist-get (plist-get (car (last (anm-log anm-dir))) :params)
+                                       :arguments)
+                            :query)))
+      (should (string-prefix-p "yes build it\n\n" query))
+      (should (string-suffix-p "shall i build the cache?\n\nyes build it" query))
+      (should-not (string-match-p "older\\|tool output" query))
+      (should (= (length query) (+ 1500 (* 2 (length "yes build it\n\n"))))))
+    ;; A capitalised first word stays first, and its repeat is lowercased:
+    ;; past the first word unidex reads it as a name it has never stored.
+    (ordo-native--recall-note s "Update billing owner")
+    (let ((query (plist-get (plist-get (plist-get (car (last (anm-log anm-dir))) :params)
+                                       :arguments)
+                            :query)))
+      (should (string-prefix-p "Update billing owner\n\n" query))
+      (should (string-suffix-p "\n\nupdate billing owner" query)))))
+
 (ert-deftest anm-an-error-result-is-not-a-belief-and-is-said-once ()
   "A recall that fails is skipped after one notice per session."
   (anm-with (s ((:name "unidex" :trust t))
