@@ -488,7 +488,8 @@ KIND is `check', `trunk', `bisect', `alone' or `after'."
     (ordo-crew-queue-record-gate
      root bundle-id `(("GATE_RUN" . ,(number-to-string run)) ("GATE_STATE" . ,kind)))
     (let ((used (funcall runner (ordo-crew-gate--unit-name root bundle-id run)
-                         (ordo-crew-gate--tree root) argv run-dir)))
+                         (ordo-crew-gate--tree root)
+                     (ordo-crew-gate--wrap argv run-dir) run-dir)))
       (ordo-crew-queue-record-gate
        root bundle-id `(("GATE_RUNNER" . ,(symbol-name used)))
        (format "started the %s run %d" kind run)))))

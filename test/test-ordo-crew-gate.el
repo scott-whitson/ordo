@@ -15,10 +15,11 @@
 (defvar gate-test--count nil "Absolute path the check script appends a line to per run.")
 
 (defun gate-test--sync-run (_unit dir argv run-dir)
-  "Run ARGV wrapped for RUN-DIR in DIR, waiting for it; return `process'."
+  "Run ARGV in DIR, waiting for it; return `process'.
+ARGV arrives already wrapped, as the systemd runner receives it, so a
+run that leaves no `exit' file fails here too."
   (let ((default-directory dir))
-    (apply #'call-process (car (ordo-crew-gate--wrap argv run-dir)) nil nil nil
-           (cdr (ordo-crew-gate--wrap argv run-dir))))
+    (apply #'call-process (car argv) nil nil nil (cdr argv)))
   'process)
 
 (defmacro gate-test--with-crew (root &rest body)
@@ -291,7 +292,7 @@
 
 (ert-deftest gate-wrapper-writes-output-and-exit ()
   (let ((dir (make-temp-file "run" t)))
-    (gate-test--sync-run "u" dir '("sh" "-c" "echo hi; exit 3") dir)
+    (gate-test--sync-run "u" dir (ordo-crew-gate--wrap '("sh" "-c" "echo hi; exit 3") dir) dir)
     (should (= (ordo-crew-gate--exit dir) 3))
     (should (string-match-p "hi" (ordo-crew-gate--tail dir)))))
 
@@ -524,8 +525,10 @@
     (gate-test--ready root "b2" "FAIL")
     (let* ((ordo-crew-gate-runner
             (lambda (u d argv run-dir)
-              (if (equal (nth 3 argv) "ordo-gate-bisect")
-                  (gate-test--sync-run u d '("sh" "-c" "echo BISECT-TAIL; exit 2") run-dir)
+              (if (member "ordo-gate-bisect" argv)
+                  (gate-test--sync-run
+                   u d (ordo-crew-gate--wrap '("sh" "-c" "echo BISECT-TAIL; exit 2") run-dir)
+                   run-dir)
                 (gate-test--sync-run u d argv run-dir))))
            (b (gate-test--tick-bundle root)))
       (should (equal (plist-get b :state) "PARKED"))
