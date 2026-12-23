@@ -39,6 +39,15 @@ let
         # when the kernel runs out of memory, ahead of the Emacs that hosts
         # every session. Raising the score needs no privilege.
         echo 1000 >/proc/self/oom_score_adj 2>/dev/null || :
+        # The adapter runs the Claude Code bundled in its npm payload, and
+        # that copy decides which models a session is offered: a new model
+        # stays "disabled, update to 2.1.N+" until an adapter release bumps
+        # it. The user's own CLI updates itself, so run it when there is
+        # one. Without it, or with CLAUDE_CODE_EXECUTABLE already set, the
+        # adapter's own choice stands.
+        if [ -z "''${CLAUDE_CODE_EXECUTABLE:-}" ] && [ -x "''${HOME:-}/.local/bin/claude" ]; then
+          export CLAUDE_CODE_EXECUTABLE="$HOME/.local/bin/claude"
+        fi
         # node by store path, never the payload's own env-shebang: see
         # agent-acp-check.nix for why this is the whole point.
         exec ${pkgs.nodejs}/bin/node "$entry" "$@"
