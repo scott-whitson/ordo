@@ -408,6 +408,15 @@ files of the project are killed afterwards."
       (should (string-match-p "150" text))
       (should (string-match-p "characters cut" text)))))
 
+(ert-deftest ant-a-small-limit-still-captures-the-whole-output ()
+  ;; R1.3: the capture cap no longer follows the result limit, so the
+  ;; command runs to its end and the full text holds all of it.
+  (ant-with (s _project)
+    (let ((result (ant-run s "shell" '(:command "seq 1 2000") 100)))
+      (should (string-match-p "characters cut" (plist-get result :text)))
+      (should (string-suffix-p "2000\n" (plist-get result :full)))
+      (should (string-prefix-p "1\n" (plist-get result :full))))))
+
 ;;;; Review fixes of Task 6
 
 (ert-deftest ant-dispatch-takes-the-mode-from-the-session ()

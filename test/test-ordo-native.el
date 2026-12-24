@@ -852,6 +852,24 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (eq (plist-get (plist-get (nth 1 lines) :message) :content) :null))
       (should (equal (plist-get (nth 3 lines) :message) '(:role "assistant" :content "done"))))))
 
+(ert-deftest anr-a-cut-result-keeps-its-full-text-in-the-log ()
+  ;; R1.1 to R1.3: a 100 KB result enters the conversation at no more
+  ;; than `ordo-native-result-cap', and the log keeps the whole text; an
+  ;; uncut result keeps no `full'.
+  (anl-with (s _server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"big.el\"}")
+                                                      '("call-2" "read" "{\"path\":\"a.el\"}"))
+                                    ((:text "done") (:finish "stop")))))
+    (anl-file "big.el" (concat (make-string 100000 ?x) "\n"))
+    (anl-file "a.el")
+    (anl-turn s "read them")
+    (let* ((lines (anr-log-lines s))
+           (big (nth 2 lines))
+           (small (nth 3 lines))
+           (content (plist-get (plist-get big :message) :content)))
+      (should (<= (length content) (+ ordo-native-result-cap 120)))
+      (should (> (length (plist-get big :full)) 100000))
+      (should-not (plist-member small :full)))))
+
 (ert-deftest anr-the-log-is-written-during-the-turn ()
   (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
                                   ((:pause 0.5) (:text "done") (:finish "stop")))))

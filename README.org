@@ -372,7 +372,11 @@ list (~GET /models~), unless the entry lists ~:models~. A session is saved
 with its model. A native session also keeps a message log, the API messages
 it sent, as JSON lines in ~.native/<id>.jsonl~ under ~ordo-session-directory~;
 it is appended as each message joins the conversation, so a crash loses at
-most the reply in flight. A resume rebuilds the conversation from the log and
+most the reply in flight. A tool result enters the conversation at no more than
+a quarter of the window or 20,480 characters (~ordo-native-result-cap~),
+whichever is less, keeping its start and end, and the log keeps the whole text
+under ~full~. A tool process may print up to 1,000,000 characters before it is
+killed. A resume rebuilds the conversation from the log and
 offers the saved model. It starts in the ~:session-default-modes~ mode, and an
 "always" answer from the earlier run does not carry over. A tool call that a
 crash left without a result gets the result "interrupted". A session with no

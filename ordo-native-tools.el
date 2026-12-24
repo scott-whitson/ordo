@@ -610,9 +610,11 @@ A line between them says how much was cut.  A nil LIMIT cuts nothing."
   (list :type "content" :content (list :type "text" :text text)))
 
 (defun ordo-native-tools--result (text failed limit)
-  "Return the result plist for TEXT cut to LIMIT, FAILED or not."
-  (let ((text (ordo-native-tools-cut text limit)))
-    (list :text text :failed failed :content (list (ordo-native-tools--text-item text)))))
+  "Return the result plist for TEXT cut to LIMIT, FAILED or not.
+A cut result also holds the uncut TEXT as `:full', for the message log."
+  (let ((cut (ordo-native-tools-cut text limit)))
+    (append (list :text cut :failed failed :content (list (ordo-native-tools--text-item cut)))
+            (unless (eq cut text) (list :full text)))))
 
 (defun ordo-native-tools--read (file args limit)
   "Return the result of reading FILE with ARGS' range, cut to LIMIT."
@@ -684,7 +686,9 @@ raises a conflict entry, and DONE waits for the person."
     (replace-regexp-in-string (concat "^\\(?:" prefix "\\|\\./\\)") "" text t t)))
 
 (defconst ordo-native-tools--default-cap 250000
-  "Characters a tool process may print when its caller gives no limit, over 4.")
+  "Characters a tool process may print, over 4.
+The cap does not follow the result limit: the whole output goes to the
+message log, and only the result in the conversation is cut.")
 
 (defun ordo-native-tools--timeout (requested)
   "Return the seconds a shell call may run: REQUESTED, capped.
@@ -710,7 +714,7 @@ reports the output and fails on a non-zero exit.  Return the process."
                         (if (zerop code) output
                           (format "%s\n[exit code %d]" output code))
                         (not (zerop code)) limit))))
-         (cap (* 4 (or limit ordo-native-tools--default-cap)))
+         (cap (* 4 ordo-native-tools--default-cap))
          (stopped nil)
          (proc nil))
     (setq proc

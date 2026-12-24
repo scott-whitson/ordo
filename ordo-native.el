@@ -143,12 +143,15 @@ It runs before the request, so it is kept short.")
   "Set KEY of session S's native backend state to VALUE."
   (setf (ordo-session-state s) (plist-put (ordo-session-state s) key value)))
 
-(defun ordo-native--append (s message &optional failed)
+(defun ordo-native--append (s message &optional failed full)
   "Append MESSAGE to session S's API messages, and to its message log.
 FAILED marks a tool result that failed, so a resume rebuilds its entry
-as failed."
+as failed.  FULL is the uncut text of a tool result that was cut; only
+the log keeps it."
   (ordo-native--put s :messages (append (ordo-native--state s :messages) (list message)))
-  (ordo-native--log s (if failed (list :message message :failed t) (list :message message))))
+  (ordo-native--log s (append (list :message message)
+                              (when failed (list :failed t))
+                              (when full (list :full full)))))
 
 (defun ordo-native--option (s id)
   "Return session S's config option ID, or nil."
@@ -836,10 +839,15 @@ once TURN is no longer the session's."
         (delete-process proc))
       (ordo-native--failed s (list :code 'error :message message)))))
 
+(defconst ordo-native-result-cap 20480
+  "The most characters of one tool result that enter the conversation.
+The rest stays in the message log.")
+
 (defun ordo-native--output-limit (s)
   "Return the most characters one tool result of session S may hold.
-That is a quarter of the window, at three characters a token."
-  (* 3 (/ (ordo-native--state s :window) 4)))
+That is a quarter of the window, at three characters a token, and never
+more than `ordo-native-result-cap'."
+  (min (* 3 (/ (ordo-native--state s :window) 4)) ordo-native-result-cap))
 
 (defun ordo-native--run-calls (s turn calls)
   "Run CALLS, a reply's tool calls in session S's TURN, in order, then send.
@@ -874,7 +882,8 @@ follows, ends the turn (`ordo-native--internal-error')."
                     (ordo-native--put s :tool-process nil)
                     (ordo-native--append s (list :role "tool" :tool_call_id id
                                                  :content (plist-get result :text))
-                                         (plist-get result :failed))
+                                         (plist-get result :failed)
+                                         (plist-get result :full))
                     (ordo-session-update-entry
                      s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
                                       :content (vconcat (plist-get result :content))))
@@ -991,7 +1000,8 @@ the session's own answer, so the turn moves on to that request."
 ;; Every message the model is sent, the system message apart, is appended
 ;; to the session's log as it joins the conversation, so a crash loses at
 ;; most the reply in flight.  The log is JSON lines, each
-;; {"message": MSG}, with "failed": true for a failed tool result, or
+;; {"message": MSG}, with "failed": true for a failed tool result and
+;; "full": TEXT for one cut before it joined the conversation, or
 ;; {"compact": N, "summary": TEXT}.  It lives in
 ;; `ordo-session-native-log', where `ordo-session-delete' moves it with
 ;; the transcript.
@@ -1002,7 +1012,8 @@ the session's own answer, so the turn moves on to that request."
 
 (defun ordo-native--log (s record)
   "Append RECORD to session S's message log, as one JSON line.
-RECORD is (:message MSG [:failed t]) or (:compact N :summary TEXT).  The
+RECORD is (:message MSG [:failed t] [:full TEXT]) or (:compact N
+:summary TEXT).  The
 first write of a run ends a line a crash left half written, so that line
 spoils only itself.  A failed write adds one notice per session and does
 not stop the turn."
