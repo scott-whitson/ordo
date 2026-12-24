@@ -1478,42 +1478,79 @@ request past 80 % of the window, and the older part is that history."
         (should-not (string-search "GLOBALRULES-XYZ" (anc-text body))))
       (ignore s))))
 
-(defun anc-unchanged-p (s)
-  "Non-nil when S's turn failed at its summary and changed nothing."
-  (and (equal (ordo-session-stop-reason s) "error")
-       (eq (ordo-session-status s) 'idle)
-       (not (cl-find-if (lambda (r) (plist-get r :compact)) (anr-log-lines s)))
-       (not (string-search "HALF" (anc-messages-text s)))
-       (string-search "EARLY" (format "%S" (ordo-native--state s :messages)))
-       (anl-all-calls-answered-p (cdr (ordo-native--state s :messages)))))
+(defun anc-trimmed-instead-p (s)
+  "Non-nil when S's summary failed and the turn went on after a trim (R2.7).
+Nothing the summary streamed is kept, no compaction is logged, the first
+message and the current prompt are still sent, and a trim is logged."
+  (let ((lines (anr-log-lines s))
+        (messages (format "%S" (ordo-native--state s :messages))))
+    (and (equal (ordo-session-stop-reason s) "end_turn")
+         (eq (ordo-session-status s) 'idle)
+         (not (cl-find-if (lambda (r) (plist-get r :compact)) lines))
+         (cl-find-if (lambda (r) (plist-get r :trim)) lines)
+         (not (string-search "HALF" (anc-messages-text s)))
+         (string-search "EARLY" messages)
+         (string-search "read it" messages)
+         (anl-all-calls-answered-p (cdr (ordo-native--state s :messages))))))
 
 (defmacro anc-failing (summary-steps)
-  "Run a turn whose summary request plays SUMMARY-STEPS; check it changed nothing."
-  `(anl-with (s server (anc-scenario ,summary-steps))
-     (anc-start s)
+  "Run a turn whose summary request plays SUMMARY-STEPS; check it trimmed instead."
+  `(anl-with (s server (anc-scenario ,summary-steps '((:text "went on") (:finish "stop"))))
+     ;; A small old result and a reply: a trim of them falls short, so
+     ;; the summary is asked for, and they are what the fallback trims.
+     (anc-start s
+                (list :message (list :role "user" :content anc-big))
+                '(:message (:role "assistant" :content :null
+                            :tool_calls [(:id "old" :type "function"
+                                          :function (:name "read" :arguments "{}"))]))
+                `(:message (:role "tool" :tool_call_id "old" :content ,(make-string 300 ?o)))
+                '(:message (:role "assistant" :content "noted")))
      (anc-fit-window s 1300)
      (ordo-session-send s "read it")
      (anl-idle s)
-     (should (= 2 (length (fake-openai-requests server))))
+     (should (= 3 (length (fake-openai-requests server))))
      (should (= 1 (length (anc-summary-requests server))))
-     (should (anc-unchanged-p s))
-     (should (string-match-p "summary" (plist-get (ordo-session-last-entry s 'notice) :text)))))
+     (should (anc-trimmed-instead-p s))
+     (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'notice)
+                                          (string-match-p "trimmed instead" (plist-get e :text))))
+                         (ordo-session-entries s)))
+     ;; R2.5 after a trim that collapsed: a resume sends the same history.
+     (let ((live (cdr (ordo-native--state s :messages))))
+       (should (cl-find-if (lambda (m) (ordo-native-context--marked m)) live))
+       (ordo-session-end s)
+       (anr-resume s)
+       (should (equal (cdr (ordo-native--state s :messages)) live)))))
 
-(ert-deftest anl-a-failed-summary-ends-the-turn-idle ()
+(ert-deftest anl-a-failed-summary-trims-and-goes-on ()
   (anc-failing '((:http 500 "{\"error\":{\"message\":\"summary broke\"}}"))))
 
-(ert-deftest anl-a-summary-that-dies-mid-text-changes-nothing ()
+(ert-deftest anl-a-summary-that-dies-mid-text-trims-and-goes-on ()
   (anc-failing '((:text "HALF a summ") (:drop))))
 
-(ert-deftest anl-an-empty-summary-changes-nothing ()
+(ert-deftest anl-an-empty-summary-trims-and-goes-on ()
   (anc-failing '((:text "   ") (:finish "stop"))))
 
-(ert-deftest anl-a-truncated-summary-changes-nothing ()
+(ert-deftest anl-a-truncated-summary-trims-and-goes-on ()
   (anc-failing '((:text "HALF a summary") (:finish "length"))))
+
+(ert-deftest anl-a-failed-summary-with-nothing-to-trim-ends-the-turn ()
+  ;; R2.7's other branch: a big first prompt and a reply cannot be
+  ;; trimmed, so the turn ends with the history unchanged.
+  (anl-with (s server (anc-scenario '((:http 500 "{\"error\":{\"message\":\"summary broke\"}}"))))
+    (anc-start s)
+    (anc-fit-window s 1300)
+    (ordo-session-send s "read it")
+    (anl-idle s)
+    (should (= 2 (length (fake-openai-requests server))))
+    (should (equal (ordo-session-stop-reason s) "error"))
+    (should-not (cl-find-if (lambda (r) (or (plist-get r :trim) (plist-get r :compact)))
+                            (anr-log-lines s)))
+    (should (string-search "EARLY" (format "%S" (ordo-native--state s :messages))))
+    (should (anl-all-calls-answered-p (cdr (ordo-native--state s :messages))))))
 
 (ert-deftest anl-a-call-id-is-unique-across-the-history ()
   ;; Review: a provider that names every call call-1 still gets one id
-  ;; per call in the history, so `history' finds the right one.
+  ;; per call in the history, so a trim and `history' find the right one.
   (anl-with (s _server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
                                     ((:text "one") (:finish "stop"))
                                     ,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
@@ -1543,6 +1580,31 @@ request past 80 % of the window, and the older part is that history."
                        :full ,(make-string 100000 ?f)))
     (should (<= (length (car (ordo-native-history s '(:call_id "c1") ordo-native-result-cap)))
                 ordo-native-result-cap))))
+
+(ert-deftest anl-a-trim-that-is-enough-sends-no-summary ()
+  ;; R2.1 and R2.4: old tool results alone exceed the threshold, so the
+  ;; trim stubs them and no summary request is made.
+  (anl-with (s server '(:replies (((:text "ok") (:finish "stop")))))
+    (anc-start s
+               '(:message (:role "user" :content "first"))
+               `(:message (:role "assistant" :content :null
+                           :tool_calls [(:id "old" :type "function"
+                                         :function (:name "read" :arguments "{}"))]))
+               `(:message (:role "tool" :tool_call_id "old" :content ,anc-big))
+               '(:message (:role "assistant" :content "read")))
+    (anc-fit-window s 1000)
+    (anl-turn s "go on")
+    (should (= 1 (length (fake-openai-requests server))))
+    (should-not (anc-summary-requests server))
+    (should-not (string-search "EARLY" (format "%S" (anl-messages server 0))))
+    (should (string-match-p "history with call_id \"old\""
+                            (cdr (assoc "old" (anl-tool-results (anl-messages server 0))))))
+    (should (cl-find-if (lambda (r) (plist-get r :trim)) (anr-log-lines s)))
+    ;; R2.5: a resume rebuilds the history the live session sent.
+    (let ((live (cdr (ordo-native--state s :messages))))
+      (ordo-session-end s)
+      (anr-resume s)
+      (should (equal (cdr (ordo-native--state s :messages)) live)))))
 
 (ert-deftest anl-cancel-during-a-summary-stops-it ()
   (anl-with (s server (anc-scenario '((:pause 2) (:text "LATE") (:finish "stop"))))

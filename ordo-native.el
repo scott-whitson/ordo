@@ -572,8 +572,9 @@ TEXT is the notice's text; it defaults to saying the request failed."
   "Run one model request for session S's current turn.
 Steering text waiting since the last request goes in first, as user
 messages.  When the request would pass 80 % of the window, the older
-history is compacted first (`ordo-native--compact'), and the request is
-then sent with COMPACTED non-nil, which compacts no further."
+history is trimmed first (`ordo-native--trim') when that is enough, and
+compacted (`ordo-native--compact') when it is not; the request is then
+sent with COMPACTED non-nil, which trims and compacts no further."
   (let* ((turn (ordo-native--state s :turn))
          (window (ordo-native--state s :window))
          fixed total note messages)
@@ -603,6 +604,9 @@ then sent with COMPACTED non-nil, which compacts no further."
       (let ((text (format "The instructions and tools alone need %d tokens of a %d-token window; shorten the instructions or use a model with a larger window."
                           fixed window)))
         (ordo-native--failed s (list :code 'context :message text) text)))
+     ((and (> total (* 0.8 window)) (not compacted)
+           (ordo-native--trim s total (- total (floor (* 0.8 window)))))
+      (ordo-native--send s t))
      ((and (> total (* 0.8 window)) (not compacted)
            (ordo-native--worth-compacting-p
             (car (ordo-native-context-split (cdr (ordo-native--state s :messages))))))
@@ -776,14 +780,48 @@ streamed before a failure is kept (`ordo-native--summary-failed')."
     (error (ordo-native--summary-failed s 'error (error-message-string err)))))
 
 (defun ordo-native--summary-failed (s code message)
-  "End session S's turn because its summary request failed with CODE and MESSAGE.
-Unlike `ordo-native--failed' on a reply, nothing the summary streamed
-is kept: a part of a summary must not stand for the history it would
-have replaced, which stays as it was."
-  (ordo-native--failed
-   s (list :code code :message message)
-   (format "The summary of the earlier conversation failed (%s), so the request was not sent and the history is unchanged."
-           message)))
+  "Go on in session S without the summary that failed with CODE and MESSAGE.
+Nothing the summary streamed is kept: a part of a summary must not stand
+for the history it would have replaced.  The older history is trimmed
+as far as it can be instead, and the request is sent; when there is
+nothing to trim, the turn ends and the history is unchanged."
+  (let ((before (ordo-native--size s)))
+    (if (ordo-native--trim s before 0 t)
+        (progn
+          (ordo-session-notice
+           s (format "The summary of the earlier conversation failed (%s), so it was trimmed instead (%d → %d tokens)."
+                     message before (ordo-native--size s)))
+          (ordo-native--send s t))
+      (ordo-native--failed
+       s (list :code code :message message)
+       (format "The summary of the earlier conversation failed (%s), so the request was not sent and the history is unchanged."
+               message)))))
+
+(defun ordo-native--size (s)
+  "Return the estimated tokens of session S's request, note aside."
+  (+ (ordo-native--fixed-size s)
+     (ordo-native-context-estimate (vconcat (cdr (ordo-native--state s :messages))))))
+
+(defun ordo-native--trim (s before excess &optional all)
+  "Trim session S's older history by EXCESS tokens, or by all it can with ALL.
+BEFORE is the request's size in tokens.  Return non-nil when the trim
+was applied: it saved at least EXCESS, or ALL was given and anything
+could be trimmed.  An applied trim goes to the log as a `trim' record,
+which a resume applies again, and, without ALL, posts a notice."
+  (let* ((messages (ordo-native--state s :messages))
+         (trim (ordo-native-context-trim (cdr messages) excess all)))
+    (when (and trim (or all (>= (nth 2 trim) excess)))
+      (ordo-native--put s :messages
+                        (cons (car messages)
+                              (ordo-native-context-apply-trim
+                               (cdr messages) (nth 0 trim) (nth 1 trim))))
+      (ordo-native--log s (list :trim (list :stubbed (vconcat (nth 0 trim))
+                                            :collapsed (nth 1 trim))))
+      (unless all
+        (ordo-session-notice
+         s (format "Trimmed the earlier conversation: %d tool results stubbed, %d messages collapsed (%d → %d tokens)."
+                   (length (nth 0 trim)) (nth 1 trim) before (ordo-native--size s))))
+      t)))
 
 (defun ordo-native--compact (s turn before then)
   "Replace session S's older history with a summary, then call THEN.
@@ -874,9 +912,9 @@ ends the turn, unless steering text waits for another request."
   "Return CALLS with each id made unique within the reply and HISTORY.
 A repeated id gets a suffix, so each call gets its own result: a strict
 provider refuses a history in which a call has none.  An id is also
-unique across HISTORY, the messages before the reply, because the
-`history' tool finds a result by its id, and some providers use the
-same ids in every reply."
+unique across HISTORY, the messages before the reply, because a trim
+and the `history' tool find a result by its id, and some providers use
+the same ids in every reply."
   (let ((seen (cl-loop for m in history
                        append (cl-loop for c across (or (plist-get m :tool_calls) [])
                                        collect (plist-get c :id)))))
@@ -1076,7 +1114,8 @@ the session's own answer, so the turn moves on to that request."
 ;; to the session's log as it joins the conversation, so a crash loses at
 ;; most the reply in flight.  The log is JSON lines, each
 ;; {"message": MSG}, with "failed": true for a failed tool result and
-;; "full": TEXT for one cut before it joined the conversation, or
+;; "full": TEXT for one cut before it joined the conversation,
+;; {"trim": {"stubbed": IDS, "collapsed": N}}, or
 ;; {"compact": N, "summary": TEXT}.  It lives in
 ;; `ordo-session-native-log', where `ordo-session-delete' moves it with
 ;; the transcript.
@@ -1087,8 +1126,8 @@ the session's own answer, so the turn moves on to that request."
 
 (defun ordo-native--log (s record)
   "Append RECORD to session S's message log, as one JSON line.
-RECORD is (:message MSG [:failed t] [:full TEXT]) or (:compact N
-:summary TEXT).  The
+RECORD is (:message MSG [:failed t] [:full TEXT]), (:compact N
+:summary TEXT) or (:trim (:stubbed IDS :collapsed N)).  The
 first write of a run ends a line a crash left half written, so that line
 spoils only itself.  A failed write adds one notice per session and does
 not stop the turn."
@@ -1178,7 +1217,7 @@ TEXT is at most LIMIT characters."
                                          (plist-get args :offset) limit (plist-get args :limit))
                       nil))))
            ((eq (plist-get args :messages) t)
-            (let* ((last (cl-position-if (lambda (r) (plist-get r :compact))
+            (let* ((last (cl-position-if (lambda (r) (or (plist-get r :compact) (plist-get r :trim)))
                                          records :from-end t))
                    (before (cl-loop for r in (if last (cl-subseq records 0 last) records)
                                     for m = (plist-get r :message)
@@ -1207,7 +1246,7 @@ TEXT is at most LIMIT characters."
 (defun ordo-native-log-read (file)
   "Return (RECORDS . HISTORY) read from FILE, a message log.
 RECORDS are its message records, (:message MSG [:failed t]), in order,
-for the entries.  HISTORY is the messages with each compaction applied,
+for the entries.  HISTORY is the messages with each compaction and trim applied,
 for the model.  A line that is not a record is skipped, and a missing
 file reads as no record.
 
@@ -1248,6 +1287,13 @@ so a compaction's count still matches."
                        (setq open (delq nil (mapcar (lambda (c) (plist-get c :id))
                                                     (append (plist-get message :tool_calls)
                                                             nil))))))
+                    ((consp (plist-get record :trim))
+                     (close-calls)
+                     (let ((trim (plist-get record :trim)))
+                       (setq history (reverse (ordo-native-context-apply-trim
+                                               (reverse history)
+                                               (append (plist-get trim :stubbed) nil)
+                                               (plist-get trim :collapsed))))))
                     ((and (natnump n) (stringp (plist-get record :summary)))
                      (close-calls)
                      (setq history (reverse (cons (ordo-native--summary-message

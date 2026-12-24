@@ -127,7 +127,7 @@ when the call runs, which answers an unknown one with an error result."
         :count (:type "integer" :description "How many results, 1 to 10"))
       '("query"))
      (ordo-native-tools--def
-      "history" "Read back what was cut from this session's context.  CALL_ID returns the full text of a tool result that was cut; MESSAGES true returns the messages from before the latest compaction, filtered by PATTERN, a regular expression.  OFFSET and LIMIT page the text in characters, or the messages by count.  Use it when an exact earlier output is needed and what is left in context does not hold it."
+      "history" "Read back what was cut from this session's context.  CALL_ID returns the full text of a tool result that was cut; MESSAGES true returns the messages from before the latest compaction or trim, filtered by PATTERN, a regular expression.  OFFSET and LIMIT page the text in characters, or the messages by count.  Use it when an exact earlier output is needed and what is left in context does not hold it."
       '(:call_id (:type "string") :messages (:type "boolean")
         :pattern (:type "string") :offset (:type "integer") :limit (:type "integer"))
       '())

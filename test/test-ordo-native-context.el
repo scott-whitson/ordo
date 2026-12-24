@@ -61,5 +61,74 @@
     (should (string-match-p "characters cut" (plist-get (car (nth 1 pieces)) :content)))
     (should (equal (nth 2 pieces) (list (anx-u "b"))))))
 
+;;;; Trimming
+
+(defun anx-call (id)
+  "Return an assistant message that calls `read' as ID."
+  (list :role "assistant" :content :null
+        :tool_calls (vector (list :id id :type "function"
+                                  :function (list :name "read" :arguments "{}")))))
+
+(defun anx-result (id n)
+  "Return the result of call ID, N characters long."
+  (list :role "tool" :tool_call_id id :content (make-string n ?r)))
+
+(defconst anx-history
+  (list '(:role "user" :content "first prompt")
+        (anx-call "a") (anx-result "a" 3000)
+        (anx-call "b") (anx-result "b" 3000)
+        '(:role "assistant" :content "between")
+        '(:role "user" :content "current prompt")
+        (anx-call "c") (anx-result "c" 3000)
+        (anx-call "d") (anx-result "d" 3000))
+  "A history whose newest exchange is call d and its result.")
+
+(ert-deftest anx-trim-stubs-oldest-first-and-stops-when-enough ()
+  (let ((trim (ordo-native-context-trim anx-history 500)))
+    (should (equal (nth 0 trim) '("a")))
+    (should (= (nth 1 trim) 0))
+    (should (>= (nth 2 trim) 500))
+    (let ((stub (plist-get (nth 2 (ordo-native-context-apply-trim anx-history '("a") 0))
+                           :content)))
+      (should (string-match-p "read" stub))
+      (should (string-match-p "call_id \"a\"" stub))
+      (should (string-match-p "3000 characters" stub)))))
+
+(ert-deftest anx-trim-never-touches-the-first-message-or-the-newest-exchange ()
+  (let* ((trim (ordo-native-context-trim anx-history 0 t))
+         (out (ordo-native-context-apply-trim anx-history (nth 0 trim) (nth 1 trim))))
+    (should (equal (car out) (car anx-history)))
+    (should (equal (last out 2) (last anx-history 2)))
+    (should-not (member "d" (nth 0 trim)))))
+
+(ert-deftest anx-the-collapse-keeps-the-newest-prompt-and-whole-units ()
+  ;; Everything before "current prompt" may collapse; the prompt and the
+  ;; call c after it stay, and no result is left without its call.
+  (let* ((trim (ordo-native-context-trim anx-history 100000 t))
+         (out (ordo-native-context-apply-trim anx-history (nth 0 trim) (nth 1 trim))))
+    (should (= (nth 1 trim) 5))
+    (should (string-match-p "5 earlier messages" (plist-get (nth 1 out) :content)))
+    (should (equal (plist-get (nth 2 out) :content) "current prompt"))
+    (should (equal (plist-get (nth 3 out) :tool_calls) (plist-get (anx-call "c") :tool_calls)))
+    (should (equal (plist-get (nth 4 out) :role) "tool"))))
+
+(ert-deftest anx-a-marker-is-no-prompt-and-is-counted-again ()
+  ;; Review: after one collapse, the marker must not stop the next, and
+  ;; the new marker counts what the old one stood for.
+  (let* ((history (list '(:role "user" :content "the prompt")
+                        (ordo-native-context--marker 5)
+                        (anx-call "a") (anx-result "a" 3000)
+                        (anx-call "b") (anx-result "b" 3000)
+                        (anx-call "c") (anx-result "c" 3000)))
+         (trim (ordo-native-context-trim history 100000 t))
+         (out (ordo-native-context-apply-trim history (nth 0 trim) (nth 1 trim))))
+    (should (= (nth 1 trim) 5))
+    (should (string-match-p "\\`\\[9 earlier messages" (plist-get (nth 1 out) :content)))
+    (should (equal (last out 2) (last history 2)))))
+
+(ert-deftest anx-nothing-to-trim-is-nil ()
+  (should-not (ordo-native-context-trim
+               '((:role "user" :content "a") (:role "assistant" :content "b")) 100)))
+
 (provide 'test-ordo-native-context)
 ;;; test-ordo-native-context.el ends here

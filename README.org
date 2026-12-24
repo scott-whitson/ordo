@@ -382,8 +382,8 @@ tool result enters the conversation at no more than a quarter of the window or
 start and end; the line between them names the call, and the log keeps the
 whole text under ~full~. ~history~ reads the session's own log back and asks in
 no mode: given a call id it returns that result's whole text, and given
-~messages~ true it returns the messages from before the latest compaction,
-optionally filtered by a regular expression, both paged by ~offset~ and
+~messages~ true it returns the messages from before the latest compaction or
+trim, optionally filtered by a regular expression, both paged by ~offset~ and
 ~limit~. A tool process may print up to 1,000,000 characters before it is
 killed. A resume rebuilds the conversation from the log and
 offers the saved model. It starts in the ~:session-default-modes~ mode, and an
@@ -452,17 +452,26 @@ server has reported its window, 8,192 tokens is assumed. A project's
 one linked out of it is skipped with a notice. Each file is read up to four
 times the window in bytes.
 
-When a request would pass 80 % of the window, the older history is summarized
-first by the same model, with thinking off and no tools, and replaced by that
-summary; the newest reply with its tool results is kept whole. History larger
+When a request would pass 80 % of the window, the older history is trimmed
+first, with no model request: old tool results become stubs that name the call,
+oldest first, and then whole exchanges after the session's first message and
+before the newest prompt collapse into one marker, until the request fits. A
+notice says what was trimmed, and the message log records it, so a resume sends
+the same history; ~history~ returns what a stub or marker stands for. When the
+trim is not enough, it is discarded and the older history is summarized by the
+same model. The summary request has thinking off and no tools, and the older
+history is replaced by the summary; the newest reply with its tool results is
+kept whole. History larger
 than half the window is summarized in pieces, and the piece summaries are then
 combined. A notice says how many messages were compacted and the size before
 and after, and the message log records the compaction, so a resume sends the
 summary too while the chat still shows the whole conversation. When even the
 newest reply does not fit, the turn stops with a notice. Older history under
 about 1,000 tokens, or only an earlier summary, is not summarized again. A
-summary that fails, is empty or is cut at the length limit ends the turn with
-a notice and changes nothing. A summary's cost counts in the usage; its tokens
+summary that fails, is empty or is cut at the length limit is replaced by the
+fullest trim, and the turn goes on with a notice; it ends, with the history
+unchanged, only when there is nothing to trim. A summary's cost counts in the
+usage; its tokens
 do not. The system message is built again once the server reports its window.
 
 *** When an agent writes a file you have open
