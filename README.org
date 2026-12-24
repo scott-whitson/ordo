@@ -372,16 +372,20 @@ list (~GET /models~), unless the entry lists ~:models~. A session is saved
 with its model. A native session also keeps a message log, the API messages
 it sent, as JSON lines in ~.native/<id>.jsonl~ under ~ordo-session-directory~;
 it is appended as each message joins the conversation, so a crash loses at
-most the reply in flight. A tool result enters the conversation at no more than
-a quarter of the window or 20,480 characters (~ordo-native-result-cap~),
-whichever is less, keeping its start and end; the line between them names the
-call, and the log keeps the whole text under ~full~. ~history~ reads the
-session's own log back and asks in no mode: given a call id it returns that
-result's whole text, and given ~messages~ true it returns the messages from
-before the latest compaction, optionally filtered by a regular expression, both
-paged by ~offset~ and ~limit~. A tool process may print up to 1,000,000
-characters before it is killed. A resume rebuilds the conversation from the log
-and
+most the reply in flight. A model request that fails with HTTP 429, 500, 502,
+503, 504 or 529, or a transport error, before anything has streamed is sent
+again up to three times, after 2, 8 and 30 s, or after the response's
+~Retry-After~ when that is at most 120 s; each retry posts a notice, and a
+cancel during the wait sends nothing more. Any other failure ends the turn. A
+tool result enters the conversation at no more than a quarter of the window or
+20,480 characters (~ordo-native-result-cap~), whichever is less, keeping its
+start and end; the line between them names the call, and the log keeps the
+whole text under ~full~. ~history~ reads the session's own log back and asks in
+no mode: given a call id it returns that result's whole text, and given
+~messages~ true it returns the messages from before the latest compaction,
+optionally filtered by a regular expression, both paged by ~offset~ and
+~limit~. A tool process may print up to 1,000,000 characters before it is
+killed. A resume rebuilds the conversation from the log and
 offers the saved model. It starts in the ~:session-default-modes~ mode, and an
 "always" answer from the earlier run does not carry over. A tool call that a
 crash left without a result gets the result "interrupted". A session with no

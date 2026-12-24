@@ -534,6 +534,9 @@ A request still running is cancelled."
   (when-let* ((proc (ordo-native--state s :request)))
     (when (process-live-p proc)
       (ordo-native-api-cancel proc)))
+  (when-let* ((timer (ordo-native--state s :retry-timer)))
+    (cancel-timer timer))
+  (ordo-native--put s :retry-timer nil)
   (ordo-native--put s :request nil)
   (unless (string-empty-p (or text ""))
     (ordo-native--append s (list :role "assistant" :content text)))
@@ -613,7 +616,8 @@ then sent with COMPACTED non-nil, which compacts no further."
           (progn
             (ordo-native--put
              s :request
-             (ordo-native-api-chat
+             (ordo-native--chat
+              s turn
               (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
               (ordo-native--request-body s messages
                                          (ordo-native-tools-definitions s))
@@ -632,6 +636,61 @@ then sent with COMPACTED non-nil, which compacts no further."
         ;; missing, fails the turn as a failed request does.
         (error (ordo-native--failed
                 s (list :code 'error :message (error-message-string err)))))))))
+
+;;;; Retry
+
+(defvar ordo-native-retry-waits '(2 8 30)
+  "Seconds to wait before each retry of a model request that failed.
+Its length is the number of retries.")
+
+(defconst ordo-native--transient-codes '(429 500 502 503 504 529 curl)
+  "The failures of a model request worth retrying.")
+
+(defun ordo-native--chat (s turn provider body &rest keys)
+  "Call `ordo-native-api-chat' with PROVIDER, BODY and KEYS for session S's TURN.
+A request that fails with one of `ordo-native--transient-codes' before
+anything streamed is sent again after each wait of
+`ordo-native-retry-waits', or after the response's `Retry-After' when
+that is at most 120 seconds.  Each retry posts a notice, and keeps its
+process as S's `:request'.  The wait's timer is S's `:retry-timer',
+which `ordo-native--close-turn' cancels.  Any other failure, or the
+last, goes to the `:on-error' of KEYS.  Return the first process."
+  (let ((waits ordo-native-retry-waits)
+        (on-error (plist-get keys :on-error))
+        (n 0))
+    (cl-labels
+        ((start ()
+           (apply #'ordo-native-api-chat provider body
+                  (plist-put (copy-sequence keys) :on-error #'failed)))
+         (failed (err)
+           (let* ((partial (plist-get err :partial))
+                  (after (plist-get err :retry-after))
+                  (wait (if (and (numberp after) (<= after 120)) after (car waits))))
+             (if (and waits
+                      (eq turn (ordo-native--state s :turn))
+                      (memq (plist-get err :code) ordo-native--transient-codes)
+                      (string-empty-p (or (plist-get partial :content) ""))
+                      (string-empty-p (or (plist-get partial :reasoning) ""))
+                      (null (plist-get partial :tool-calls)))
+                 (progn
+                   (setq waits (cdr waits))
+                   (cl-incf n)
+                   (ordo-session-notice
+                    s (format "The model request failed (%s); retry %d of %d in %s s."
+                              (plist-get err :message) n (length ordo-native-retry-waits) wait))
+                   (ordo-native--put
+                    s :retry-timer
+                    (run-at-time wait nil
+                                 (ordo-native--live
+                                  s turn (lambda ()
+                                           (ordo-native--put s :retry-timer nil)
+                                           (condition-case e
+                                               (ordo-native--put s :request (start))
+                                             (error (funcall on-error
+                                                             (list :code 'error
+                                                                   :message (error-message-string e))))))))))
+               (funcall on-error err)))))
+      (start))))
 
 ;;;; Compaction
 
@@ -689,7 +748,8 @@ streamed before a failure is kept (`ordo-native--summary-failed')."
   (condition-case err
       (ordo-native--put
        s :request
-       (ordo-native-api-chat
+       (ordo-native--chat
+        s turn
         (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
         (ordo-native--request-body
          s (list (list :role "system" :content ordo-native--summary-prompt)

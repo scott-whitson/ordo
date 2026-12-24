@@ -13,7 +13,10 @@ S is a session on provider \"fake\" with model \"m1\", already started."
   (declare (indent 1))
   (let ((s (nth 0 spec)) (server (nth 1 spec)) (scenario (nth 2 spec)))
     `(fake-openai-with (,server ,scenario)
+       ;; No retry unless a test asks for one: a scripted failure is
+       ;; meant to fail the request it answers.
        (let ((ordo-session-mcp-servers nil)
+             (ordo-native-retry-waits nil)
              (,s (ordo-session-create (make-ordo-native-backend :name "fake")
                                      fake-openai-project "t")))
          (setf (ordo-session-model ,s) "m1")
@@ -208,6 +211,57 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should-not (process-live-p proc))
       (accept-process-output nil 0.3)
       (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "par")))))
+
+(ert-deftest anl-a-transient-failure-is-retried ()
+  ;; R4.1 to R4.3: two 503s, then a reply; the turn completes after two
+  ;; notices, and the third request is the one answered.
+  (anl-with (s server '(:replies (((:http 503 "{\"error\":{\"message\":\"busy\"}}"))
+                                   ((:http 503 "{\"error\":{\"message\":\"busy\"}}"))
+                                   ((:text "ok") (:finish "stop")))))
+    (let ((ordo-native-retry-waits '(0.05 0.05 0.05)))
+      (anl-turn s "hello")
+      (should (equal (ordo-session-stop-reason s) "end_turn"))
+      (should (= 3 (length (fake-openai-requests server))))
+      (should (= 2 (cl-count-if (lambda (e) (and (eq (plist-get e :type) 'notice)
+                                                 (string-match-p "retry" (plist-get e :text))))
+                                (ordo-session-entries s)))))))
+
+(ert-deftest anl-a-400-is-not-retried ()
+  (anl-with (s server '(:replies (((:http 400 "{\"error\":{\"message\":\"bad\"}}")))))
+    (let ((ordo-native-retry-waits '(0.05 0.05 0.05)))
+      (anl-turn s "hello")
+      (should (equal (ordo-session-stop-reason s) "error"))
+      (should (= 1 (length (fake-openai-requests server)))))))
+
+(ert-deftest anl-a-failure-after-streaming-is-not-retried ()
+  (anl-with (s server '(:replies (((:text "par") (:drop)))))
+    (let ((ordo-native-retry-waits '(0.05 0.05 0.05)))
+      (anl-turn s "hello")
+      (should (equal (ordo-session-stop-reason s) "error"))
+      (should (= 1 (length (fake-openai-requests server)))))))
+
+(ert-deftest anl-a-cancel-during-the-wait-sends-nothing-more ()
+  ;; R4.4: the timer is cancelled with the turn.
+  (anl-with (s server '(:replies (((:http 503 "{}")))))
+    (let ((ordo-native-retry-waits '(0.5)))
+      (ordo-session-send s "hello")
+      (ordo-test-wait-until (lambda () (ordo-native--state s :retry-timer)))
+      (ordo-session-cancel s)
+      (should-not (ordo-native--state s :retry-timer))
+      (accept-process-output nil 0.8)
+      (should (= 1 (length (fake-openai-requests server))))
+      (should (eq (ordo-session-status s) 'idle)))))
+
+(ert-deftest anl-retry-after-sets-the-wait ()
+  ;; R4.2: a `Retry-After' of at most 120 s replaces the wait.
+  (anl-with (s _server '(:replies (((:http 429 "{}" "Retry-After: 0\r\n"))
+                                    ((:text "ok") (:finish "stop")))))
+    (let ((ordo-native-retry-waits '(60)))
+      (anl-turn s "hello")
+      (should (equal (ordo-session-stop-reason s) "end_turn"))
+      (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'notice)
+                                           (string-match-p "in 0 s" (plist-get e :text))))
+                          (ordo-session-entries s))))))
 
 (ert-deftest anl-a-late-chunk-after-an-error-is-ignored ()
   (anl-with (s _server '(:replies (((:event "{\"error\":{\"message\":\"boom\"}}")

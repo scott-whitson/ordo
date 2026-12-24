@@ -102,11 +102,12 @@ usage asked for.  ON-TEXT and ON-REASONING get each delta string.
 ON-DONE gets the reply, (:content TEXT :reasoning TEXT :tool-calls
 \((:id ID :name NAME :arguments STRING) ...) :finish REASON :usage
 PLIST-OR-NIL).  ON-ERROR gets (:code CODE :message MESSAGE :partial
-REPLY), where CODE is the HTTP status, `curl' for a transport failure,
-or `stream' for an error chunk without a numeric code, and PARTIAL is
-what arrived before the failure.  Exactly one of ON-DONE and ON-ERROR is
-called, and neither once `ordo-native-api-cancel' has cancelled the
-process."
+REPLY :retry-after SECONDS), where CODE is the HTTP status, `curl' for a
+transport failure, or `stream' for an error chunk without a numeric
+code, PARTIAL is what arrived before the failure, and SECONDS is the
+response's `Retry-After' in seconds, or nil.  Exactly one of ON-DONE
+and ON-ERROR is called, and neither once `ordo-native-api-cancel' has
+cancelled the process."
   (let ((content nil) (reasoning nil) (tools nil) (finish nil) (usage nil)
         (done nil) (ended nil) (proc nil)
         (body (copy-sequence body)))
@@ -132,8 +133,9 @@ process."
            (unless (or ended (process-get proc 'ordo-native-api-cancelled))
              (setq ended t)
              (when fn (funcall fn arg))))
-         (fail (code message)
-           (end on-error (list :code code :message message :partial (reply))))
+         (fail (code message &optional retry-after)
+           (end on-error (list :code code :message message :partial (reply)
+                               :retry-after retry-after)))
          (delta (d)
            (when-let* ((s (plist-get d :content)) ((not (string-empty-p s))))
              (push s content)
@@ -216,10 +218,18 @@ process."
                                  (msg (plist-get (plist-get (ordo-native-api--json text) :error)
                                                  :message)))
                             (fail (plz-response-status response)
-                                  (or msg (format "HTTP %d" (plz-response-status response))))))
+                                  (or msg (format "HTTP %d" (plz-response-status response)))
+                                  (ordo-native-api--retry-after response))))
                          ((plz-error-curl-error err)
                           (fail 'curl (cdr (plz-error-curl-error err))))
                          (t (fail 'curl (plz-error-message err))))))))))))
+
+(defun ordo-native-api--retry-after (response)
+  "Return RESPONSE's `Retry-After' header in whole seconds, or nil.
+An HTTP date, the header's other form, reads as nil."
+  (when-let* ((value (alist-get 'retry-after (plz-response-headers response)))
+              ((string-match-p "\\`[ \t]*[0-9]+[ \t]*\\'" value)))
+    (string-to-number value)))
 
 (defun ordo-native-api-cancel (process)
   "Cancel the chat request PROCESS, so that none of its callbacks run.

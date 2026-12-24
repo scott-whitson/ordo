@@ -18,7 +18,7 @@
 ;;
 ;; A STEP is one of (:reasoning S), (:text S), (:tool-call INDEX ID NAME
 ;; ARGS), (:usage PLIST), (:split JSON), (:event JSON), (:pause SECONDS),
-;; (:http STATUS BODY), (:drop) or (:finish REASON).  `:event' writes JSON
+;; (:http STATUS BODY [HEADERS]), (:drop) or (:finish REASON).  `:event' writes JSON
 ;; as one data line, unwrapped.  `:split' writes one data line in two
 ;; writes, cut inside its first multibyte character.  Chat requests beyond
 ;; the scripted replies answer (:text "ok") (:finish "stop").
@@ -127,12 +127,13 @@ provider, \"fake\", at its URL.  `ordo-session-directory' and
   (when (process-live-p conn)
     (process-send-string conn (fake-openai--bytes string))))
 
-(defun fake-openai--respond (conn status json)
-  "Answer CONN with STATUS and the JSON body, then close it."
+(defun fake-openai--respond (conn status json &optional headers)
+  "Answer CONN with STATUS and the JSON body, then close it.
+HEADERS, a string of header lines each ending in CRLF, go first."
   (let ((body (fake-openai--bytes json)))
     (fake-openai--send
-     conn (format "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-                  status (if (= status 200) "OK" "Error") (length body) body))
+     conn (format "HTTP/1.1 %d %s\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+                  status (if (= status 200) "OK" "Error") (or headers "") (length body) body))
     (delete-process conn)))
 
 (defun fake-openai--answer (server conn req)
@@ -201,6 +202,7 @@ provider, \"fake\", at its URL.  `ordo-session-directory' and
         (`(:event ,json) (fake-openai--send conn (format "data: %s\n\n" json)))
         (`(:pause ,seconds) (setq delay seconds))
         (`(:http ,status ,body) (fake-openai--respond conn status body))
+        (`(:http ,status ,body ,headers) (fake-openai--respond conn status body headers))
         (`(:drop) (delete-process conn))
         (`(:finish ,reason)
          (fake-openai--send conn (fake-openai--event nil reason))
