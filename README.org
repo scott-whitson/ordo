@@ -459,9 +459,15 @@ before the newest prompt collapse into one marker, until the request fits. A
 notice says what was trimmed, and the message log records it, so a resume sends
 the same history; ~history~ returns what a stub or marker stands for. When the
 trim is not enough, it is discarded and the older history is summarized by the
-same model. The summary request has thinking off and no tools, and the older
-history is replaced by the summary; the newest reply with its tool results is
-kept whole. History larger
+same model. Before the summary, a session with a running ~unidex~ server gets
+one distill round (~ordo-native-distill-at-compaction~, on by default; a crew
+member or another session's delegate never distills): the same request plus an
+instruction to call ~unidex_remember~ for each durable fact, with its evidence.
+Only unidex's tools run in that round, at most five rounds of calls; nothing of
+it joins the history, its calls show as entries, a notice gives the count, and
+a failure posts a notice and the summary goes ahead. The summary request has
+thinking off and no tools, and the older history is replaced by the summary;
+the newest reply with its tool results is kept whole. History larger
 than half the window is summarized in pieces, and the piece summaries are then
 combined. A notice says how many messages were compacted and the size before
 and after, and the message log records the compaction, so a resume sends the

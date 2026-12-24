@@ -696,6 +696,111 @@ last, goes to the `:on-error' of KEYS.  Return the first process."
                (funcall on-error err)))))
       (start))))
 
+;;;; Distill before compaction
+;;
+;; Before older history is summarized away, the session's own model gets
+;; one round to write what will stay true to unidex.  The round sends the
+;; history the last request sent, with the same tools, plus one
+;; instruction at the end, so the provider's prompt cache can serve all
+;; but the instruction.  Nothing of the round joins the history: its
+;; messages go to the log as `distill' records, which a resume skips, and
+;; its tool calls show as entries.  Only unidex's tools run.
+
+(defcustom ordo-native-distill-at-compaction t
+  "Non-nil: before a summary, a native session distills to unidex.
+It applies only to a session with a unidex server that is not a crew
+member or another session's delegate."
+  :type 'boolean :group 'ordo)
+
+(defconst ordo-native--distill-rounds 5
+  "The most rounds of tool calls one distill may take.")
+
+(defconst ordo-native--distill-prompt
+  "The earlier part of this conversation is about to be summarized, and \
+its detail will leave your context.  Before it does, call \
+`mcp__unidex__unidex_remember` once for each durable fact you learned \
+here, passing the turn or output that showed it as evidence.  A durable \
+fact will still be true in a later session and has evidence above, such \
+as \"the gate's check command is `bash test/run.sh`\" with the turn that \
+ran it.  Do not remember the progress of the current task or a guess, \
+such as \"I am halfway through the refactor\" or \"the bug is probably in \
+the parser\".  Only unidex tools run now.  When nothing is worth \
+remembering, or you are done, reply with one short line and no tool call."
+  "The instruction of a distill round.")
+
+(defun ordo-native--distill-p (s)
+  "Return non-nil when session S distills before its history is summarized."
+  (let ((unidex (ordo-native-mcp-unidex s)))
+    (and ordo-native-distill-at-compaction
+         unidex
+         (process-live-p (ordo-native-mcp--server-process unidex))
+         (not (ordo-session-crew s))
+         (not (ordo-native-tools-delegated-p s)))))
+
+(defun ordo-native--distill (s turn then)
+  "Run session S's distill round in TURN, then call THEN.
+A failure, or the round limit, posts a notice and calls THEN all the
+same; a cancel ends the turn, and THEN is never called."
+  (let* ((messages (ordo-native--state s :messages))
+         (after (or (plist-get (car (last (ordo-session-entries s))) :id) 0))
+         (extra nil) (rounds 0))
+    (cl-labels
+        ((finish (text) (ordo-session-notice s text) (funcall then))
+         (sink (message &rest _)
+           (setq extra (append extra (list message)))
+           (ordo-native--log s (list :distill message)))
+         (request ()
+           (ordo-native--put
+            s :request
+            (ordo-native--chat
+             s turn
+             (ordo-native-api-provider (ordo-native-backend-name (ordo-session-backend s)))
+             (ordo-native--request-body
+              s (append messages
+                        (list (list :role "user" :content ordo-native--distill-prompt))
+                        extra)
+              (ordo-native-tools-definitions s))
+             :on-done (ordo-native--live
+                       s turn (lambda (reply)
+                                (ordo-native--put s :request nil)
+                                (ordo-native--usage s (plist-get reply :usage) t)
+                                (condition-case err (replied reply)
+                                  (error (ordo-native--internal-error s turn err)))))
+             :on-error (ordo-native--live
+                        s turn (lambda (e)
+                                 (ordo-native--usage s (plist-get (plist-get e :partial) :usage) t)
+                                 (finish (format "The distill before compaction did not finish (%s)."
+                                                 (plist-get e :message))))))))
+         (replied (reply)
+           (let ((calls (ordo-native--unique-ids (plist-get reply :tool-calls)
+                                                 (append messages extra)))
+                 (text (plist-get reply :content)))
+             (sink (list :role "assistant"
+                         :content (if (string-empty-p (or text "")) :null text)
+                         :tool_calls (vconcat
+                                      (mapcar (lambda (c)
+                                                (list :id (plist-get c :id) :type "function"
+                                                      :function (list :name (plist-get c :name)
+                                                                      :arguments (plist-get c :arguments))))
+                                              calls))))
+             (cond
+              ((null calls)
+               (finish (format "Distilled %d facts to unidex before compacting."
+                               (ordo-session--remembered s after))))
+              ((>= rounds ordo-native--distill-rounds)
+               (finish (format "The distill before compaction stopped at its limit of %d rounds, after %d facts."
+                               ordo-native--distill-rounds (ordo-session--remembered s after))))
+              (t (cl-incf rounds) (run calls)))))
+         (run (calls)
+           (cond
+            ((null calls) (request))
+            ((string-prefix-p "mcp__unidex__" (plist-get (car calls) :name))
+             (ordo-native--run-call s turn (car calls) (lambda () (run (cdr calls))) #'sink))
+            (t (sink (list :role "tool" :tool_call_id (plist-get (car calls) :id)
+                           :content "not run: only unidex tools run while distilling"))
+               (run (cdr calls))))))
+      (request))))
+
 ;;;; Compaction
 
 (defconst ordo-native--compact-minimum 1000
@@ -824,6 +929,15 @@ which a resume applies again, and, without ALL, posts a notice."
       t)))
 
 (defun ordo-native--compact (s turn before then)
+  "Distill session S's history to unidex, summarize it, then call THEN.
+The distill round runs first when `ordo-native--distill-p' allows it,
+and whatever becomes of it the summary follows; see
+`ordo-native--summarize-older' for TURN, BEFORE and THEN."
+  (if (ordo-native--distill-p s)
+      (ordo-native--distill s turn (lambda () (ordo-native--summarize-older s turn before then)))
+    (ordo-native--summarize-older s turn before then)))
+
+(defun ordo-native--summarize-older (s turn before then)
   "Replace session S's older history with a summary, then call THEN.
 TURN is the running turn and BEFORE the request's size in tokens.  The
 history is split by `ordo-native-context-split'; the older part goes in
@@ -972,12 +1086,13 @@ Once the person has steered, the calls not started yet are not run."
    (t (ordo-native--run-call s turn (car calls)
                              (lambda () (ordo-native--run-calls s turn (cdr calls)))))))
 
-(defun ordo-native--run-call (s turn call next)
+(defun ordo-native--run-call (s turn call next &optional sink)
   "Run CALL in session S's TURN through the tools' dispatch, then call NEXT.
 The call's tool entry goes from pending to in_progress to completed or
-failed, and its result becomes a tool message.  An error before the
-result is the call's result; an error after it, in the work that
-follows, ends the turn (`ordo-native--internal-error')."
+failed, and its result becomes a tool message, appended to the history
+or, when SINK is given, passed to it as (MESSAGE FAILED FULL).  An
+error before the result is the call's result; an error after it, in
+the work that follows, ends the turn (`ordo-native--internal-error')."
   (let* ((id (plist-get call :id))
          (name (plist-get call :name))
          (args (cdr (ignore-errors (ordo-native-tools-parse call))))
@@ -992,11 +1107,12 @@ follows, ends the turn (`ordo-native--internal-error')."
                   (unless done-p
                     (setq done-p t)
                     (ordo-native--put s :tool-process nil)
-                    (ordo-native--append s (list :role "tool" :tool_call_id id
-                                                 :content (ordo-native--pointed
-                                                           result id (ordo-native--output-limit s)))
-                                         (plist-get result :failed)
-                                         (plist-get result :full))
+                    (funcall (or sink (apply-partially #'ordo-native--append s))
+                             (list :role "tool" :tool_call_id id
+                                   :content (ordo-native--pointed
+                                             result id (ordo-native--output-limit s)))
+                             (plist-get result :failed)
+                             (plist-get result :full))
                     (ordo-session-update-entry
                      s entry-id (list :status (if (plist-get result :failed) "failed" "completed")
                                       :content (vconcat (plist-get result :content))))

@@ -507,5 +507,164 @@ else: not into the stored history, and not into the tool rounds after it."
     (accept-process-output nil 0.2)
     (should-not (anm-buffers s))))
 
+;;;; Distill before compaction (design 2026-12-22, part 6)
+
+(defconst anm-distill-unidex
+  "{\"tools\":[{\"name\":\"unidex_recall\"},{\"name\":\"unidex_remember\"}],
+    \"calls\":{\"unidex_recall\":{\"text\":\"\"},\"unidex_remember\":{\"text\":\"stored\"}}}"
+  "A fake unidex that recalls nothing and stores what it is told.")
+
+(defconst anm-big (concat (make-string 5000 ?z) " EARLY")
+  "A first prompt of about 1,700 tokens: worth a summary, and not trimmable.")
+
+(defmacro anm-distilling (spec history replies &rest body)
+  "Run BODY after a turn whose request must compact, as SPEC (S SERVER DIR) says.
+The session has a trusted unidex server; its history after the system
+message is HISTORY, and the model plays REPLIES.  The window leaves
+1,300 tokens for history, and nothing retries."
+  (declare (indent 3))
+  (let ((s (nth 0 spec)) (server (nth 1 spec)) (dir (nth 2 spec)))
+    `(fake-openai-with (,server (list :replies ,replies))
+       (let* ((,dir (file-name-as-directory (make-temp-file "anm" t)))
+              (ordo-session-mcp-servers
+               (anm-servers ,dir anm-distill-unidex '((:name "unidex" :trust t))))
+              (ordo-native-retry-waits nil)
+              (,s (ordo-session-create (make-ordo-native-backend :name "fake")
+                                       fake-openai-project "t")))
+         (unwind-protect
+             (progn
+               (setf (ordo-session-model ,s) "m1")
+               (ordo-backend-start (ordo-session-backend ,s) ,s)
+               (ordo-native-mcp-wait ,s)
+               (ordo-native--put ,s :messages
+                                 (cons (car (ordo-native--state ,s :messages)) ,history))
+               (ordo-native--put ,s :window
+                                 (ceiling (+ (ordo-native--fixed-size ,s) 1300) 0.8))
+               (ordo-session-send ,s "go")
+               (ordo-test-wait-until (lambda () (eq (ordo-session-status ,s) 'idle)))
+               ,@body)
+           (ordo-native-mcp-stop ,s)
+           (delete-directory ,dir t))))))
+
+(defconst anm-distill-history
+  `((:role "user" :content ,anm-big) (:role "assistant" :content "noted"))
+  "A history that only a summary can shrink.")
+
+(defun anm-text (body)
+  "Return the messages of request BODY as one string."
+  (mapconcat (lambda (m) (format "%s" (plist-get m :content))) (plist-get body :messages) "\n"))
+
+(defun anm-remembers (dir)
+  "Return how many `unidex_remember' calls the fake unidex in DIR received."
+  (cl-count-if (lambda (m) (and (equal (plist-get m :method) "tools/call")
+                                (equal (plist-get (plist-get m :params) :name) "unidex_remember")))
+               (anm-log dir)))
+
+(ert-deftest anm-a-summary-is-preceded-by-one-distill-round ()
+  ;; R6.1 to R6.4 and R6.6: the round asks with the history and the
+  ;; instruction, runs unidex_remember, answers shell "not run", ends on
+  ;; a reply without calls, and leaves the history as it was.
+  (anm-distilling (s server dir) anm-distill-history
+      '(((:tool-call 0 "r1" "mcp__unidex__unidex_remember" "{\"subject\":\"x\"}")
+         (:tool-call 1 "x1" "shell" "{\"command\":\"touch nope\"}")
+         (:finish "tool_calls"))
+        ((:text "done") (:finish "stop"))
+        ((:text "SUMMARY") (:finish "stop"))
+        ((:text "ok") (:finish "stop")))
+    (let ((requests (fake-openai-requests server)))
+      (should (= 4 (length requests)))
+      (should (string-search "durable fact" (anm-text (nth 0 requests))))
+      (should (string-search "EARLY" (anm-text (nth 0 requests))))
+      (should (plist-get (nth 0 requests) :tools))
+      (should (string-search "not run: only unidex tools run while distilling"
+                             (anm-text (nth 1 requests))))
+      (should-not (plist-get (nth 2 requests) :tools))
+      (should (string-search "SUMMARY" (anm-text (nth 3 requests))))
+      (should-not (string-search "durable fact" (anm-text (nth 3 requests)))))
+    (should (= 1 (anm-remembers dir)))
+    (should-not (file-exists-p (expand-file-name "nope" fake-openai-project)))
+    (should-not (string-search "durable fact" (format "%S" (ordo-native--state s :messages))))
+    (should (string-match-p "Distilled 1 facts"
+                            (mapconcat (lambda (e) (or (plist-get e :text) ""))
+                                       (ordo-session-entries s) "\n")))
+    ;; The round is in the log, and a resume leaves it out of the history.
+    (let ((log (with-temp-buffer (insert-file-contents (ordo-session-native-log s))
+                                 (buffer-string))))
+      (should (string-search "\"distill\"" log))
+      (should-not (string-search "durable fact"
+                                 (format "%S" (cdr (ordo-native-log-read
+                                                    (ordo-session-native-log s)))))))))
+
+(ert-deftest anm-a-failed-distill-still-compacts ()
+  ;; R6.5: the failure is a notice, and the summary follows.
+  (anm-distilling (s server _dir) anm-distill-history
+      '(((:http 500 "{\"error\":{\"message\":\"distill broke\"}}"))
+        ((:text "SUMMARY") (:finish "stop"))
+        ((:text "ok") (:finish "stop")))
+    (should (= 3 (length (fake-openai-requests server))))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))
+    (should (string-search "SUMMARY" (anm-text (nth 2 (fake-openai-requests server)))))
+    (should (cl-find-if (lambda (e) (string-match-p "distill before compaction did not finish"
+                                                    (or (plist-get e :text) "")))
+                        (ordo-session-entries s)))))
+
+(ert-deftest anm-a-cancel-during-the-distill-does-not-compact ()
+  ;; R6.5: a cancel ends the turn; nothing is summarized or compacted.
+  (fake-openai-with (server '(:replies (((:pause 2) (:text "late") (:finish "stop")))))
+    (let* ((dir (file-name-as-directory (make-temp-file "anm" t)))
+           (ordo-session-mcp-servers
+            (anm-servers dir anm-distill-unidex '((:name "unidex" :trust t))))
+           (s (ordo-session-create (make-ordo-native-backend :name "fake")
+                                   fake-openai-project "t")))
+      (unwind-protect
+          (progn
+            (setf (ordo-session-model s) "m1")
+            (ordo-backend-start (ordo-session-backend s) s)
+            (ordo-native-mcp-wait s)
+            (ordo-native--put s :messages
+                              (cons (car (ordo-native--state s :messages)) anm-distill-history))
+            (ordo-native--put s :window (ceiling (+ (ordo-native--fixed-size s) 1300) 0.8))
+            (ordo-session-send s "go")
+            (ordo-test-wait-until (lambda () (= 1 (length (fake-openai-requests server)))))
+            (ordo-session-cancel s)
+            (accept-process-output nil 0.3)
+            (should (eq (ordo-session-status s) 'idle))
+            (should (= 1 (length (fake-openai-requests server))))
+            (should (string-search "EARLY" (format "%S" (ordo-native--state s :messages)))))
+        (ordo-native-mcp-stop s)
+        (delete-directory dir t)))))
+
+(ert-deftest anm-a-trim-alone-sends-no-distill ()
+  ;; A trim that is enough makes no summary, so no distill either.
+  (anm-distilling (s server _dir)
+      `((:role "user" :content "first")
+        (:role "assistant" :content :null
+         :tool_calls [(:id "old" :type "function" :function (:name "read" :arguments "{}"))])
+        (:role "tool" :tool_call_id "old" :content ,anm-big)
+        (:role "assistant" :content "read"))
+      '(((:text "ok") (:finish "stop")))
+    (should (= 1 (length (fake-openai-requests server))))
+    (should-not (string-search "durable fact" (anm-text (car (fake-openai-requests server)))))
+    (ignore s)))
+
+(ert-deftest anm-who-distills ()
+  ;; R6.1: only with the option on, a running unidex, outside the crew,
+  ;; and not as another session's delegate.
+  (anm-with (s ((:name "unidex" :trust t)) anm-distill-unidex)
+    (ordo-native-mcp-start s)
+    (ordo-native-mcp-wait s)
+    (should (ordo-native--distill-p s))
+    (let ((ordo-native-distill-at-compaction nil))
+      (should-not (ordo-native--distill-p s)))
+    (setf (ordo-session-crew s) t)
+    (should-not (ordo-native--distill-p s))
+    (setf (ordo-session-crew s) nil)
+    (ordo-native-tools-mark-delegated s)
+    (should-not (ordo-native--distill-p s)))
+  (anm-with (s ((:name "other")) anm-distill-unidex)
+    (ordo-native-mcp-start s)
+    (ordo-native-mcp-wait s)
+    (should-not (ordo-native--distill-p s))))
+
 (provide 'test-ordo-native-mcp)
 ;;; test-ordo-native-mcp.el ends here

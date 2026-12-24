@@ -341,6 +341,18 @@ ENTRY, is `mode' when the agent switched mode, by itself or because it
 was asked, and nil otherwise."
   (ordo-session--run session 'info-changed what))
 
+(defun ordo-session--remembered (session after)
+  "Return how many `unidex_remember' calls SESSION completed after entry AFTER.
+The name is matched anywhere in the call's title, since a client may
+prefix it, as Claude Code's `mcp__unidex__unidex_remember'."
+  (cl-count-if (lambda (entry)
+                 (and (eq (plist-get entry :type) 'tool)
+                      (> (plist-get entry :id) after)
+                      (equal (plist-get entry :status) "completed")
+                      (string-search "unidex_remember"
+                                     (or (plist-get entry :title) ""))))
+               (ordo-session-entries session)))
+
 (defun ordo-session-notice (session text)
   "Add a `notice' entry with TEXT to SESSION."
   (ordo-session-add-entry session (list :type 'notice :text text)))
