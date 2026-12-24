@@ -81,7 +81,7 @@ The count and the bullets are S's base tools, `ordo-native-tools--offered'
 for S.  The crew tools and the MCP tools `ordo-native-tools-definitions'
 adds are named only as coming with them, since an MCP server's tools are
 known only once its tool list arrives.  A session started as a delegate is
-told of the eight base tools it has rather than the nine it does not."
+told of the nine base tools it has rather than the ten it does not."
   (let ((defs (ordo-native-tools--offered s)))
     (format "You have %d of the base tools; your crew and MCP tools come with them.  Paths are relative to the project unless absolute.\n%s"
             (length defs)
@@ -787,7 +787,7 @@ ends the turn, unless steering text waits for another request."
         (ordo-native--put s :turn nil)
         (ordo-session-turn-ended s "end_turn")))
      (t
-      (setq calls (ordo-native--unique-ids calls))
+      (setq calls (ordo-native--unique-ids calls (ordo-native--state s :messages)))
       (ordo-native--append
        s (list :role "assistant"
                :content (if (string-empty-p (or text "")) :null text)
@@ -810,11 +810,16 @@ ends the turn, unless steering text waits for another request."
         (cl-incf (ordo-native--turn-rounds turn))
         (ordo-native--run-calls s turn calls))))))
 
-(defun ordo-native--unique-ids (calls)
-  "Return CALLS with each id made unique within the reply.
+(defun ordo-native--unique-ids (calls &optional history)
+  "Return CALLS with each id made unique within the reply and HISTORY.
 A repeated id gets a suffix, so each call gets its own result: a strict
-provider refuses a history in which a call has none."
-  (let ((seen nil))
+provider refuses a history in which a call has none.  An id is also
+unique across HISTORY, the messages before the reply, because the
+`history' tool finds a result by its id, and some providers use the
+same ids in every reply."
+  (let ((seen (cl-loop for m in history
+                       append (cl-loop for c across (or (plist-get m :tool_calls) [])
+                                       collect (plist-get c :id)))))
     (mapcar (lambda (call)
               (let* ((id (plist-get call :id)) (new id) (n 1))
                 (while (member new seen)
@@ -841,13 +846,22 @@ once TURN is no longer the session's."
 
 (defconst ordo-native-result-cap 20480
   "The most characters of one tool result that enter the conversation.
-The rest stays in the message log.")
+The rest stays in the message log, where the `history' tool reads it.")
 
 (defun ordo-native--output-limit (s)
   "Return the most characters one tool result of session S may hold.
 That is a quarter of the window, at three characters a token, and never
 more than `ordo-native-result-cap'."
   (min (* 3 (/ (ordo-native--state s :window) 4)) ordo-native-result-cap))
+
+(defun ordo-native--pointed (result id limit)
+  "Return the text of RESULT, the result of tool call ID, for the conversation.
+A result that was cut to LIMIT is cut again from its `:full' text, with
+a line that tells the model `history' returns the rest."
+  (if-let* ((full (plist-get result :full)))
+      (ordo-native-tools-cut full limit
+                             (format "history with call_id %S returns the full text" id))
+    (plist-get result :text)))
 
 (defun ordo-native--run-calls (s turn calls)
   "Run CALLS, a reply's tool calls in session S's TURN, in order, then send.
@@ -881,7 +895,8 @@ follows, ends the turn (`ordo-native--internal-error')."
                     (setq done-p t)
                     (ordo-native--put s :tool-process nil)
                     (ordo-native--append s (list :role "tool" :tool_call_id id
-                                                 :content (plist-get result :text))
+                                                 :content (ordo-native--pointed
+                                                           result id (ordo-native--output-limit s)))
                                          (plist-get result :failed)
                                          (plist-get result :full))
                     (ordo-session-update-entry
@@ -1049,6 +1064,85 @@ not stop the turn."
 (defun ordo-native--summary-message (text)
   "Return the user message that stands for compacted history summarized as TEXT."
   (list :role "user" :content (concat ordo-native--summary-prefix text)))
+
+;;;; Reading the log back: the `history' tool
+
+(defun ordo-native--log-records (file)
+  "Return every record of FILE, a message log, parsed, in order.
+A line that is not a JSON object is skipped."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix))
+      (insert-file-contents file))
+    (delq nil (mapcar (lambda (line)
+                        (let ((r (ignore-errors
+                                   (json-parse-string line :object-type 'plist
+                                                      :null-object :null :false-object :false))))
+                          (and (consp r) r)))
+                      (split-string (buffer-string) "\n" t)))))
+
+(defun ordo-native--page (text offset limit size)
+  "Return SIZE characters of TEXT from OFFSET, with a footer, in LIMIT in all.
+The footer gives the range and, when more follows, the next offset; 80
+characters of LIMIT are kept for it."
+  (let* ((start (min (max 0 (or offset 0)) (length text)))
+         (room (max 1 (- limit 80)))
+         (end (min (length text) (+ start (max 0 (min (or size room) room))))))
+    (concat (substring text start end)
+            (format "\n[characters %d-%d of %d%s]" start end (length text)
+                    (if (< end (length text)) (format "; offset %d continues" end) "")))))
+
+(defun ordo-native-history (s args limit)
+  "Return (TEXT . FAILED) for the `history' tool called with ARGS in session S.
+ARGS holds `call_id', or `messages' true, with `offset', `limit' and,
+for messages, `pattern'.  The log read is S's own; nothing else is.  A
+call id the log lacks, or a log that cannot be read, is a failed result.
+TEXT is at most LIMIT characters."
+  (let ((file (ordo-session-native-log s))
+        (id (plist-get args :call_id)))
+    (condition-case err
+        (let ((records (ordo-native--log-records file)))
+          (cond
+           (id
+            (let ((r (cl-find-if (lambda (r)
+                                   (let ((m (plist-get r :message)))
+                                     (and (consp m) (equal (plist-get m :role) "tool")
+                                          (equal (plist-get m :tool_call_id) id))))
+                                 ;; The newest: an id is unique only among
+                                 ;; the messages still in context, and an
+                                 ;; older call that left them may share it.
+                                 records :from-end t)))
+              (if (null r)
+                  (cons (format "No tool result with call_id %s in this session's log" id) t)
+                (cons (ordo-native--page (or (plist-get r :full)
+                                             (format "%s" (plist-get (plist-get r :message) :content)))
+                                         (plist-get args :offset) limit (plist-get args :limit))
+                      nil))))
+           ((eq (plist-get args :messages) t)
+            (let* ((last (cl-position-if (lambda (r) (plist-get r :compact))
+                                         records :from-end t))
+                   (before (cl-loop for r in (if last (cl-subseq records 0 last) records)
+                                    for m = (plist-get r :message)
+                                    when (consp m) collect m))
+                   (pattern (plist-get args :pattern))
+                   (kept (if pattern
+                             (cl-remove-if-not
+                              (lambda (m) (string-match-p pattern (ordo-native--render (list m))))
+                              before)
+                           before))
+                   (from (min (max 0 (or (plist-get args :offset) 0)) (length kept)))
+                   (to (min (length kept) (+ from (or (plist-get args :limit) (length kept))))))
+              (cons (ordo-native-tools-cut
+                     (format "%s\n\n[messages %d-%d of %d%s]"
+                             (ordo-native--render (cl-subseq kept from to))
+                             from to (length kept)
+                             (if (< to (length kept)) (format "; offset %d continues" to) ""))
+                     limit)
+                    nil)))
+           (t (cons "history needs call_id, or messages set to true" t))))
+      (file-missing (cons "This session has no message log to read" t))
+      (invalid-regexp (cons (format "pattern is not a regular expression: %s"
+                                    (error-message-string err))
+                            t)))))
 
 (defun ordo-native-log-read (file)
   "Return (RECORDS . HISTORY) read from FILE, a message log.

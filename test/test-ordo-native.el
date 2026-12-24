@@ -92,7 +92,7 @@ S is a session on provider \"fake\" with model \"m1\", already started."
       (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
                              (plist-get body :tools))
                      '("read" "write" "edit" "shell" "grep" "find"
-                       "web_fetch" "web_search" "delegate"))))))
+                       "web_fetch" "web_search" "history" "delegate"))))))
 
 (ert-deftest anl-thinking-off-maps-to-both-dialects ()
   (anl-with (s server nil)
@@ -854,8 +854,9 @@ S is a session on provider \"fake\" with model \"m1\", already started."
 
 (ert-deftest anr-a-cut-result-keeps-its-full-text-in-the-log ()
   ;; R1.1 to R1.3: a 100 KB result enters the conversation at no more
-  ;; than `ordo-native-result-cap', and the log keeps the whole text; an
-  ;; uncut result keeps no `full'.
+  ;; than `ordo-native-result-cap', its cut line names the call and
+  ;; `history', and the log keeps the whole text; an uncut result keeps
+  ;; no `full'.
   (anl-with (s _server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"big.el\"}")
                                                       '("call-2" "read" "{\"path\":\"a.el\"}"))
                                     ((:text "done") (:finish "stop")))))
@@ -867,8 +868,41 @@ S is a session on provider \"fake\" with model \"m1\", already started."
            (small (nth 3 lines))
            (content (plist-get (plist-get big :message) :content)))
       (should (<= (length content) (+ ordo-native-result-cap 120)))
+      (should (string-match-p "history with call_id \"call-1\"" content))
       (should (> (length (plist-get big :full)) 100000))
       (should-not (plist-member small :full)))))
+
+(ert-deftest anr-history-reads-back-the-log ()
+  ;; R3.2 and R3.4: a full output by call id, an old record's content
+  ;; when it has no `full', an unknown id as a failed result, and the
+  ;; messages before the latest compaction filtered by a pattern.
+  (anl-with (s _server anr-read-turn)
+    (anr-write-log s
+                   '(:message (:role "user" :content "find the bug"))
+                   '(:message (:role "assistant" :content :null
+                               :tool_calls [(:id "c1" :type "function"
+                                             :function (:name "shell" :arguments "{}"))]))
+                   '(:message (:role "tool" :tool_call_id "c1" :content "cut")
+                     :full "the whole output")
+                   '(:message (:role "user" :content "and the parser"))
+                   '(:message (:role "tool" :tool_call_id "c0" :content "old content"))
+                   '(:compact 5 :summary "earlier")
+                   '(:message (:role "user" :content "after")))
+    (should (string-prefix-p "the whole output"
+                             (car (ordo-native-history s '(:call_id "c1") 1000))))
+    (should (string-prefix-p "old content"
+                             (car (ordo-native-history s '(:call_id "c0") 1000))))
+    (let ((r (ordo-native-history s '(:call_id "nope") 1000)))
+      (should (cdr r))
+      (should (string-match-p "No tool result" (car r))))
+    (let ((text (car (ordo-native-history s '(:messages t :pattern "parser") 1000))))
+      (should (string-match-p "and the parser" text))
+      (should-not (string-match-p "find the bug" text))
+      (should-not (string-match-p "after" text)))
+    ;; Paging: the second page starts where the first said it continues.
+    (let ((text (car (ordo-native-history s '(:call_id "c1" :offset 4 :limit 5) 1000))))
+      (should (string-prefix-p "whole" text))
+      (should (string-match-p "offset 9 continues" text)))))
 
 (ert-deftest anr-the-log-is-written-during-the-turn ()
   (anl-with (s server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
@@ -1422,6 +1456,39 @@ request past 80 % of the window, and the older part is that history."
 
 (ert-deftest anl-a-truncated-summary-changes-nothing ()
   (anc-failing '((:text "HALF a summary") (:finish "length"))))
+
+(ert-deftest anl-a-call-id-is-unique-across-the-history ()
+  ;; Review: a provider that names every call call-1 still gets one id
+  ;; per call in the history, so `history' finds the right one.
+  (anl-with (s _server `(:replies (,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
+                                    ((:text "one") (:finish "stop"))
+                                    ,(anl-tools-reply '("call-1" "read" "{\"path\":\"a.el\"}"))
+                                    ((:text "two") (:finish "stop")))))
+    (anl-file "a.el")
+    (anl-turn s "first")
+    (anl-turn s "second")
+    (let ((ids (mapcar #'car (anl-tool-results (ordo-native--state s :messages)))))
+      (should (= 2 (length ids)))
+      (should (= 2 (length (delete-dups (copy-sequence ids))))))))
+
+(ert-deftest anl-history-returns-the-newest-result-of-a-reused-id ()
+  ;; Review: a provider that names every call call_0, with a compaction
+  ;; between, leaves two results of call_0 in the log; the one a cut
+  ;; line or stub in context points at is the newest.
+  (anl-with (s _server nil)
+    (anr-write-log s
+                   '(:message (:role "tool" :tool_call_id "call_0" :content "cut") :full "TURN ONE")
+                   '(:compact 1 :summary "earlier")
+                   '(:message (:role "tool" :tool_call_id "call_0" :content "cut") :full "TURN TWO"))
+    (should (string-prefix-p "TURN TWO" (car (ordo-native-history s '(:call_id "call_0") 1000))))))
+
+(ert-deftest anl-a-history-page-stays-under-the-cap ()
+  ;; Review, R3.2: the footer fits inside the page's limit.
+  (anl-with (s _server nil)
+    (anr-write-log s `(:message (:role "tool" :tool_call_id "c1" :content "cut")
+                       :full ,(make-string 100000 ?f)))
+    (should (<= (length (car (ordo-native-history s '(:call_id "c1") ordo-native-result-cap)))
+                ordo-native-result-cap))))
 
 (ert-deftest anl-cancel-during-a-summary-stops-it ()
   (anl-with (s server (anc-scenario '((:pause 2) (:text "LATE") (:finish "stop"))))

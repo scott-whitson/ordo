@@ -152,7 +152,7 @@ that names something in its entry has one to name."
       (should (member "delegate" (and-names (ordo-native-tools-definitions s))))
       (should-not (member "delegate" (and-names (ordo-native-tools-definitions child)))))))
 
-(ert-deftest and-a-child-s-system-message-lists-the-eight-it-is-offered ()
+(ert-deftest and-a-child-s-system-message-lists-the-nine-it-is-offered ()
   (and-with (s server '(:replies (((:text "ok") (:finish "stop")))))
     (and-run s "delegate" '(:task "x") nil)
     ;; The child has ended, and its state went with it, so its system
@@ -160,9 +160,9 @@ that names something in its entry has one to name."
     (let* ((sent (plist-get (car (fake-openai-requests server)) :messages))
            (child-prompt (plist-get (car sent) :content))
            (parent-prompt (plist-get (car (ordo-native--state s :messages)) :content)))
-      (should (string-search "You have 8 of the base tools" child-prompt))
+      (should (string-search "You have 9 of the base tools" child-prompt))
       (should-not (string-search "\n- delegate:" child-prompt))
-      (should (string-search "You have 9 of the base tools" parent-prompt))
+      (should (string-search "You have 10 of the base tools" parent-prompt))
       (should (string-search "\n- delegate:" parent-prompt)))))
 
 (ert-deftest and-the-ceiling-says-still-running-and-wait-resumes ()

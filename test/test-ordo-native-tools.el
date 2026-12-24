@@ -186,11 +186,11 @@ files of the project are killed afterwards."
   (should (equal (ordo-native-tools-paths "find" '(:glob "*" :path "/etc")) '("/etc")))
   (should-not (ordo-native-tools-paths "shell" '(:command "ls"))))
 
-(ert-deftest ant-the-definitions-name-the-nine-tools ()
+(ert-deftest ant-the-definitions-name-the-ten-tools ()
   (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
                          (ordo-native-tools-definitions))
                  '("read" "write" "edit" "shell" "grep" "find"
-                   "web_fetch" "web_search" "delegate")))
+                   "web_fetch" "web_search" "history" "delegate")))
   ;; They serialize as the API wants them.
   (should (stringp (json-serialize (vconcat (ordo-native-tools-definitions))))))
 
@@ -416,6 +416,11 @@ files of the project are killed afterwards."
       (should (string-match-p "characters cut" (plist-get result :text)))
       (should (string-suffix-p "2000\n" (plist-get result :full)))
       (should (string-prefix-p "1\n" (plist-get result :full))))))
+
+(ert-deftest ant-history-never-asks ()
+  ;; R3.3: it reads only what the session was already given.
+  (dolist (mode '("ask" "edit" "auto"))
+    (should-not (ordo-native-tools-asks-p "history" mode nil))))
 
 ;;;; Review fixes of Task 6
 

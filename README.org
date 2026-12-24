@@ -337,8 +337,8 @@ names the backend that session would use: ~ordo-session-default-backend~ is
 of that name, ~M-x ordo-session-new~ and the pane's "New session" row
 both refuse it. A provider's name is an agent name for
 ~ordo-session-new~, and its session runs in ordo itself. The model
-can call nine tools (read, write, edit, shell, grep, find, web_fetch,
-web_search and delegate), and a crew member's model also the crew tools (see
+can call ten tools (read, write, edit, shell, grep, find, web_fetch,
+web_search, history and delegate), and a crew member's model also the crew tools (see
 "Crew"). In the Ask mode, write, edit, shell, the two web tools and delegate
 ask first; Edit asks only for shell, the web tools and delegate, and Auto
 asks for nothing inside the project. A path outside the project asks in
@@ -374,9 +374,14 @@ it sent, as JSON lines in ~.native/<id>.jsonl~ under ~ordo-session-directory~;
 it is appended as each message joins the conversation, so a crash loses at
 most the reply in flight. A tool result enters the conversation at no more than
 a quarter of the window or 20,480 characters (~ordo-native-result-cap~),
-whichever is less, keeping its start and end, and the log keeps the whole text
-under ~full~. A tool process may print up to 1,000,000 characters before it is
-killed. A resume rebuilds the conversation from the log and
+whichever is less, keeping its start and end; the line between them names the
+call, and the log keeps the whole text under ~full~. ~history~ reads the
+session's own log back and asks in no mode: given a call id it returns that
+result's whole text, and given ~messages~ true it returns the messages from
+before the latest compaction, optionally filtered by a regular expression, both
+paged by ~offset~ and ~limit~. A tool process may print up to 1,000,000
+characters before it is killed. A resume rebuilds the conversation from the log
+and
 offers the saved model. It starts in the ~:session-default-modes~ mode, and an
 "always" answer from the earlier run does not carry over. A tool call that a
 crash left without a result gets the result "interrupted". A session with no

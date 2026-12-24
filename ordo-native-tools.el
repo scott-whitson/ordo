@@ -3,8 +3,8 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;; Commentary:
 
-;; The nine tools a native session's model can call -- read, write, edit,
-;; shell, grep, find, web_fetch, web_search and delegate -- and the rule
+;; The ten tools a native session's model can call -- read, write, edit,
+;; shell, grep, find, web_fetch, web_search, history and delegate -- and the rule
 ;; that decides which calls ask the person first.
 ;;
 ;; The rule lives here, whole: `ordo-native-tools-asks-p' holds the mode
@@ -39,6 +39,7 @@
 (declare-function ordo-crew--mcp-call "ordo-crew-rpc" (actor root params))
 (declare-function ordo-crew--rpc-call "ordo-crew-rpc" (function &rest args))
 (declare-function ordo-native-delegate "ordo-native-delegate" (session args limit done))
+(declare-function ordo-native-history "ordo-native" (session args limit))
 (defvar ordo-crew--mcp-tools)
 (defvar ordo-crew-rpc-heard-function)
 
@@ -67,15 +68,15 @@ A session started as another session's delegate is offered all but
 `delegate': the per-session decision `ordo-native-tools-definitions'
 makes, so its system message and its tools agree."
   (if (and session (ordo-native-tools-delegated-p session))
-      (cl-remove "delegate" (ordo-native-tools--nine)
+      (cl-remove "delegate" (ordo-native-tools--ten)
                  :key (lambda (d) (plist-get (plist-get d :function) :name)) :test #'equal)
-    (ordo-native-tools--nine)))
+    (ordo-native-tools--ten)))
 
 (defun ordo-native-tools-definitions (&optional session)
-  "Return the nine tools as OpenAI tool definitions, in a list.
+  "Return the ten tools as OpenAI tool definitions, in a list.
 For SESSION, when it is a crew member, the crew tools follow them, and
 the tools of its MCP servers come last.  A session started as another
-session's delegate is offered the other eight: a child cannot delegate."
+session's delegate is offered the other nine: a child cannot delegate."
   (append
    (ordo-native-tools--offered session)
    (and session (ordo-native-tools-crew-identity session)
@@ -93,8 +94,8 @@ The name is only a name: whether the session has that tool is decided
 when the call runs, which answers an unknown one with an error result."
   (and (stringp tool) (string-prefix-p ordo-native-tools-mcp-prefix tool)))
 
-(defun ordo-native-tools--nine ()
-  "Return the nine tools as OpenAI tool definitions, in a list."
+(defun ordo-native-tools--ten ()
+  "Return the ten tools as OpenAI tool definitions, in a list."
   (let ((path '(:type "string" :description "File or directory; relative to the project, or absolute")))
     (list
      (ordo-native-tools--def
@@ -125,6 +126,11 @@ when the call runs, which answers an unknown one with an error result."
       '(:query (:type "string")
         :count (:type "integer" :description "How many results, 1 to 10"))
       '("query"))
+     (ordo-native-tools--def
+      "history" "Read back what was cut from this session's context.  CALL_ID returns the full text of a tool result that was cut; MESSAGES true returns the messages from before the latest compaction, filtered by PATTERN, a regular expression.  OFFSET and LIMIT page the text in characters, or the messages by count.  Use it when an exact earlier output is needed and what is left in context does not hold it."
+      '(:call_id (:type "string") :messages (:type "boolean")
+        :pattern (:type "string") :offset (:type "integer") :limit (:type "integer"))
+      '())
      (ordo-native-tools--def
       "delegate" "Hand a task to a second session, which works in its own git worktree, and wait for its answer.  TASK is the work to hand over; WAIT names a delegation already running, to wait for it again."
       '(:task (:type "string" :description "The task to hand to a second session")
@@ -298,7 +304,8 @@ program can.  An unknown mode asks like `ask'."
   (cond
    ((member tool ordo-native-tools-crew-tools) nil)
    (outside t)
-   ((member tool '("read" "grep" "find")) nil)
+   ;; `history' reads only what the session was already given.
+   ((member tool '("read" "grep" "find" "history")) nil)
    ((member tool '("write" "edit"))
     (if guarded (not (equal mode "auto")) (not (member mode '("edit" "auto")))))
    ((equal tool "shell") (not (equal mode "auto")))
@@ -399,7 +406,7 @@ VALUE is the model's own output, which may be of any length."
 (defun ordo-native-tools-parse (call)
   "Return (TOOL . ARGS) for CALL, a reply's (:id ID :name NAME :arguments JSON).
 ARGS is the arguments object as a plist.  Signal `ordo-native-tools-error'
-for a NAME that is none of the nine tools, a crew tool or an MCP tool's
+for a NAME that is none of the ten tools, a crew tool or an MCP tool's
 offered name, and for arguments that are not a JSON object."
   (let ((name (plist-get call :name)))
     (unless (or (member name (ordo-native-tools--names))
@@ -580,9 +587,12 @@ draws a Claude tool call."
                    ("shell" (format "Run %s" (plist-get args :command)))
                    ("grep" (format "Search for %s" (plist-get args :pattern)))
                    ("find" (format "Find %s" (plist-get args :glob)))
+                   ("history" (if (plist-get args :call_id)
+                                  (format "Read back %s" (plist-get args :call_id))
+                                "Read back earlier messages"))
                    (_ tool))
           :kind (pcase tool
-                  ("read" "read")
+                  ((or "read" "history") "read")
                   ((or "write" "edit") "edit")
                   ("shell" "execute")
                    ((or "grep" "find" "web_search") "search")
@@ -595,14 +605,16 @@ draws a Claude tool call."
 
 ;;;; Running
 
-(defun ordo-native-tools-cut (text limit)
+(defun ordo-native-tools-cut (text limit &optional note)
   "Return TEXT, or its first and last LIMIT/2 characters when it is longer.
-A line between them says how much was cut.  A nil LIMIT cuts nothing."
+A line between them says how much was cut, followed by NOTE when it is
+given.  A nil LIMIT cuts nothing."
   (if (or (null limit) (<= (length text) limit))
       text
     (let ((half (/ limit 2)))
       (concat (substring text 0 half)
-              (format "\n[... %d characters cut ...]\n" (- (length text) (* 2 half)))
+              (format "\n[... %d characters cut%s ...]\n"
+                      (- (length text) (* 2 half)) (if note (concat "; " note) ""))
               (substring text (- (length text) half))))))
 
 (defun ordo-native-tools--text-item (text)
@@ -804,11 +816,12 @@ relative to SESSION's project.  `.git' is skipped."
 (defun ordo-native-tools--check-args (session tool args)
   "Signal `ordo-native-tools-error' unless ARGS fit TOOL's definition.
 The definitions are SESSION's, so an MCP tool of one of its servers is
-found too.  Each required argument must be a string, and so must an
-optional `path' or `glob' that is given; `offset' and `limit' must be
-integers.  An MCP tool's own schema is not applied here: its server
-checks its arguments and answers with an error result when they are
-wrong, and its schema may require what is not a string."
+found too.  Each required argument must be a string, and so must
+an optional `path', `glob', `call_id' or `pattern' that is given;
+`offset' and `limit' must be integers.  An MCP tool's own schema is
+not applied here: its server checks its arguments and answers with
+an error result when they are wrong, and its schema may require what
+is not a string."
   (let ((def (cl-find tool (ordo-native-tools-definitions session)
                       :key (lambda (d) (plist-get (plist-get d :function) :name))
                       :test #'equal)))
@@ -819,7 +832,7 @@ wrong, and its schema may require what is not a string."
                             nil))
         (unless (stringp (plist-get args (intern (concat ":" name))))
           (signal 'ordo-native-tools-error (list (format "%s needs %s as a string" tool name)))))
-      (dolist (key '(:path :glob))
+      (dolist (key '(:path :glob :call_id :pattern))
         (unless (or (null (plist-get args key)) (stringp (plist-get args key)))
           (signal 'ordo-native-tools-error (list (format "%s must be a string" key)))))
       (dolist (key '(:offset :limit :count))
@@ -874,6 +887,11 @@ from DONE's own work, so it is passed on and DONE is not called again."
           (funcall done (ordo-native-tools--result (car result) (cdr result) limit))))
        nil)
       ("read" (funcall done (ordo-native-tools--read file args limit)) nil)
+      ;; The pages are cut to LIMIT already; a second cut would point
+      ;; `history' at itself.
+      ("history" (funcall done (let ((r (ordo-native-history session args limit)))
+                                 (ordo-native-tools--result (car r) (cdr r) nil)))
+                 nil)
       ("write"
        (ordo-native-tools--write session file (ordo-native-tools--old-text file)
                                  (plist-get args :content) done)
