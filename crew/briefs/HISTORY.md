@@ -33,6 +33,7 @@ the Pearl crew adopted them.
 | ONE PACKAGE (lead) | 2026-10-13 | Pearl crew: the two batch items that bundled several changes cost the most of any items | - |
 | WEEKLY (lead) | 2026-10-18 | Pearl crew: the briefs only grew, and nothing retired a rule | - |
 | WEEKLY escaped bugs: a problem seen twice becomes a proposed test, lint rule or check.md line (lead) | 2026-12-21 | Anthropic's article on long-running Claude Code sessions: stop the same bugs getting through twice. Nothing in the weekly review read gate failures or the human's fixes after a crew_done | - |
+| TAMPERING (check) | 2026-12-24 | INTELLECT-4's agentic judge counts test tampering, hard-coded outputs and special cases as not solved. On the pearl crew, 27 of the 69 items landed from 2026-12-10 to 2026-12-23 removed or changed an existing assertion line, and no rule asked the check to account for that. Pass rule and baseline: docs/design/2026-12-22-native-loop-context-and-retry-plan.md | - |
 
 The `fail:` causes in check.md (2026-10-18, extended with `small-changes` and
 `spec` on 2026-10-20; `small-changes` was removed on 2026-12-21, when those

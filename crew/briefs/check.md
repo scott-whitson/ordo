@@ -21,6 +21,13 @@ reached through the crew_* tools.
 - Unasked additions are conformance failures: a state, status value, recovery
   path or stored copy of existing data that the change adds and the item does
   not ask for. Name the part of the brief that would have had to contain it.
+- TAMPERING: hand it back as `| fail: tests` when the change, without the
+  item asking for it, weakens, deletes or skips an existing assertion, edits
+  an expected value so that it matches the new output, or hard-codes or
+  special-cases an output so that a named test passes. New tests and new
+  assertions pass. A golden file rewritten because the item changes that
+  output, and says so, passes. When the change does touch an existing
+  assertion and you pass it, say why in your crew_note.
 - If it is good, crew_note one line of what you checked, then close it with
   crew_done. Its reason is the protocol's line of fields and carries the sha
   you verified: the done-time check reads the commit from that field.
