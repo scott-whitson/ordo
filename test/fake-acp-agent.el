@@ -9,6 +9,7 @@
 ;; SCENARIO is a file holding one plist:
 ;;
 ;;   (:capabilities (:loadSession t)   ; initialize result agentCapabilities
+;;    :auth-methods (METHOD ...)       ; initialize result authMethods
 ;;    :turns (STEPS ...)               ; one list of steps per session/prompt
 ;;    :load-updates (UPDATE ...)       ; sent before session/load is answered;
 ;;                                     ; a (:raw STRING) item is written verbatim
@@ -92,7 +93,9 @@
      ((equal method "initialize")
       (fake-acp--send `(:id ,id :result
                             (:protocolVersion 1 :agentCapabilities
-                                              ,(plist-get fake-acp--scenario :capabilities)))))
+                                              ,(plist-get fake-acp--scenario :capabilities)
+                                              :authMethods
+                                              ,(vconcat (plist-get fake-acp--scenario :auth-methods))))))
      ((and (equal method "session/load") (plist-get fake-acp--scenario :load-exit))
       (kill-emacs (plist-get fake-acp--scenario :load-exit)))
      ((equal method "session/load")

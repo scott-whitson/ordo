@@ -126,9 +126,45 @@ SECOND is that option's kind, or t for `reject_once'."
       (should (equal (plist-get params :protocolVersion) 1))
       (should (equal (plist-get params :clientCapabilities)
                      '(:fs (:readTextFile t :writeTextFile t) :terminal :json-false
+                           :auth (:terminal t)
                            :elicitation (:form t))))
       (should (equal (plist-get (plist-get params :clientInfo) :name) "ordo")))
     (should (equal (ordo-acp-capabilities s) '(:loadSession t)))))
+
+(defconst aac--auth-methods
+  '((:id "claude-ai-login" :name "Claude Subscription" :type "terminal"
+         :args ["--cli" "auth" "login" "--claudeai"]
+         :_meta (:terminal-auth (:command "/n/node" :args ["/x/index.js"]
+                                          :label "Claude Login")))
+    (:id "console-login" :name "Anthropic Console" :type "terminal"
+         :args ["--cli" "auth" "login" "--console"]))
+  "Terminal auth methods, as claude-agent-acp advertises them.")
+
+(ert-deftest aac-auth-methods-are-kept-from-initialize ()
+  (aac--with-session (s `(:capabilities (:loadSession t)
+                          :auth-methods ,aac--auth-methods))
+    (aac--wait-status s 'idle)
+    (should (equal (ordo-backend-auth-methods (ordo-session-backend s) s)
+                   aac--auth-methods))))
+
+(ert-deftest aac-login-command-uses-the-backends-own-command ()
+  (aac--with-session (s `(:capabilities (:loadSession t)
+                          :auth-methods ,aac--auth-methods))
+    (aac--wait-status s 'idle)
+    ;; The backend's command, not the adapter's own node path, so the Nix
+    ;; wrapper's oom guard and node pinning still apply.
+    (let ((command (ordo-backend-login-command (ordo-session-backend s) s)))
+      (should (equal command (append (ordo-acp-backend-command (ordo-session-backend s))
+                                     '("--cli" "auth" "login" "--claudeai")))))
+    ;; A method id picks that method.
+    (should (member "--console"
+                    (ordo-backend-login-command (ordo-session-backend s) s
+                                                "console-login")))))
+
+(ert-deftest aac-login-command-is-nil-without-terminal-methods ()
+  (aac--with-session (s '(:capabilities (:loadSession t)))
+    (aac--wait-status s 'idle)
+    (should-not (ordo-backend-login-command (ordo-session-backend s) s))))
 
 (defun aac--elicit-params (&optional schema)
   "Return the params of an `elicitation/create' asking a question.

@@ -1417,11 +1417,97 @@ TITLE goes between the icons, TEXT below it and KEYS, a string, last."
                                :body (propertize body 'ordo-entry-id id)
                                :expanded t :navigation 'never :markdown nil)))
 
+;;;; Logging in
+
+(defun ordo-chat--login-available-p (session)
+  "Return non-nil when SESSION's agent offers a terminal login."
+  (and session
+       (ignore-errors
+         (ordo-backend-login-command (ordo-session-backend session) session))))
+
+(defun ordo-chat--restart-session (session old-buffer)
+  "End SESSION and resume it so a fresh agent reads the new login.
+OLD-BUFFER, the chat buffer drawn before, is killed first: the resume
+replays the conversation, and a replay onto drawn entries would
+collide.  Returns the new chat buffer."
+  (let ((ordo-session--internal-kill t))
+    (when (buffer-live-p old-buffer) (kill-buffer old-buffer)))
+  (when (ordo-session-running-p session)
+    (ordo-session-end session))
+  (condition-case err
+      (ordo-backend-resume (ordo-session-backend session) session)
+    (error (ordo-session-add-entry session
+                                   (list :type 'notice :text (error-message-string err)))
+           (ordo-session-set-status session 'failed)))
+  (ordo-chat-open session))
+
+(defun ordo-chat-login (&optional pick)
+  "Log the session's agent in by running its own terminal login.
+ACP's claude-agent-acp offers no login request: its login methods are
+terminal commands, advertised when the client asks for terminal auth
+\(which ordo does).  The command runs in a comint buffer, so the
+browser opens and the pasted code is typed there.  When it exits 0, the
+session's agent is restarted so it reads the new credential, and the
+chat buffer is reopened.
+
+With prefix argument PICK, ask which of the agent's login methods to run."
+  (interactive "P")
+  (let* ((session ordo-chat--session)
+         (chat (current-buffer))
+         (backend (and session (ordo-session-backend session)))
+         (methods (and session (ordo-backend-auth-methods backend session)))
+         (terminal (cl-remove-if-not (lambda (m) (equal (plist-get m :type) "terminal"))
+                                     methods))
+         (choices (mapcar (lambda (m)
+                            (cons (or (plist-get m :name) (plist-get m :id))
+                                  (plist-get m :id)))
+                          terminal))
+         (method-id (when (and pick (> (length choices) 1))
+                      (cdr (assoc (completing-read "Login method: " choices nil t)
+                                  choices))))
+         (command (and session (ordo-backend-login-command backend session method-id))))
+    (unless command
+      (user-error "%s offers no terminal login; set it up in a terminal"
+                  (if backend (ordo-backend-name backend) "This session")))
+    (let* ((name (format "ordo-login-%s" (ordo-backend-name backend)))
+           (buffer (get-buffer-create (format "*%s*" name)))
+           (proc nil))
+      ;; `make-comint-in-buffer' returns the buffer, not the process.
+      (apply #'make-comint-in-buffer name buffer (car command) nil (cdr command))
+      (setq proc (get-buffer-process buffer))
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (insert (propertize (format "Signing in to %s...\n" (ordo-backend-name backend))
+                            'font-lock-face 'ordo-section-heading)))
+      (set-process-sentinel
+       proc
+       (lambda (proc event)
+         (when (memq (process-status proc) '(exit signal))
+           (let* ((ok (and (eq (process-status proc) 'exit)
+                           (eql (process-exit-status proc) 0)))
+                  (buf (process-buffer proc))
+                  (was-open (buffer-live-p chat)))
+             (when (buffer-live-p buf)
+               (with-current-buffer buf
+                 (goto-char (point-max))
+                 (insert (propertize
+                          (if ok "\nLogged in. Restarting the agent...\n"
+                            (format "\nLogin failed (%s). Fix it here, then \
+retry in the chat with C-c C-l.\n"
+                                    (string-trim event)))
+                          'font-lock-face (if ok 'success 'error)))))
+             (when ok
+               (let ((new (ordo-chat--restart-session session chat)))
+                 (when (and was-open (buffer-live-p new))
+                   (pop-to-buffer new))))))))
+      (pop-to-buffer buffer))))
+
 ;;;; Notices and errors
 
-(defun ordo-chat--error-text (code message raw)
+(defun ordo-chat--error-text (code message raw &optional login)
   "Return agent-shell's error box for CODE and MESSAGE.
-Its Details button shows RAW, the error as received."
+Its Details button shows RAW, the error as received.  When LOGIN, a
+Log in button runs `ordo-chat-login'."
   (format "╭─
 
   %s Error (%s) %s
@@ -1435,17 +1521,25 @@ Its Details button shows RAW, the error as received."
           (or code "?")
           (propertize "⚠" 'font-lock-face 'ordo-error)
           (or message "¯\\_ (ツ)_/¯")
-          (ordo-chat--make-button
-           :text "Details" :help "Details" :kind 'error
-           :action (lambda ()
-                     (interactive)
-                     (let ((buffer (get-buffer-create "*acp error*")))
-                       (with-current-buffer buffer
-                         (let ((inhibit-read-only t))
-                           (erase-buffer)
-                           (pp raw (current-buffer)))
-                         (read-only-mode 1))
-                       (display-buffer buffer))))))
+          (concat
+           (ordo-chat--make-button
+            :text "Details" :help "Details" :kind 'error
+            :action (lambda ()
+                      (interactive)
+                      (let ((buffer (get-buffer-create "*acp error*")))
+                        (with-current-buffer buffer
+                          (let ((inhibit-read-only t))
+                            (erase-buffer)
+                            (pp raw (current-buffer)))
+                          (read-only-mode 1))
+                        (display-buffer buffer))))
+           (when login
+             (concat
+              " "
+              (ordo-chat--make-button
+               :text "Log in" :kind 'login
+               :help "Log the agent in, in a terminal buffer (ordo-chat-login)"
+               :action #'ordo-chat-login))))))
 
 (defun ordo-chat--draw-notice (entry)
   "Draw notice ENTRY: agent-shell's error box for an error, else its text."
@@ -1455,7 +1549,10 @@ Its Details button shows RAW, the error as received."
         (ordo-chat--update-fragment
          :block-id (format "failed-%s-id:?-code:%s" ordo-chat--turn
                            (or (plist-get err :code) "?"))
-         :body (ordo-chat--error-text (plist-get err :code) (plist-get err :message) err)
+         :body (ordo-chat--error-text
+                (plist-get err :code) (plist-get err :message) err
+                (and (eql (plist-get err :code) -32000)
+                     (ordo-chat--login-available-p ordo-chat--session)))
          :create-new t))
     (ordo-chat--update-fragment
      :block-id (format "notice-%s" (plist-get entry :id))
@@ -3814,6 +3911,7 @@ question."
   "C-c C-s" #'ordo-chat-set-config-option
   "C-c C-p" #'ordo-chat-permission-menu-open
   "C-c C-e" #'ordo-chat-elicit-answer
+  "C-c C-l" #'ordo-chat-login
   "<remap> <yank>" #'ordo-chat-yank-dwim
   "<remap> <comint-send-input>" #'ordo-chat-send
   "<remap> <comint-delchar-or-maybe-eof>" #'delete-char

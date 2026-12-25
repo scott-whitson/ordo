@@ -435,8 +435,12 @@ differ only in what they ask the agent next."
             (jsonrpc-async-request
              conn "initialize"
              (list :protocolVersion 1
+		   ;; `:auth (:terminal t)`: ordo can run the agent's own
+		   ;; terminal login in a comint buffer (`ordo-chat-login'),
+		   ;; which is the only login claude-agent-acp offers.
 		   :clientCapabilities '(:fs (:readTextFile t :writeTextFile t)
                                              :terminal :json-false
+                                             :auth (:terminal t)
                                              :elicitation (:form t))
 		   :clientInfo (list :name "ordo"
                                      :version (or (bound-and-true-p ordo-version) "unknown")))
@@ -448,6 +452,11 @@ differ only in what they ask the agent next."
                (when-let* ((capabilities (plist-get result :agentCapabilities)))
 		 (ordo-acp--put session :capabilities capabilities)
 		 (ordo-session-startup-step session (list :capabilities capabilities)))
+               ;; Kept so a sign-in can offer the agent's own login methods;
+               ;; claude-agent-acp sends them only when the client asks for
+               ;; terminal auth, which `:auth (:terminal t)' does.
+               (ordo-acp--put session :auth-methods
+                              (append (plist-get result :authMethods) nil))
                (funcall on-ready session)))
         (error (ordo-acp--fail session (error-message-string err))))))))
 
@@ -639,6 +648,36 @@ included, go here."
     (unless live
       (ordo-session-set-status session 'done)
       (ordo-acp--kill-buffers session))))
+
+;;;; Logging in
+
+(cl-defmethod ordo-backend-auth-methods ((_backend ordo-acp-backend) session)
+  "Return the auth methods SESSION's agent advertised at `initialize'."
+  (ordo-acp--get session :auth-methods))
+
+(cl-defmethod ordo-backend-login-command ((_backend ordo-acp-backend) session
+                                         &optional method-id)
+  "Return the command that logs SESSION's agent in, or nil.
+That is the terminal method the agent advertised with METHOD-ID, else
+its first terminal method, run as the backend is run with the method's
+`args' appended.  When the backend is not known here, the command of
+`_meta.terminal-auth' stands in."
+  (let* ((methods (ordo-acp--get session :auth-methods))
+         (terminal (cl-remove-if-not (lambda (m) (equal (plist-get m :type) "terminal"))
+                                     methods))
+         (method (if method-id
+                     (cl-find method-id terminal :key (lambda (m) (plist-get m :id))
+                              :test #'equal)
+                   (car terminal))))
+    (when method
+      (let* ((meta (plist-get (plist-get method :_meta) :terminal-auth))
+             (command (plist-get meta :command))
+             (args (append (plist-get method :args) nil))
+             (backend-command (ordo-acp-backend-command
+                               (ordo-session-backend session))))
+        (cond (backend-command (append backend-command args))
+              ((and (stringp command) (not (string-empty-p command)))
+               (append (list command) (append (plist-get meta :args) nil))))))))
 
 ;;;; Emacs exiting
 

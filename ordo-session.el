@@ -255,6 +255,20 @@ THEN is as for `ordo-backend-set-mode'."
 Return nil when BACKEND cannot, so the session cancels and requeues."
   (ignore backend session text)
   nil)
+(cl-defgeneric ordo-backend-auth-methods (backend session)
+  "Return the auth methods SESSION's agent advertised, as ACP plists.
+Each is (:id :name :type :args ...), with :_meta for the terminal
+command.  Nil when the agent advertised none, or BACKEND has no
+auth."
+  (ignore backend session)
+  nil)
+(cl-defgeneric ordo-backend-login-command (backend session &optional method-id)
+  "Return the command list that logs SESSION's agent in, or nil.
+METHOD-ID picks an advertised method; nil picks the first terminal
+one.  The command is a list for `make-process', or nil when the agent
+offers no terminal login."
+  (ignore backend session method-id)
+  nil)
 
 ;;;; Registry and events
 

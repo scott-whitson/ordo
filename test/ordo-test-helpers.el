@@ -70,7 +70,9 @@ instead of hanging."
 ;; (METHOD . ARGS) on `calls', newest first, so a test can assert what the
 ;; session model asked of its backend without any agent behind it.
 ;; `can-steer' makes `ordo-backend-steer' succeed instead of returning nil.
-(cl-defstruct ordo-test-backend calls can-steer)
+;; AUTH-METHODS, when non-nil, is what `ordo-backend-auth-methods' returns,
+;; and LOGIN-COMMAND what `ordo-backend-login-command' returns.
+(cl-defstruct ordo-test-backend calls can-steer auth-methods login-command)
 
 (defun ordo-test-backend--note (backend method &rest args)
   "Record METHOD and ARGS on BACKEND's call log."
@@ -97,6 +99,13 @@ instead of hanging."
 (cl-defmethod ordo-backend-steer ((b ordo-test-backend) s text)
   (ordo-test-backend--note b 'steer s text)
   (ordo-test-backend-can-steer b))
+(cl-defmethod ordo-backend-auth-methods ((b ordo-test-backend) s)
+  (ignore s)
+  (ordo-test-backend-auth-methods b))
+(cl-defmethod ordo-backend-login-command ((b ordo-test-backend) s &optional method-id)
+  (ignore s)
+  (ordo-test-backend--note b 'login-command method-id)
+  (ordo-test-backend-login-command b))
 
 (provide 'ordo-test-helpers)
 ;;; ordo-test-helpers.el ends here

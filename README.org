@@ -295,6 +295,16 @@ of the buffer:
   deferred question, ~C-g~ cancels it, and ~C-c C-d~ defers it with a reminder.
 - ~k~, ~t~ and ~d~ on a file conflict (below) keep your edits, take the agent's
   text, or show a diff.
+- ~C-c C-l~ (~ordo-chat-login~) logs the agent in. ACP agents such as
+  ~claude-agent-acp~ offer no login request, only terminal login commands,
+  which they advertise because ordo says it supports terminal auth. The
+  command runs in a comint buffer: sign in there (the browser opens, and a
+  pasted code is typed at its prompt). When it exits 0, ordo restarts the
+  session's agent so it reads the new credential, and reopens the chat
+  buffer; a failure leaves the buffer open to fix and retry. With a prefix
+  argument ordo asks which of the agent's login methods to run. A prompt
+  that fails with ACP's authentication error (~-32000~) adds a Log in button
+  to its error box when the agent offers a login.
 
 *** Configuration
 

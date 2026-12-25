@@ -1720,4 +1720,70 @@ Remove: M-x ordo-chat-queue-remove")
     (ordo-session-end s)
     (should (buffer-live-p buf))))
 
+;;;; Logging in
+
+(ert-deftest achat-an-auth-required-notice-offers-log-in ()
+  ;; ACP's authRequired is code -32000; the agent's terminal methods are what
+  ;; the button runs, so it shows only when the backend offers one.
+  (ach--with-chat (s b buf)
+    (setf (ordo-test-backend-login-command b) '("true"))
+    (ordo-chat--render
+     (ordo-session-add-entry
+      s '(:type notice :text "The prompt failed: Authentication required"
+          :error (:code -32000 :message "Authentication required")))
+     t)
+    (should (string-match-p "Log in" (ach--text)))
+    (should (string-match-p "Error (-32000)" (ach--text)))))
+
+(ert-deftest achat-an-auth-required-notice-with-no-login-has-no-button ()
+  (ach--with-chat (s _b buf)
+    (ordo-chat--render
+     (ordo-session-add-entry
+      s '(:type notice :text "The prompt failed: Authentication required"
+          :error (:code -32000 :message "Authentication required")))
+     t)
+    (should-not (string-match-p "Log in" (ach--text)))))
+
+(ert-deftest achat-an-other-error-offers-no-log-in ()
+  (ach--with-chat (s b buf)
+    (setf (ordo-test-backend-login-command b) '("true"))
+    (ordo-chat--render
+     (ordo-session-add-entry
+      s '(:type notice :text "The prompt failed: boom"
+          :error (:code -32603 :message "boom")))
+     t)
+    (should-not (string-match-p "Log in" (ach--text)))))
+
+(ert-deftest achat-login-without-a-command-refuses-before-starting ()
+  (ach--with-chat (s _b buf)
+    (should-error (call-interactively (key-binding (kbd "C-c C-l")))
+                  :type 'user-error)))
+
+(ert-deftest achat-login-runs-the-command-in-a-comint-buffer-and-restarts ()
+  (ach--with-chat (s b buf)
+    (setf (ordo-test-backend-login-command b)
+          (list shell-file-name shell-command-switch "echo signing-in"))
+    (let ((resumed nil) (new-buf nil))
+      (cl-letf (((symbol-function 'ordo-backend-resume)
+                 (lambda (_backend session)
+                   (setq resumed session)
+                   (setf (ordo-session-status session) 'idle)))
+                ((symbol-function 'pop-to-buffer)
+                 (lambda (b &rest _) (setq new-buf b))))
+        (call-interactively (key-binding (kbd "C-c C-l")))
+        (let ((login-buffer (get-buffer "*ordo-login-test*")))
+          (should (buffer-live-p login-buffer))
+          (should (with-current-buffer login-buffer
+                    (derived-mode-p 'comint-mode)))
+          (ordo-test-wait-until
+           (lambda () (and (not (buffer-live-p buf)) (buffer-live-p new-buf))))
+          (should (eq resumed s))
+          ;; The login's output stays readable.
+          (should (string-match-p "signing-in"
+                                  (with-current-buffer login-buffer
+                                    (buffer-substring-no-properties
+                                     (point-min) (point-max)))))
+          (when (buffer-live-p login-buffer) (kill-buffer login-buffer))
+          (when (buffer-live-p new-buf) (kill-buffer new-buf)))))))
+
 (provide 'test-ordo-chat)
