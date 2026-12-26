@@ -236,18 +236,16 @@ edit there is a command, so Edit mode asks for it as it does for shell.")
 Signal `ordo-native-tools-error' for a PATH that is not a non-empty
 string, holds a NUL byte, or is remote.  A remote path is refused
 before anything touches it: deciding whether it is outside the project
-would open the connection, or start sudo."
+would open the connection, or start sudo.  See `ordo-acp-fs-remote-p'
+for a PATH that is remote only once expanded."
   (unless (and (stringp path) (not (string-empty-p path)))
     (signal 'ordo-native-tools-error (list "path must be a non-empty string")))
   (when (string-search "\0" path)
     (signal 'ordo-native-tools-error (list "path holds a NUL byte")))
-  (when (or (file-remote-p path)
-            (file-remote-p (ordo-session-project session)))
+  (when (or (file-remote-p (ordo-session-project session))
+            (ordo-acp-fs-remote-p path (ordo-session-project session)))
     (signal 'ordo-native-tools-error (list (format "remote paths are not supported: %s" path))))
-  (let ((full (expand-file-name path (file-name-as-directory (ordo-session-project session)))))
-    (when (file-remote-p full)
-      (signal 'ordo-native-tools-error (list (format "remote paths are not supported: %s" path))))
-    full))
+  (expand-file-name path (file-name-as-directory (ordo-session-project session))))
 
 (defun ordo-native-tools--true (file)
   "Return FILE with symlinks resolved, through its nearest existing parent.

@@ -105,6 +105,33 @@ files of the project are killed afterwards."
           (should (plist-get result :failed))
           (should (string-match-p "remote paths are not supported" (plist-get result :text))))))))
 
+;; The handler is a stand-in, so the test opens no TRAMP connection.
+(ert-deftest ant-a-path-that-expands-to-a-remote-one-is-refused ()
+  "The remote part can sit behind `..', where the raw path hides it."
+  (ant-with (s project)
+    (let* ((touched nil)
+           ;; One `..' for each directory of the project: more would stay
+           ;; as /../ and name a local file.
+           (climb (mapconcat (lambda (_) "..") (split-string project "/" t) "/"))
+           (file-name-handler-alist
+            (list (cons "\\`/antremote:"
+                        (lambda (op &rest args)
+                          (if (eq op 'file-remote-p)
+                              "/antremote:h:"
+                            (push op touched)
+                            (let ((file-name-handler-alist nil)) (apply op args))))))))
+      (dolist (path (list "/x/../antremote:h:~/y" (concat climb "/antremote:h:/etc/shadow")))
+        (let ((err (should-error (ordo-native-tools-resolve s path)
+                                 :type 'ordo-native-tools-error)))
+          (should (equal (cadr err) (format "remote paths are not supported: %s" path))))
+        (let (result)
+          (ordo-native-tools-run s "read" (list :path path) nil (lambda (r) (setq result r)))
+          (should (plist-get result :failed))
+          (should (string-match-p "remote paths are not supported" (plist-get result :text)))))
+      ;; Expanding hands the collapsed name to its handler, which for a
+      ;; real remote method can open the connection.
+      (should-not touched))))
+
 (ert-deftest ant-guarded-files-ask-except-in-auto ()
   (ant-with (s _project)
     (dolist (path '(".git/config" ".git/hooks/pre-commit" "sub/.git/x" ".githooks/pre-push"
