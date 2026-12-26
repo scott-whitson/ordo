@@ -36,7 +36,8 @@
 ;; expands one against the project and refuses a relative path that climbs
 ;; out of it.  An absolute path is allowed: agents edit outside the
 ;; project for good reasons, and the agent's own permission prompts govern
-;; that.
+;; that.  A remote path is refused, as `ordo-native-tools-resolve' refuses
+;; it.
 
 ;;; Code:
 
@@ -66,10 +67,26 @@ given.  With CONTENT non-nil, `:content' must be a string too."
   (when (and content (not (stringp (plist-get params :content))))
     (ordo-acp-fs--invalid ":content")))
 
+(defun ordo-acp-fs-remote-p (path directory)
+  "Non-nil when PATH, taken from DIRECTORY, names a remote file.
+/x/../ssh:host:/y is remote only once `..' is resolved, so the resolved
+name is tested as well.  It is resolved with file name handlers off:
+`expand-file-name' hands the name it arrives at to that name's handler,
+and a remote method's handler can open the connection."
+  (or (file-remote-p path)
+      (file-remote-p (let ((file-name-handler-alist nil))
+                       (expand-file-name path directory)))))
+
 (defun ordo-acp-fs-resolve (session path)
   "Return PATH, from the agent, as an absolute file name for SESSION.
 A relative PATH is taken from SESSION's project and may not leave it with
-`..': that is a `jsonrpc-error' with code -32002 naming PATH."
+`..': that is a `jsonrpc-error' with code -32002 naming PATH.  So is a
+remote PATH, refused before anything touches it: expanding it or looking
+at the file would open the connection, or start sudo.  See
+`ordo-acp-fs-remote-p' for a PATH that is remote only once expanded."
+  (when (ordo-acp-fs-remote-p path (ordo-session-project session))
+    (jsonrpc-error :code ordo-acp-fs--not-found
+                   :message (format "Remote paths are not supported: %s" path)))
   (let* ((project (file-name-as-directory (expand-file-name (ordo-session-project session))))
          (full (expand-file-name path project)))
     (when (and (not (file-name-absolute-p path))

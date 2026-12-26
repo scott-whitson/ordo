@@ -1244,6 +1244,72 @@ stall the crew; the watch backstop sends it without a person."
         (ordo-crew-decide-item root id))
       (should (assoc id (ordo-crew--get b :expected))))))
 
+(ert-deftest crew-decide-never-opens-remote-evidence ()
+  "The agent wrote the evidence path; a stand-in handler plays the remote method."
+  (crew-fresh-test--with root
+    (let* ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app"
+                                       :evidence "/crewremote:h:/etc/shadow"))
+           (touched nil)
+           (file-name-handler-alist
+            (list (cons "\\`/crewremote:"
+                        (lambda (op &rest args)
+                          (if (eq op 'file-remote-p)
+                              "/crewremote:h:"
+                            (push op touched)
+                            (let ((file-name-handler-alist nil)) (apply op args))))))))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-park root "owner@my-app" id "Which? (1) a; (2) b")
+      (cl-letf* ((visit (symbol-function 'find-file-noselect))
+                 ((symbol-function 'completing-read) (lambda (&rest _) "(1) a"))
+                 ((symbol-function 'find-file-noselect)
+                  (lambda (file &rest args)
+                    (if (string-prefix-p "/crewremote:" file)
+                        (ert-fail (format "opened %s" file))
+                      (apply visit file args)))))
+        (ordo-crew-decide-item root id))
+      (should-not touched)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))))
+
+(ert-deftest crew-decide-never-opens-evidence-that-expands-to-a-remote-path ()
+  "The remote part can sit behind `..', in an absolute path or a relative one."
+  (dolist (evidence (list (concat (apply #'concat (make-list 40 "../"))
+                                  "crewremote:h:/etc/shadow")
+                          "/foo/../crewremote:h:/etc/shadow"))
+    (crew-fresh-test--with root
+      (let* ((id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app"
+                                         :evidence evidence))
+             (touched nil)
+             (file-name-handler-alist
+              (list (cons "\\`/crewremote:"
+                          (lambda (op &rest args)
+                            (if (eq op 'file-remote-p)
+                                "/crewremote:h:"
+                              (push op touched)
+                              (let ((file-name-handler-alist nil)) (apply op args))))))))
+        (ordo-crew-queue-claim root "owner@my-app" id)
+        (ordo-crew-queue-park root "owner@my-app" id "Which? (1) a; (2) b")
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "(1) a")))
+          (ordo-crew-decide-item root id))
+        (should-not touched)))))
+
+(ert-deftest crew-decide-opens-evidence-without-its-local-variables ()
+  "The agent wrote the evidence file too, so nothing in it sets a variable."
+  (crew-fresh-test--with root
+    (let* ((evidence (expand-file-name "evidence.txt" root))
+           (id (ordo-crew-queue-create root "human" :title "T" :owner "owner@my-app"
+                                       :evidence "evidence.txt")))
+      (with-temp-file evidence (insert "-*- fill-column: 33 -*-\nThe evidence.\n"))
+      (ordo-crew-queue-claim root "owner@my-app" id)
+      (ordo-crew-queue-park root "owner@my-app" id "Which? (1) a; (2) b")
+      (unwind-protect
+          (progn
+            (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "(1) a")))
+              (ordo-crew-decide-item root id))
+            (let ((buffer (get-file-buffer evidence)))
+              (should buffer)
+              (should-not (= (buffer-local-value 'fill-column buffer) 33))))
+        (when-let* ((buffer (get-file-buffer evidence))) (kill-buffer buffer))))))
+
 (defun crew-heard-test--permission (b title answer)
   "Ask B's human for permission to run TITLE, and answer ANSWER.
 ANSWER `cancelled' ends the turn with the request unanswered."

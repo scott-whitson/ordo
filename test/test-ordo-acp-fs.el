@@ -299,6 +299,46 @@ The car is (ERROR) when the reply came, so a nil error is told from no reply."
       (should (string-match-p (regexp-quote "../outside.txt")
                               (alist-get 'jsonrpc-error-message (cdr err)))))))
 
+(ert-deftest aaf-a-remote-path-is-refused-without-touching-it ()
+  "A stand-in handler plays the remote method, so no connection is tried."
+  (aaf--with-dir
+    (let* ((s (aaf--session))
+           (touched nil)
+           (file-name-handler-alist
+            (list (cons "\\`/aafremote:"
+                        (lambda (op &rest args)
+                          (if (eq op 'file-remote-p)
+                              "/aafremote:h:"
+                            (push op touched)
+                            (let ((file-name-handler-alist nil)) (apply op args)))))))
+           (err (should-error (ordo-acp-fs-resolve s "/aafremote:h:/etc/shadow")
+                              :type 'jsonrpc-error)))
+      (should (eql -32002 (alist-get 'jsonrpc-error-code (cdr err))))
+      (should (string-match-p "Remote paths are not supported: /aafremote:h:/etc/shadow"
+                              (alist-get 'jsonrpc-error-message (cdr err))))
+      (should-not touched))))
+
+(ert-deftest aaf-a-path-that-expands-to-a-remote-one-is-refused ()
+  "The remote part can sit behind `..' or `.', where the raw path hides it."
+  (aaf--with-dir
+    (let* ((s (aaf--session))
+           (touched nil)
+           (file-name-handler-alist
+            (list (cons "\\`/aafremote:"
+                        (lambda (op &rest args)
+                          (if (eq op 'file-remote-p)
+                              "/aafremote:h:"
+                            (push op touched)
+                            (let ((file-name-handler-alist nil)) (apply op args))))))))
+      (dolist (path '("/foo/../aafremote:h:/etc/shadow" "/./aafremote:h:/etc/shadow"))
+        (let ((err (should-error (ordo-acp-fs-resolve s path) :type 'jsonrpc-error)))
+          (should (eql -32002 (alist-get 'jsonrpc-error-code (cdr err))))
+          (should (string-match-p "Remote paths are not supported"
+                                  (alist-get 'jsonrpc-error-message (cdr err))))))
+      ;; Expanding hands the collapsed name to its handler, which for a
+      ;; real remote method can open the connection.
+      (should-not touched))))
+
 ;;;; Through the fake agent
 
 (defvar aaf--log nil)

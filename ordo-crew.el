@@ -1748,12 +1748,19 @@ tells the owner."
   (let* ((item (ordo-crew-queue-get root id))
          (question (or (plist-get item :question) ""))
          (evidence (plist-get item :evidence))
-         (file (and evidence (expand-file-name evidence root))))
+         ;; The agent wrote the evidence path.  A remote one is never
+         ;; opened: looking at it would open the connection, or start sudo.
+         (file (and evidence (not (ordo-acp-fs-remote-p evidence root))
+                    (expand-file-name evidence root))))
     (unless (equal (plist-get item :state) "PARKED")
       (user-error "%s is %s, not waiting on you" id (plist-get item :state)))
     ;; Evidence that is not a file is the text itself, and the prompt shows it.
     (when (and file (file-readable-p file))
-      (display-buffer (find-file-noselect file) '(nil (inhibit-same-window . t)))
+      ;; The agent wrote the file as well, so its local variables and
+      ;; its `eval:' forms are not applied.
+      (display-buffer (let ((enable-local-variables nil) (enable-local-eval nil))
+                        (find-file-noselect file))
+                      '(nil (inhibit-same-window . t)))
       (setq evidence nil))
     (let* ((options (ordo-crew--options question))
            (shown (ordo-crew--decide-prompt root item question options evidence))
