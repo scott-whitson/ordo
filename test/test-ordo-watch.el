@@ -366,6 +366,24 @@ reparsed on every sweep."
     (should-not (memq #'ordo-watch--after-save after-save-hook))
     (should-not ordo-watch--timer)))
 
+(ert-deftest awa-enabling-the-mode-twice-keeps-one-timer ()
+  (let ((ordo-watch-idle-seconds 300)
+        (sweeps (lambda ()
+                  (seq-count (lambda (timer)
+                               (eq (timer--function timer) #'ordo-watch-sweep))
+                             timer-idle-list))))
+    (unwind-protect
+        (progn
+          (ordo-watch-mode 1)
+          (ordo-watch-mode 1)
+          (should (= (funcall sweeps) 1))
+          (should (memq ordo-watch--timer timer-idle-list)))
+      (ordo-watch-mode -1)
+      ;; A timer the mode lost track of would outlive it.
+      (dolist (timer (copy-sequence timer-idle-list))
+        (when (eq (timer--function timer) #'ordo-watch-sweep) (cancel-timer timer))))
+    (should (= (funcall sweeps) 0))))
+
 ;;; --- Final review C1: which collection a saved path belongs to -------
 ;; `home' is $HOME, so its directory is a string prefix of every other
 ;; collection's.  A first-match lookup over `ordo-collection-directory-alist'

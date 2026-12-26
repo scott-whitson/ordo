@@ -424,15 +424,17 @@ files to the corpus.
 Derived collections are deliberately untouched; see this file's
 commentary."
   :global t :group 'ordo
+  ;; Turning the mode on while it is on must not leave the earlier timer
+  ;; running, so the timer is cancelled on every call.
+  (when ordo-watch--timer (cancel-timer ordo-watch--timer))
+  (setq ordo-watch--timer nil)
   (if ordo-watch-mode
       (progn
         (add-hook 'after-save-hook #'ordo-watch--after-save)
         (when ordo-watch-idle-seconds
           (setq ordo-watch--timer
                 (run-with-idle-timer ordo-watch-idle-seconds t #'ordo-watch-sweep))))
-    (remove-hook 'after-save-hook #'ordo-watch--after-save)
-    (when ordo-watch--timer (cancel-timer ordo-watch--timer))
-    (setq ordo-watch--timer nil)))
+    (remove-hook 'after-save-hook #'ordo-watch--after-save)))
 
 ;;; Re-chunking what an older chunker left oversized
 
