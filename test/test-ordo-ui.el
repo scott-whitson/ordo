@@ -77,5 +77,33 @@
                 (buffer-string))))
     (should (equal out "nil"))))
 
+(ert-deftest ordo-ui/fence-language-resolves-only-to-a-major-mode ()
+  "A fence's language is agent text, and the mode it names is called."
+  (dolist (lang '("server" "desktop-save" "global-auto-revert" "auto-fill"
+                  "read-only" "normal" "view" "whitespace" "hs-minor"))
+    (should-not (ordo-markdown--resolve-lang-mode lang)))
+  (should (eq (ordo-markdown--resolve-lang-mode "python") 'python-mode))
+  (should (eq (ordo-markdown--resolve-lang-mode "emacs-lisp") 'emacs-lisp-mode))
+  (should (eq (ordo-markdown--resolve-lang-mode " ELisp ") 'emacs-lisp-mode))
+  (should (eq (ordo-markdown--resolve-lang-mode "sh") 'sh-mode))
+  ;; These have no parent mode, which is how a careless test of the
+  ;; parent alone would lose them.
+  (dolist (lang '("diff" "text" "prog" "conf" "fundamental"))
+    (should (ordo-markdown--resolve-lang-mode lang)))
+  (when (fboundp 'nix-mode)
+    (should (eq (ordo-markdown--resolve-lang-mode "nix") 'nix-mode)))
+  (should-not (ordo-markdown--resolve-lang-mode "no-such-language"))
+  (should-not (ordo-markdown--resolve-lang-mode " ")))
+
+(ert-deftest ordo-ui/fence-with-a-minor-mode-name-turns-nothing-on ()
+  "The refused language leaves the code as it was and calls no mode."
+  (let ((called nil))
+    (cl-letf (((symbol-function 'auto-fill-mode) (lambda (&rest _) (setq called t))))
+      (should (equal (ordo-markdown--highlight-code "x = 1" "auto-fill") "x = 1"))
+      (should-not called)))
+  (should (equal (ordo-markdown--highlight-code "x = 1" "no-such-language") "x = 1"))
+  (should (equal (substring-no-properties (ordo-markdown--highlight-code "x = 1" "python"))
+                 "x = 1")))
+
 (provide 'test-ordo-ui)
 ;;; test-ordo-ui.el ends here

@@ -4960,17 +4960,42 @@ unchanged."
         (buffer-substring (point-min) (+ (point-min) (length code))))
     code))
 
+(defun ordo-markdown--major-mode-p (mode)
+  "Non-nil when the symbol MODE names a major mode.
+A fence's language is text an agent wrote, and `ordo-markdown--highlight-code'
+calls the mode it resolves to.  Many commands that are not major modes
+end in `-mode': `server-mode' starts a server and `desktop-save-mode'
+saves the desktop on exit.  `define-derived-mode' leaves a parent on
+the mode's symbol, or a syntax or abbrev table variable named after it
+when the mode has no parent, as `diff-mode' and `text-mode' do.  A
+command with none of these is refused, and so is every minor mode."
+  (let ((function mode))
+    (while (and function (symbolp function) (fboundp function)
+                (symbolp (symbol-function function)))
+      (setq function (symbol-function function)))
+    (and function (symbolp function) (fboundp function)
+         (progn
+           (when (autoloadp (symbol-function function))
+             (ignore-errors (autoload-do-load (symbol-function function) function)))
+           (commandp function))
+         (not (memq function minor-mode-list))
+         (or (eq function 'fundamental-mode)
+             (get function 'derived-mode-parent)
+             (boundp (intern (format "%s-syntax-table" function)))
+             (boundp (intern (format "%s-abbrev-table" function)))))))
+
 (defun ordo-markdown--resolve-lang-mode (lang)
   "Resolve LANG string to a major mode symbol, or nil.
 LANG is case-folded and trimmed; `ordo-markdown-language-mapping'
-is consulted for aliases before the `-mode' suffix is appended."
+is consulted for aliases before the `-mode' suffix is appended.
+Only a major mode is returned; see `ordo-markdown--major-mode-p'."
   (when (and lang (not (string-empty-p (string-trim lang))))
     (let* ((normalized (downcase (string-trim lang)))
            (resolved (or (map-elt ordo-markdown-language-mapping
                                   normalized)
                          normalized))
            (mode (intern (concat resolved "-mode"))))
-      (when (fboundp mode)
+      (when (ordo-markdown--major-mode-p mode)
         mode))))
 
 (defun ordo-markdown--make-ret-binding-map (fun)
