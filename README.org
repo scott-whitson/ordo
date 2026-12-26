@@ -1392,4 +1392,5 @@ This byte-compiles every ~ordo*.el~ file, with any ~Warning:~ failing the run,
 then runs every ERT suite under ~test/~ and exits non-zero if any suite fails.
 It also fails a suite that touches the default database or crew directory. A
 suite without vec0 skips and still exits 0, unless ~ORDO_REQUIRE_VEC0=1~ is set;
-then any skip fails the run.
+then any skip fails the run. A suite that runs longer than 600 seconds is
+stopped and fails the run; ~ORDO_TEST_TIMEOUT~ sets another limit in seconds.

@@ -91,11 +91,28 @@ suites=("$@")
 run=(-f ert-run-tests-batch-and-exit)
 [ -z "${ORDO_TEST_SELECTOR:-}" ] ||
   run=(--eval "(ert-run-tests-batch-and-exit \"$ORDO_TEST_SELECTOR\")")
+# One hung suite would otherwise stop the whole gate with no result.  The
+# slowest suite takes about 30 seconds, so the default leaves a wide
+# margin; ORDO_TEST_TIMEOUT sets another limit, in seconds.  A suite that
+# ignores the first signal is killed ten seconds later.
+limit="${ORDO_TEST_TIMEOUT:-600}"
+timed_out=()
 for f in "${suites[@]}"; do
   echo "== $f"
-  emacs "${emacs_args[@]}" -l test/stub-embedder.el -l "$f" "${run[@]}" 2>&1 | tee "$log"
+  timeout -k 10 "$limit" \
+    emacs "${emacs_args[@]}" -l test/stub-embedder.el -l "$f" "${run[@]}" 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   [ "$status" -eq 0 ] || fail=1
+  # `timeout' exits 124 when it stopped the suite.  137 is a kill: by
+  # `timeout' when the suite ignored the first signal, or by the kernel
+  # when memory ran out, and the status does not say which.
+  if [ "$status" -eq 124 ]; then
+    echo "$f TIMED OUT after ${limit}s and was stopped (ORDO_TEST_TIMEOUT sets the limit)" >&2
+    timed_out+=("$f")
+  elif [ "$status" -eq 137 ]; then
+    echo "$f was KILLED (past the ${limit}s limit, or out of memory)" >&2
+    timed_out+=("$f")
+  fi
   if [ -n "$(ls -A "$scratch_db")" ]; then
     echo "$f opened the default ordo database (use ordo-test-with-temp-db)" >&2
     unisolated+=("$f")
@@ -130,6 +147,7 @@ done
 # not otherwise distinguishable from the shell's own exit status alone.
 echo "---"
 for f in "${unisolated[@]}"; do echo "unisolated suite: $f"; done
+for f in "${timed_out[@]}"; do echo "timed out or killed suite: $f"; done
 # A skip means the suites that cover the index, search and tool surfaces
 # did not run while the run still passed. ORDO_REQUIRE_VEC0=1 turns any skip
 # into a failure, for a run that must cover them.

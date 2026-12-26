@@ -32,7 +32,8 @@ Agent Client Protocol; and a crew work queue for several sessions.
   database directory or the scratch crew directory. It points `ORDO_CONFIG` at
   a path that does not exist. A suite without the vec0 extension skips and
   still exits 0, unless `ORDO_REQUIRE_VEC0=1` is set; then any skipped suite
-  fails the run.
+  fails the run. A suite that runs longer than `ORDO_TEST_TIMEOUT` seconds
+  (default 600) is stopped and fails the run.
 - Do not commit, push, stash, or start an Emacs daemon unless the human has told
   you to in this session.
 - Know which changes need a restart. A new or removed struct slot, a changed
