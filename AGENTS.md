@@ -15,7 +15,7 @@ Agent Client Protocol; and a crew work queue for several sessions.
 
 | Subsystem | Files |
 |---|---|
-| Retrieval | `ordo.el`, `ordo-db.el`, `ordo-index.el`, `ordo-source*.el`, `ordo-chunk.el`, `ordo-scope.el`, `ordo-config.el`, `ordo-search*.el`, `ordo-rollup.el`, `ordo-watch.el`, `ordo-tool.el`, `ordo-serve.el`, `ordo-corpus.el`, `bin/ordo`, `docs/mcp.md` |
+| Retrieval | `ordo.el`, `ordo-db.el`, `ordo-index.el`, `ordo-source*.el`, `ordo-chunk.el`, `ordo-scope.el`, `ordo-config.el`, `ordo-search*.el`, `ordo-rollup.el`, `ordo-watch.el`, `ordo-tool.el`, `ordo-serve.el`, `bin/ordo`, `docs/mcp.md` |
 | Sessions | `ordo-acp*.el`, `ordo-native*.el`, `ordo-session*.el`, `ordo-chat-queue.el`, `ordo-chat-permission.el`, `ordo-chat-elicit.el`, `nix/agent-acp*.nix` |
 | Chat | `ordo-chat*.el` (the rest), `ordo-shell.el`, `ordo-ui.el`, `ordo-markdown.el`, `ordo-faces.el`, `ordo-styles.el` |
 | Crew | `ordo-crew*.el`, `crew/briefs/`, `docs/crew-design.md` |

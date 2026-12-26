@@ -1094,12 +1094,6 @@ entry points according to the surrounding Emacs configuration, e.g.:
 | ~ordo-reindex-cancel~ | Cancel an in-progress asynchronous reindex. |
 | ~ordo-freshness~ | Show which collections have drifted from their indexed inputs. |
 
-~(require 'ordo-corpus)~ is the author's own configuration, and a model
-for yours: it points the embedder at a ~llama-server~ on port 8081, enables
-every collection in ~ordo-index-plan~, turns on ~ordo-watch-mode~, and binds
-~C-c i~ to a map of the commands above, with ~n~ and ~o~ searching the
-=vault= and =options= scope presets. ordo never loads it by itself.
-
 The search buffer uses ~TAB~ to expand passages, ~g~ to rerun, ~s~ to change
 scope, and ~RET~ to visit the best-matching source location.
 
