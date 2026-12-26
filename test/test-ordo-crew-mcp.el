@@ -284,7 +284,9 @@ Every list is reported; `ordo-crew--heard' acts only on the first."
                (crew-mcp-test-run
                 (list (crew-mcp-test-call 9 "crew_create"
                                           '(:title "t" :owner "check@my-app" :brief "b")))
-                :env '("FAKE_SLEEP_ONCE=3" "CREW_RPC_TIMEOUT=1"))))
+                ;; The retry must answer inside the limit, on a loaded
+                ;; machine too, and the first call must outlast it.
+                :env '("FAKE_SLEEP_ONCE=10" "CREW_RPC_TIMEOUT=5"))))
     (should-not (crew-mcp-test-error-p (car out)))
     (should (= (length argvs) 2))
     ;; The retry sends the very same form, request_id included, and that

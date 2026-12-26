@@ -46,7 +46,7 @@
                          files))
            (out (with-temp-buffer
                   (call-process (expand-file-name invocation-name invocation-directory)
-                                nil t nil "-Q" "-batch" "-L" atnas--root
+                                nil '(t nil) nil "-Q" "-batch" "-L" atnas--root
                                 "--eval" "(progn (require 'package) (package-initialize))"
                                 "--eval" expr)
                   (buffer-string))))

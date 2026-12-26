@@ -210,7 +210,7 @@ only prove the test file's load order."
                 "    (princ \"ok\") "
                 "  (kill-emacs 2)))")))
     (with-temp-buffer
-      (should (= (call-process emacs nil (list t t) nil
+      (should (= (call-process emacs nil '(t nil) nil
                                ;; The child is `-Q', so it has to be told
                                ;; where the dependencies are, as
                                ;; `test/run.sh' tells its own Emacs.
@@ -219,8 +219,7 @@ only prove the test file's load order."
                                "-L" as-root
                                "--eval" probe)
                  0))
-      ;; Emacs 31 may print obsolete-macro warnings from `ordo-scope.el'
-      ;; before the probe's sentinel.  The sentinel must still be the final
-      ;; non-whitespace output; warnings are not a failed probe.
-      (should (string-suffix-p "ok" (string-trim (buffer-string)))))))
+      ;; Standard output only: warnings and a Neomacs GC trace go to
+      ;; standard error, and neither is a failed probe.
+      (should (equal "ok" (buffer-string))))))
 

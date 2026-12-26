@@ -518,12 +518,12 @@ Return (SESSION . LOG-FILE); the session came from `ordo-session-load-stored'."
 
 (ert-deftest aidx-loading-the-index-does-not-load-the-session-layer ()
   (with-temp-buffer
-    (call-process (expand-file-name invocation-name invocation-directory) nil t nil
+    (call-process (expand-file-name invocation-name invocation-directory) nil '(t nil) nil
                   "-Q" "-batch" "-L" ass-root
                   "--eval" "(progn (require 'package) (package-initialize))"
                   "--eval" "(require 'ordo-index)"
                   "--eval" "(princ (if (featurep 'ordo-session) \"loaded\" \"clean\"))")
-    (should (equal "clean" (car (last (split-string (buffer-string) "\n" t)))))))
+    (should (equal "clean" (buffer-string)))))
 
 (ert-deftest aidx-the-sessions-collection-is-planned-but-not-enabled ()
   (should (equal 'file (alist-get "sessions" ordo-index-plan nil nil #'equal)))

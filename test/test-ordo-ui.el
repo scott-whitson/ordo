@@ -71,7 +71,7 @@
                        others five atui--root))
          (out (with-temp-buffer
                 (call-process (expand-file-name invocation-name invocation-directory)
-                              nil t nil "-Q" "-batch" "-L" atui--root
+                              nil '(t nil) nil "-Q" "-batch" "-L" atui--root
                               "--eval" "(progn (require 'package) (package-initialize))"
                               "--eval" expr)
                 (buffer-string))))
