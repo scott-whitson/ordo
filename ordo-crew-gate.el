@@ -1070,12 +1070,25 @@ Emacs stopped after the state was written and before the park."
             (plist-get config :trunk))))
 
 (defun ordo-crew-gate--landed (root bundle-id)
-  "Record BUNDLE-ID as landed in ROOT, then run :after-merge or close it."
+  "Record BUNDLE-ID as landed in ROOT, then run :after-merge or close it.
+Each item's builder is told, since its next item may wait on this one."
   (let* ((bundle (ordo-crew-queue-get root bundle-id))
-         (head (ordo-crew-gate--prop bundle "HEAD")))
+         (head (ordo-crew-gate--prop bundle "HEAD"))
+         (trunk (plist-get (ordo-crew-gate-config root) :trunk))
+         landed)
     (dolist (id (split-string (or (ordo-crew-gate--prop bundle "ITEMS") "")))
       (ordo-crew-queue-record-gate root id `(("GATE_LANDED" . ,head))
-                                   (format "landed in %s" bundle-id)))
+                                   (format "landed in %s" bundle-id))
+      (let ((item (ordo-crew-queue-get root id)))
+        (push (plist-get item :branch)
+              (alist-get (plist-get item :from) landed nil nil #'equal))))
+    (pcase-dolist (`(,builder . ,branches) landed)
+      ;; No member serves "gate" or "human".
+      (unless (member builder '("gate" "human" nil))
+        (ordo-crew--notify
+         builder root
+         (format "Landed on %s at %s: %s. Work that waited on it can go on: fetch first."
+                 trunk (substring head 0 7) (string-join (nreverse branches) ", ")))))
     (if (plist-get (ordo-crew-gate-config root) :after-merge)
         (progn
           (ordo-crew-gate--reset-tree root head)

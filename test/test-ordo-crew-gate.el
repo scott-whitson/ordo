@@ -588,6 +588,22 @@ running unless the test says otherwise: no test asks the real systemctl."
       (should (equal (ordo-crew-gate--prop (ordo-crew-queue-get root id1) "LANDED") head))
       (should (= (gate-test--runs) 1)))))
 
+;; A builder's next item is often stacked on the one that lands; untold, it
+;; stays idle.
+(ert-deftest gate-landing-tells-each-builder-once ()
+  (gate-test--with-crew root
+    (gate-test--bare root)
+    (let* ((b (gate-test--await root))
+           (told nil))
+      (cl-letf (((symbol-function 'ordo-crew--notify)
+                 (lambda (member _root text &optional _urgent) (push (cons member text) told))))
+        (ordo-crew-queue-decide root (plist-get b :id) "1 — approve"))
+      (setq told (seq-filter (lambda (n) (string-prefix-p "Landed on main" (cdr n))) told))
+      (should (equal (mapcar #'car told) '("owner@my-app")))
+      (should (string-match-p
+               (format "at %s: b1\\." (substring (ordo-crew-gate--prop b "HEAD") 0 7))
+               (cdar told))))))
+
 (ert-deftest gate-reject-hands-the-items-back ()
   (gate-test--with-crew root
     (let* ((b (gate-test--await root))
