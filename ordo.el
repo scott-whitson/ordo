@@ -664,6 +664,7 @@ a freed rowid out again, so a staged id can name different text."
                       OR d.id NOT IN (SELECT id FROM data_embeddings_staging));"
               since)))
 
+;;;###autoload
 (defun ordo-recalculate-embeddings ()
   "Rebuild every embedding for the current provider.
 

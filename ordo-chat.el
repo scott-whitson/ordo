@@ -3355,6 +3355,7 @@ directory, else the most recently used one."
         (car chats)
         (user-error "No ordo chat buffer"))))
 
+;;;###autoload
 (defun ordo-chat-send-region (start end)
   "Quote the text from START to END into a session's prompt.
 As `agent-shell-send-region': nothing is sent, and the chat buffer is

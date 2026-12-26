@@ -89,11 +89,13 @@ a scoped request must never broaden silently."
       (ordo-search-show prompt scope)
     (user-error "ordo: No scope preset named %S" preset)))
 
+;;;###autoload
 (defun ordo-corpus-search-vault (prompt)
   "Search the org-roam vault for PROMPT."
   (interactive "sordo vault> ")
   (ordo-corpus--scoped-search prompt "vault"))
 
+;;;###autoload
 (defun ordo-corpus-search-options (prompt)
   "Search NixOS and Home Manager options for PROMPT."
   (interactive "sordo options> ")
