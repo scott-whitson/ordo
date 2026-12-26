@@ -922,4 +922,65 @@ it has to carry the whole instruction."
     (ordo-crew-queue-decide root id "1")
     (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE"))))
 
+(defun crew-test--file-text (file)
+  "Return the contents of FILE."
+  (with-temp-buffer (insert-file-contents file) (buffer-string)))
+
+(ert-deftest crew-queue-save-replaces-the-file ()
+  "A save writes a new file and renames it over the queue, so a kill
+part-way through leaves the old queue whole."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "A" :owner "o@x")
+    (let* ((file (ordo-crew-queue-file root))
+           (inode (file-attribute-inode-number (file-attributes file))))
+      (ordo-crew-queue-create root "human" :title "B" :owner "o@x")
+      (should-not (equal inode (file-attribute-inode-number (file-attributes file))))
+      (should (equal (mapcar (lambda (i) (plist-get i :title)) (ordo-crew-queue-list root))
+                     '("A" "B")))
+      (should (equal (directory-files ordo-crew-directory nil "\\`[^.]")
+                     (list (file-name-nondirectory file)))))))
+
+(ert-deftest crew-queue-failed-save-leaves-the-queue-usable ()
+  "A save that fails reaches the caller, and the next write still works."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "A" :owner "o@x")
+    (let* ((file (ordo-crew-queue-file root))
+           (before (crew-test--file-text file)))
+      (cl-letf (((symbol-function 'save-buffer)
+                 (lambda (&rest _) (signal 'file-error '("Writing" "No space left on device")))))
+        (should-error (ordo-crew-queue-create root "human" :title "Lost" :owner "o@x")
+                      :type 'file-error))
+      (should (equal (crew-test--file-text file) before))
+      (ordo-crew-queue-create root "human" :title "B" :owner "o@x")
+      (should (equal (mapcar (lambda (i) (plist-get i :title)) (ordo-crew-queue-list root))
+                     '("A" "B"))))))
+
+(ert-deftest crew-queue-quit-leaves-the-queue-usable ()
+  "A quit during the save reaches the caller, and the next write still works."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "A" :owner "o@x")
+    (let* ((file (ordo-crew-queue-file root))
+           (before (crew-test--file-text file)))
+      (cl-letf (((symbol-function 'save-buffer) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq (condition-case nil
+                        (progn (ordo-crew-queue-create root "human" :title "Lost" :owner "o@x")
+                               'returned)
+                      (quit 'quit))
+                    'quit)))
+      (should (equal (crew-test--file-text file) before))
+      (ordo-crew-queue-create root "human" :title "B" :owner "o@x")
+      (should (equal (mapcar (lambda (i) (plist-get i :title)) (ordo-crew-queue-list root))
+                     '("A" "B"))))))
+
+(ert-deftest crew-queue-failed-archive-save-leaves-the-archive-usable ()
+  "The archive file is written the same way as the queue."
+  (crew-test--with-project root
+    (progn
+      (crew-test--closed root "Old" nil 10)
+      (cl-letf (((symbol-function 'save-buffer)
+                 (lambda (&rest _) (signal 'file-error '("Writing" "No space left on device")))))
+        (should-error (ordo-crew-queue-archive root 7) :type 'file-error))
+      (should (= (ordo-crew-queue-archive root 7) 1))
+      (should (= (length (ordo-crew-archive-list root)) 1)))))
+
 ;;; ordo-crew-queue-test.el ends here

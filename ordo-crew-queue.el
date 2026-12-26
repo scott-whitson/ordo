@@ -115,6 +115,26 @@ the cache, so it is only ever a source of those warnings."
   (setq-local org-element-use-cache nil)
   (when (fboundp 'org-element-cache-reset) (org-element-cache-reset)))
 
+(defun ordo-crew--write (fn)
+  "Call FN in the current queue buffer, widened, and save what it changed.
+Return what FN returns.  When FN or the save exits early, by an error
+such as a full disk or by a quit, the buffer goes back to what is on
+disk and the exit continues to the caller.  A buffer left modified
+would make every later write refuse it as an unsaved hand edit."
+  ;; Where backup files are turned off, a plain save rewrites
+  ;; the file in place, and a kill part-way through leaves a short
+  ;; queue.  With this flag the save writes a temporary file beside the
+  ;; queue and renames it over the old one.
+  (setq-local file-precious-flag t)
+  (let (saved)
+    (unwind-protect
+        (prog1 (save-excursion (save-restriction (widen) (funcall fn)))
+          (when (buffer-modified-p)
+            (let ((save-silently t)) (save-buffer)))
+          (setq saved t))
+      (unless saved
+        (let ((inhibit-quit t)) (ordo-crew--discard-changes))))))
+
 (defmacro ordo-crew--with-queue (root &rest body)
   "Run BODY in the queue buffer for ROOT, then save it.
 Creates the file and its header when missing.  Refuses when the buffer
@@ -129,12 +149,7 @@ has unsaved edits, so a hand edit is never silently written over."
        (unless (derived-mode-p 'org-mode) (org-mode))
        (ordo-crew--quiet-org)
        (ordo-crew--ensure-header ,root)
-       (prog1 (condition-case err
-                  (save-excursion (save-restriction (widen) ,@body))
-                (error (ordo-crew--discard-changes)
-                       (signal (car err) (cdr err))))
-         (when (buffer-modified-p)
-           (let ((save-silently t)) (save-buffer)))))))
+       (ordo-crew--write (lambda () ,@body)))))
 
 (defun ordo-crew--queue-p (root)
   "Non-nil when ROOT has a queue file.
@@ -1019,19 +1034,18 @@ leaves an item in both files, never in neither.  Returns how many moved."
                 (ordo-crew--fail "%s has unsaved edits; save or revert it first" file))
               (unless (derived-mode-p 'org-mode) (org-mode))
               (ordo-crew--quiet-org)
-              (save-restriction
-                (widen)
-                (when (= (buffer-size) 0)
-                  (insert (format "#+TITLE: crew archive: %s\n#+CREW_ROOT: %s\n%s\n\n"
-                                  (ordo-crew-project-name root)
-                                  (file-name-as-directory (expand-file-name root))
-                                  ordo-crew--todo-line)))
-                (goto-char (point-max))
-                (unless (bolp) (insert "\n"))
-                (dolist (text texts)
-                  (insert text)
-                  (unless (bolp) (insert "\n"))))
-              (let ((save-silently t)) (save-buffer))))
+              (ordo-crew--write
+               (lambda ()
+                 (when (= (buffer-size) 0)
+                   (insert (format "#+TITLE: crew archive: %s\n#+CREW_ROOT: %s\n%s\n\n"
+                                   (ordo-crew-project-name root)
+                                   (file-name-as-directory (expand-file-name root))
+                                   ordo-crew--todo-line)))
+                 (goto-char (point-max))
+                 (unless (bolp) (insert "\n"))
+                 (dolist (text texts)
+                   (insert text)
+                   (unless (bolp) (insert "\n")))))))
           (ordo-crew--with-queue root
             (dolist (id ids)
               (ordo-crew--goto id)
