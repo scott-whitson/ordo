@@ -983,4 +983,94 @@ part-way through leaves the old queue whole."
       (should (= (ordo-crew-queue-archive root 7) 1))
       (should (= (length (ordo-crew-archive-list root)) 1)))))
 
+(defun crew-test--parked-unfiltered ()
+  "What `ordo-crew-parked' returns when every queue file is parsed."
+  (cl-letf (((symbol-function 'ordo-crew--file-parked-p) #'always))
+    (ordo-crew-parked)))
+
+(defmacro crew-test--counting-parses (count &rest body)
+  "Run BODY with COUNT bound to how many queue files were parsed so far."
+  (declare (indent 1))
+  `(let* ((,count 0)
+          (parse (symbol-function 'ordo-crew--file-items)))
+     (cl-letf (((symbol-function 'ordo-crew--file-items)
+                (lambda (file) (cl-incf ,count) (funcall parse file))))
+       ,@body)))
+
+(ert-deftest crew-queue-parked-skips-the-parse-without-a-parked-heading ()
+  "A queue with no PARKED heading is answered from its text alone."
+  (crew-test--with-project root
+    (let ((id (crew-test--new root)))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (crew-test--counting-parses parses
+        (should-not (ordo-crew-parked))
+        (should (= parses 0))))))
+
+(ert-deftest crew-queue-parked-matches-the-full-parse ()
+  "The text check never changes which items come back, or their order."
+  (crew-test--with-project root
+    (let ((other (let ((d (expand-file-name "other-app/" (make-temp-file "crew-root" t))))
+                   (make-directory d t) d)))
+      (dolist (r (list root other))
+        (dolist (title '("One" "Two" "Three"))
+          (let ((id (ordo-crew-queue-create r "human" :title title :owner "owner@x")))
+            (unless (equal title "Two")
+              (ordo-crew-queue-claim r "owner@x" id)
+              (ordo-crew-queue-park r "owner@x" id "Q?")))))
+      (crew-test--counting-parses parses
+        (let ((parked (ordo-crew-parked)))
+          (should (= parses 2))
+          (should (= (length parked) 4))
+          (should (equal parked (crew-test--parked-unfiltered))))))))
+
+(ert-deftest crew-queue-parked-ignores-the-word-outside-a-state ()
+  "PARKED in a body, in a title or inside another word is not a state."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "PARKED cars" :owner "owner@x"
+                            :brief "PARKED\n- PARKED on human\nUNPARKED PARKED")
+    (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")
+    (let ((file (ordo-crew-queue-file root)))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (goto-char (point-max))
+        (insert "* PARKEDX not a state\n* parked lower case\n* PENDING PARKED later\n"
+                "** UNPARKED child\n")
+        (write-region nil nil file nil 'silent))
+      (should-not (crew-test--parked-unfiltered))
+      (crew-test--counting-parses parses
+        (should-not (ordo-crew-parked))
+        (should (= parses 0))))))
+
+(ert-deftest crew-queue-parked-reads-an-oddly-spaced-heading-like-org ()
+  "A hand-edited PARKED heading that Org accepts is still found."
+  (crew-test--with-project root
+    (let ((id (crew-test--new root)))
+      (ordo-crew-queue-claim root "owner@x" id)
+      (ordo-crew-queue-park root "owner@x" id "Q?")
+      (let ((file (ordo-crew-queue-file root)))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (re-search-forward "^\\* PARKED ")
+          (replace-match "*  PARKED\t")
+          (write-region nil nil file nil 'silent)))
+      (should (equal (ordo-crew-parked) (crew-test--parked-unfiltered))))))
+
+(ert-deftest crew-queue-warns-once-about-a-sync-conflict-copy ()
+  "A conflict copy holds another machine's writes, so it is reported."
+  (crew-test--with-project root
+    (crew-test--new root)
+    (let* ((file (ordo-crew-queue-file root))
+           (copy (concat (file-name-sans-extension file)
+                         ".sync-conflict-20260930-101112-ABCDEF.org"))
+           (ordo-crew--conflicts-warned nil)
+           warnings)
+      (copy-file file copy)
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type message &rest _) (push message warnings))))
+        (ordo-crew-parked)
+        (ordo-crew-parked))
+      (should (= (length warnings) 1))
+      (should (string-match-p (regexp-quote (file-name-nondirectory copy)) (car warnings))))))
+
 ;;; ordo-crew-queue-test.el ends here

@@ -74,8 +74,14 @@ with the same name never share a queue. It lives outside the project, so
 nothing is written into the repository.
 
 **Only Emacs writes it**, and a write that fails part-way is discarded, never
-saved. Counting parked items reads the files on disk, skipping lock files and
-sync-conflict copies, so a hand edit in one queue never breaks the others.
+saved. That covers a save that fails and a quit: the buffer goes back to what
+is on disk and the caller gets the error. A save writes a temporary file beside
+the queue and renames it over the old one, so a kill during the save leaves the
+old queue whole. Counting parked items reads the files on disk, skipping lock
+files and sync-conflict copies, so a hand edit in one queue never breaks the
+others. Only a file with a PARKED heading is parsed. A sync-conflict copy holds
+another machine's writes that no queue has, so the count of parked items warns
+about each one once per session. Nothing else looks for them.
 Agents act through the MCP tool, which calls into
 Emacs, and Emacs is single-threaded — two agents cannot interleave a write.
 Assumption: a project's crew runs on one machine at a time. (Syncing the

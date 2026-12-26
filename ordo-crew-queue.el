@@ -945,15 +945,45 @@ fail this test, so they are never counted as queues."
        "LEVEL=1")
       (nreverse acc))))
 
+(defvar ordo-crew--conflicts-warned nil
+  "The sync-conflict copies this Emacs has already warned about.")
+
+(defun ordo-crew--warn-conflict (file)
+  "Warn, once per Emacs session, when FILE is a sync-conflict copy.
+Syncthing writes one when two machines changed the same queue.  The
+copy is never read as a queue, so the writes in it are lost until
+someone merges them by hand."
+  (when (and (string-match-p "\\.sync-conflict-" (file-name-nondirectory file))
+             (not (member file ordo-crew--conflicts-warned)))
+    (push file ordo-crew--conflicts-warned)
+    (display-warning
+     'ordo-crew
+     (format "%s is a sync-conflict copy of a queue and is ignored; merge it by hand, then delete it"
+             (abbreviate-file-name file))
+     :warning)))
+
+(defun ordo-crew--file-parked-p (file)
+  "Non-nil when queue FILE has a heading in the PARKED state.
+Searches the text on disk, which costs far less than the Org parse in
+`ordo-crew--file-items'.  The pattern accepts every heading Org reads
+as PARKED, so a file that fails it has no parked item."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (let ((case-fold-search nil))
+      (re-search-forward "^\\*+[ \t]+PARKED\\(?:[ \t]\\|$\\)" nil t))))
+
 (defun ordo-crew-parked ()
   "Return every PARKED item in every project as (ROOT . ITEM) pairs.
 Reads the files on disk, so an unsaved hand edit in any queue buffer
-never breaks it."
+never breaks it.  Only a file with a PARKED heading is parsed: the
+mode line calls this on every queue change."
   (when (file-directory-p ordo-crew-directory)
     (apply #'append
            (mapcar
             (lambda (file)
-              (when-let* ((root (ordo-crew--queue-file-root file)))
+              (ordo-crew--warn-conflict file)
+              (when-let* ((root (ordo-crew--queue-file-root file))
+                          ((ordo-crew--file-parked-p file)))
                 (mapcar (lambda (item) (cons root item))
                         (seq-filter (lambda (item) (equal (plist-get item :state) "PARKED"))
                                     (ordo-crew--file-items file)))))
