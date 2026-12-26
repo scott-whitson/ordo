@@ -105,5 +105,68 @@
   (should (equal (substring-no-properties (ordo-markdown--highlight-code "x = 1" "python"))
                  "x = 1")))
 
+;;;; Remote names in agent text
+
+(defmacro atui--with-remote-handler (touched &rest body)
+  "Run BODY with a stand-in handler for /mdremote: names.
+TOUCHED collects every operation it is asked for but `file-remote-p'."
+  (declare (indent 1))
+  `(let* ((,touched nil)
+          (file-name-handler-alist
+           (list (cons "\\`/mdremote:"
+                       (lambda (op &rest args)
+                         (if (eq op 'file-remote-p)
+                             "/mdremote:h:"
+                           (push op ,touched)
+                           (let ((file-name-handler-alist nil)) (apply op args))))))))
+     ,@body
+     ;; Expanding or probing a remote name runs its handler, which for a
+     ;; real remote method can open the connection.
+     (should-not ,touched)))
+
+(ert-deftest ordo-ui/a-remote-image-is-not-looked-at-when-rendering ()
+  "An image url is agent text, and rendering it takes no action from the user."
+  (let ((default-directory "/tmp/"))
+    (atui--with-remote-handler touched
+      (dolist (url '("/mdremote:h:/x.png" "file:///mdremote:h:/x.png"
+                     "file:/mdremote:h:/x.png" "/x/../mdremote:h:/x.png"
+                     "../mdremote:h:/x.png"))
+        ;; Nil is what a missing image resolves to, so it reads as one.
+        (should-not (ordo-markdown--resolve-image-url url :allow-bare-relative t))
+        ;; Both renderers go through the resolver; a batch run has no
+        ;; graphic display, so only the handler's record says anything.
+        (dolist (text (list (format "![a](%s)" url) url))
+          (with-temp-buffer
+            (insert text)
+            (ordo-markdown--replace-images)
+            (ordo-markdown--replace-image-file-paths)))))))
+
+(ert-deftest ordo-ui/a-remote-link-is-refused-when-followed ()
+  "A link target is agent text; following it must not open a connection."
+  (let ((default-directory "/tmp/")
+        (opened nil))
+    (cl-letf (((symbol-function 'browse-url) (lambda (&rest args) (push args opened)))
+              (ordo-markdown-open-file-function (lambda (path) (push path opened) nil)))
+      (atui--with-remote-handler touched
+        ;; The encoded and `localhost' ones are not local links to the
+        ;; parser, and `browse-url' would decode them and visit the file.
+        (dolist (url '("/mdremote:h:/y" "file:///mdremote:h:/y" "/mdremote:h:/y#L3"
+                       "/x/../mdremote:h:/y" "../mdremote:h:/y"
+                       "file:///%6ddremote:h:/y" "file://localhost/mdremote:h:/y"
+                       "file:///x/..%2Fmdremote:h:/y"))
+          (let ((err (should-error (ordo-markdown--open-link url) :type 'user-error)))
+            (should (string-search "mdremote:h:/y" (cadr err)))))
+        (should-not opened)))))
+
+(ert-deftest ordo-ui/a-remote-default-directory-does-not-stop-rendering ()
+  "A chat's `default-directory' is its project, which nothing keeps local."
+  (atui--with-remote-handler touched
+    (with-temp-buffer
+      (setq default-directory "/mdremote:h:/proj/")
+      (insert "Meeting at 12:30, see notes.md:4 and ![a](logo.png)")
+      (ordo-markdown--linkify-file-references)
+      (ordo-markdown--replace-images)
+      (should-not (ordo-markdown--parse-local-link "notes.md:4")))))
+
 (provide 'test-ordo-ui)
 ;;; test-ordo-ui.el ends here

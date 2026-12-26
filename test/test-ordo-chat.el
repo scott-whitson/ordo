@@ -1786,4 +1786,24 @@ Remove: M-x ordo-chat-queue-remove")
           (when (buffer-live-p login-buffer) (kill-buffer login-buffer))
           (when (buffer-live-p new-buf) (kill-buffer new-buf)))))))
 
+(ert-deftest ordo-chat/a-remote-diff-path-is-refused-when-opened ()
+  "A tool call's diff path is agent text; opening it must not reach a remote handler."
+  (let* ((touched nil)
+         (visited (buffer-list))
+         (default-directory "/tmp/")
+         (file-name-handler-alist
+          (list (cons "\\`/diffremote:"
+                      (lambda (op &rest args)
+                        (if (eq op 'file-remote-p)
+                            "/diffremote:h:"
+                          (push op touched)
+                          (let ((file-name-handler-alist nil)) (apply op args))))))))
+    (dolist (path '("/diffremote:h:/etc/shadow" "/x/../diffremote:h:/y" "../diffremote:h:/y"))
+      (with-temp-buffer
+        (setq-local ordo-diff--file path)
+        (let ((err (should-error (ordo-diff-open-file) :type 'user-error)))
+          (should (string-search path (cadr err))))))
+    (should-not touched)
+    (should-not (seq-difference (buffer-list) visited))))
+
 (provide 'test-ordo-chat)

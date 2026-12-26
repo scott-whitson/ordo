@@ -1800,6 +1800,19 @@ every fragment isearch opened folds back."
     (kill-local-variable 'isearch-filter-predicate)
     (remove-hook 'isearch-mode-end-hook #'ordo-ui--isearch-cleanup 'local)))
 
+(defun ordo-ui-remote-file-p (path directory)
+  "Non-nil when PATH, taken from DIRECTORY, names a remote file.
+/x/../ssh:host:/y is remote only once `..' is resolved, so the resolved
+name is tested as well.  It is resolved with file name handlers off:
+`expand-file-name' hands the name it arrives at to that name's handler,
+and a remote method's handler can open the connection.
+
+Text from an agent is tested with this before anything else treats it
+as a file name."
+  (or (file-remote-p path)
+      (file-remote-p (let ((file-name-handler-alist nil))
+                       (expand-file-name path directory)))))
+
 (provide 'ordo-ui)
 
 ;;; ordo-ui.el ends here

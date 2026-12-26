@@ -5138,7 +5138,21 @@ resizing isn't bound."
        (format ", %s to resize" (string-join scale-keys "/"))))))
 
 (defun ordo-markdown--open-link (url)
-  "Open URL.  Use local navigation for file links, `browse-url' otherwise."
+  "Open URL.  Use local navigation for file links, `browse-url' otherwise.
+A URL naming a remote file is a `user-error' naming the file: the target
+is the agent's, and visiting it would open the connection.  It is tested
+here, ahead of both ways of opening, because `browse-url' decodes a
+`file:' URL the local parse turned down and visits that file itself."
+  (let ((case-fold-search t))
+    ;; A `file:' URL is read as `browse-url' would read it, any other
+    ;; scheme names no file, and the rest is a file name as it stands.
+    (when-let* ((file (cond ((string-match-p "\\`file:" url)
+                             (url-unhex-string
+                              (url-filename (url-generic-parse-url url))))
+                            ((string-match-p "\\`[a-z][a-z0-9+.-]+://" url) nil)
+                            (t url)))
+                ((ordo-ui-remote-file-p file default-directory)))
+      (user-error "Remote files are not opened: %s" file)))
   (unless (ordo-markdown--open-local-link url)
     (browse-url url)))
 
@@ -5480,7 +5494,11 @@ For example, with the file part abbreviated to F:
   \"https://example.com\" => nil
 
 A remote URL such as \"https://example.com\" returns nil without
-consulting the file system."
+consulting the file system.  So does a remote file name: \"/ssh:host:/x\",
+one that is remote once `..' is resolved, or a relative one when
+`default-directory' is remote.  This runs as agent text renders, so it
+never signals; `ordo-markdown--open-link' refuses a remote name
+the user follows."
   (when-let* ((match
                (cond
                 ((string-match
@@ -5527,6 +5545,9 @@ consulting the file system."
                  nil)
                 ((not (string-empty-p url))
                  (cons url nil))))
+              ;; The target is the agent's, and expanding or probing a
+              ;; remote name opens the connection.
+              ((not (ordo-ui-remote-file-p (car match) default-directory)))
               (filepath (expand-file-name (car match))))
     (when (file-exists-p filepath)
       (cons (cons :file filepath)
@@ -5684,6 +5705,9 @@ path."
                                                       ":")
                                                   url)))
                         url)))
+                ;; A remote name is never looked at: this runs as the
+                ;; agent's text renders, and its handler would connect.
+                ((not (ordo-ui-remote-file-p path default-directory)))
                 (expanded (expand-file-name path))
                 ((file-exists-p expanded)))
       expanded)))

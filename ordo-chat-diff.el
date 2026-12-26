@@ -33,6 +33,7 @@
 (require 'diff)
 (require 'diff-mode)
 (require 'ordo-faces)
+(require 'ordo-ui)
 
 (defvar ordo-diff-interrupt-command nil
   "The command whose key, in the calling buffer, also rejects a diff.
@@ -256,6 +257,10 @@ See https://github.com/xenodium/agent-shell/issues/347"
   (let ((target (ordo-diff--target-at-point)))
     (unless (map-elt target :file)
       (user-error "No file associated with this diff buffer"))
+    ;; The path is the agent's, and visiting a remote one opens the
+    ;; connection.
+    (when (ordo-ui-remote-file-p (map-elt target :file) default-directory)
+      (user-error "Remote files are not opened: %s" (map-elt target :file)))
     (find-file (map-elt target :file))
     (ordo-diff--jump-to-anchor
      :old-block (map-elt target :old-block)

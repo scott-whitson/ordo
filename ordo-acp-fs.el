@@ -45,6 +45,7 @@
 (require 'jsonrpc)
 (require 'diff)
 (require 'ordo-session)
+(require 'ordo-ui)
 
 (defconst ordo-acp-fs--not-found -32002
   "Error code for a missing file, and for a path refused.")
@@ -67,15 +68,10 @@ given.  With CONTENT non-nil, `:content' must be a string too."
   (when (and content (not (stringp (plist-get params :content))))
     (ordo-acp-fs--invalid ":content")))
 
-(defun ordo-acp-fs-remote-p (path directory)
+(defalias 'ordo-acp-fs-remote-p #'ordo-ui-remote-file-p
   "Non-nil when PATH, taken from DIRECTORY, names a remote file.
-/x/../ssh:host:/y is remote only once `..' is resolved, so the resolved
-name is tested as well.  It is resolved with file name handlers off:
-`expand-file-name' hands the name it arrives at to that name's handler,
-and a remote method's handler can open the connection."
-  (or (file-remote-p path)
-      (file-remote-p (let ((file-name-handler-alist nil))
-                       (expand-file-name path directory)))))
+The chat's renderer asks the same question of agent text, so the test
+is `ordo-ui-remote-file-p'.")
 
 (defun ordo-acp-fs-resolve (session path)
   "Return PATH, from the agent, as an absolute file name for SESSION.
