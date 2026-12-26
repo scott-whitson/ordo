@@ -203,7 +203,7 @@ makes the next redraw read it whatever they are.")
     (set-keymap-parent map tabulated-list-mode-map)
     (define-key map "c" #'ordo-session-new)
     (define-key map (kbd "RET") #'ordo-sessions-open)
-    (define-key map (kbd "TAB") #'ordo-sessions-toggle-crews)
+    (define-key map (kbd "TAB") #'ordo-sessions-toggle-fold)
     (define-key map "k" #'ordo-sessions-end)
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
@@ -211,15 +211,19 @@ makes the next redraw read it whatever they are.")
     map)
   "Keymap for `ordo-sessions-mode'; `g' comes from `tabulated-list-mode'.")
 
+(defconst ordo-sessions--width 24
+  "The pane's width: columns of 1, 16 and 4, and one of padding beside each.")
+
 (define-derived-mode ordo-sessions-mode tabulated-list-mode "ordo sessions"
   "Major mode listing every agent session, grouped by project."
   ;; Three columns and no more: the mark, the title, and the age.
-  ;; `ordo-sessions--age' renders four units, so five columns hold the
-  ;; widest of them, and the title takes what the pane's 30 columns
-  ;; leave.  A vector is self-quoting, so the format is built here.
+  ;; The title column fits "New home session", the longest start row, and
+  ;; four columns hold an age up to 999 days.  The pane's width is their
+  ;; sum with the padding: see `ordo-sessions--width'.  A vector is
+  ;; self-quoting, so the format is built here.
   (setq tabulated-list-format (vector (list "" 1 nil)
-                                      (list "Session" 22 nil)
-                                      (list "Age" 5 nil))
+                                      (list "Session" 16 nil)
+                                      (list "Age" 4 nil))
         tabulated-list-padding 1
         tabulated-list-entries #'ordo-sessions--rows)
   (tabulated-list-init-header)
@@ -284,6 +288,25 @@ Its three cells are the status mark, the title and the age."
   "Non-nil when the pane shows the crew sessions under the Crews heading.
 It lasts for the Emacs session and is not saved.")
 
+(defcustom ordo-sessions-fold-after-days 14
+  "Days without a change after which a session sits under the Older heading.
+Folding only moves the row: the session is not ended, distilled or
+deleted.  A session that is starting, working or needs you never folds.
+nil folds none."
+  :type '(choice (const :tag "Never fold" nil) natnum)
+  :group 'ordo)
+
+(defvar ordo-sessions--older-open nil
+  "Non-nil when the pane shows the sessions under the Older heading.
+It lasts for the Emacs session and is not saved.")
+
+(defun ordo-sessions--older-p (session)
+  "Return non-nil when SESSION belongs under the Older heading."
+  (and ordo-sessions-fold-after-days
+       (not (memq (ordo-session-status session) '(starting working needs-you)))
+       (> (- (float-time) (ordo-session-modified session))
+          (* 86400 ordo-sessions-fold-after-days))))
+
 (defun ordo-sessions--crew-p (title)
   "Return non-nil when TITLE has a crew member's name shape, NAME@PROJECT.
 ordo-crew names every member session that way; this file does not
@@ -336,29 +359,41 @@ sessions that need you, so a request is not hidden."
 (defun ordo-sessions--rows ()
   "Return the pane's entries.
 The entries are the two start rows, then a heading row per project
-followed by its sessions, then the Crews heading.  A start row's
-id is `new' or `new-home', a heading's id is the project directory, the
-Crews heading's id is `crews', a session row's id the session.
+followed by its sessions, then the Older and Crews headings.  A start
+row's id is `new' or `new-home', a heading's id is the project directory,
+the Older heading's id is `older', the Crews heading's id is `crews', a
+session row's id the session.
 Projects come first by their newest change; inside a project, newest
 change first.  Asking a question is itself a change, so a session
 waiting on the person is normally newest and sits at the top.
 Sessions named NAME@PROJECT (see `ordo-sessions--crew-p') are crew
 members.  They sit under the Crews heading, grouped the same way and
 indented, and only while `ordo-sessions--crews-open' is non-nil.
+Sessions `ordo-sessions--older-p' picks sit under the Older heading the
+same way, while `ordo-sessions--older-open' is non-nil.
 
 Every redraw passes through here, so this is where a transcript the
 database has no row for joins the registry -- one read of
 `ordo-session-directory' each time the directory has changed, and
 nothing written: see `ordo-sessions--adopt'."
   (ordo-sessions--adopt)
-  (let (plain crews)
+  (let (plain older crews)
     (dolist (session (ordo-session-all))
-      (if (or (ordo-session-crew session)
-              (ordo-sessions--crew-p (ordo-session-title session)))
-          (push session crews)
-        (push session plain)))
+      (cond ((or (ordo-session-crew session)
+                 (ordo-sessions--crew-p (ordo-session-title session)))
+             (push session crews))
+            ((ordo-sessions--older-p session) (push session older))
+            (t (push session plain))))
     (append ordo-sessions--actions
             (ordo-sessions--project-rows plain "")
+            (and older
+                 (cons (list 'older
+                             (vector "" (format "%s Older (%d)"
+                                                (if ordo-sessions--older-open "▾" "▸")
+                                                (length older))
+                                     ""))
+                       (and ordo-sessions--older-open
+                            (ordo-sessions--project-rows older "  "))))
             (and crews
                  (cons (ordo-sessions--crews-heading crews)
                        (and ordo-sessions--crews-open
@@ -418,8 +453,8 @@ interval and not once a burst."
 
 (defun ordo-sessions-open (&optional pick)
   "Show the chat buffer of the session at point in the main window.
-On the Crews heading, fold or unfold it.  On a start row, start a session
-instead: \"New session\" in the project
+On the Older or Crews heading, fold or unfold it.  On a start row, start
+a session instead: \"New session\" in the project
 `ordo-session-new' offers, \"New home session\" in `~/'.  With prefix
 argument PICK, choose the agent and model first, as `ordo-session-new' does."
   (interactive "P")
@@ -432,7 +467,7 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
        (when window (select-window window))
        (let ((display-buffer-overriding-action '(display-buffer-same-window)))
          (ordo-session-new pick nil (and (eq id 'new-home) "~/"))))
-      ('crews (ordo-sessions-toggle-crews))
+      ((or 'older 'crews) (ordo-sessions-toggle-fold))
       ((pred ordo-session-p)
        (ordo-sessions--wake id)
        (let ((buffer (ordo-chat-open id)))
@@ -450,12 +485,14 @@ so a chat buffer drawn from the old ones is closed first."
         (kill-buffer old)))
     (ordo-session--resume session)))
 
-(defun ordo-sessions-toggle-crews ()
-  "Fold or unfold the Crews heading when point is on it."
+(defun ordo-sessions-toggle-fold ()
+  "Fold or unfold the Older or Crews heading when point is on it."
   (interactive)
-  (when (eq (tabulated-list-get-id) 'crews)
-    (setq ordo-sessions--crews-open (not ordo-sessions--crews-open))
-    (tabulated-list-print t)))
+  (pcase (tabulated-list-get-id)
+    ('older (setq ordo-sessions--older-open (not ordo-sessions--older-open))
+            (tabulated-list-print t))
+    ('crews (setq ordo-sessions--crews-open (not ordo-sessions--crews-open))
+            (tabulated-list-print t))))
 
 (defun ordo-sessions-end ()
   "End the session at point, after confirming."
@@ -839,7 +876,7 @@ hide it."
         (goto-char (point-min)))
       (add-hook 'ordo-session-events-functions #'ordo-sessions--on-event)
       (when-let* ((window (display-buffer-in-side-window
-                           buffer '((side . left) (window-width . 30)
+                           buffer `((side . left) (window-width . ,ordo-sessions--width)
                                     (preserve-size . (t . nil))
                                     (window-parameters . ((no-delete-other-windows . t)))))))
         (select-window window)))))

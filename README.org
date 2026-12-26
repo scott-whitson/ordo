@@ -209,9 +209,15 @@ status:
 | ~✓~  | done      | ended, or loaded from storage; it has no agent       |
 | ~✗~  | failed    | the agent did not start, or died                     |
 
+A session unchanged for more than ~ordo-sessions-fold-after-days~ days (14) sits
+under one "Older" heading after the last project, folded at first, for example
+"▸ Older (40)". ~TAB~ or ~RET~ on it opens and closes it. Folding ends, distills
+and deletes nothing. A session that is starting, working or needs you never
+folds, and nil turns folding off.
+
 Sessions of crew members, whose titles have the form ~NAME@PROJECT~, are not
-listed among the projects. They sit under one "Crews" heading after the last
-project, grouped by project in the same way and indented. The heading is folded
+listed among the projects. They sit under one "Crews" heading at the end of
+the pane, grouped by project in the same way and indented. The heading is folded
 at first and shows the number of crew sessions, for example "▸ Crews (12)".
 ~TAB~ or ~RET~ on it opens and closes it. While it is closed, it also counts
 the crew sessions that need you, as in "▸ Crews (12, 1 needs you)". The fold

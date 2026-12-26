@@ -260,6 +260,9 @@ BODY binds one."
   `(let ((ordo-session--registry (make-hash-table :test #'equal))
          (ordo-session-events-functions nil)
          (ordo-session-directory asp--no-store)
+         ;; The specs date sessions from 1970, and most tests are not
+         ;; about the Older fold.
+         (ordo-sessions-fold-after-days nil)
          (backend (make-ordo-test-backend)))
      (let ,(mapcar (lambda (spec)
                      `(,(nth 0 spec)
@@ -876,6 +879,34 @@ type at the row the way a person would."
 (ert-deftest asp-no-crew-sessions-no-crews-heading ()
   (asp-with-sessions ((a "/p/" idle 5.0))
     (should-not (asp--crews-heading))))
+
+;;; Old sessions fold under one heading
+
+(ert-deftest asp-old-sessions-fold-unless-they-are-active ()
+  (let ((ordo-sessions--older-open nil)
+        (now (float-time)))
+    (asp-with-sessions ((new "/p/" idle 1.0) (old "/p/" done 1.0)
+                        (busy "/q/" working 1.0) (asks "/q/" needs-you 2.0))
+      (setf (ordo-session-updated new) (- now (* 13 86400))
+            (ordo-session-updated old) (- now (* 15 86400)))
+      (let ((ordo-sessions-fold-after-days 14))
+        (should (equal (asp-ids)
+                       '(new new-home "/p/" "new" "/q/" "asks" "busy" older)))
+        (asp-with-pane 'older
+          (execute-kbd-macro (kbd "TAB"))
+          (should (equal (last (asp-ids) 3) '(older "/p/" "old")))
+          (execute-kbd-macro (kbd "RET"))
+          (should (eq (car (last (asp-ids))) 'older))))
+      (should-not (memq 'older (asp-ids))))))
+
+(ert-deftest asp-the-pane-is-as-wide-as-its-columns ()
+  (with-temp-buffer
+    (ordo-sessions-mode)
+    (should (= ordo-sessions--width
+               (apply #'+ (mapcar (lambda (column) (1+ (nth 1 column)))
+                                  tabulated-list-format))))
+    (should (<= (length "New home session")
+                (nth 1 (aref tabulated-list-format 1))))))
 
 ;;; Transcripts the database does not know
 
