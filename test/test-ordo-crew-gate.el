@@ -23,10 +23,13 @@ run that leaves no `exit' file fails here too."
   'process)
 
 (defmacro gate-test--with-crew (root &rest body)
-  "Run BODY with ROOT a repository on main that has a gated crew profile."
+  "Run BODY with ROOT a repository on main that has a gated crew profile.
+The gate directory is a scratch one, and every systemd unit reads as
+running unless the test says otherwise: no test asks the real systemctl."
   (declare (indent 1))
   `(crew-test--with-project ,root
      (let* ((gate-test--count (make-temp-file "gate-count"))
+            (ordo-crew-gate-directory (file-name-as-directory (make-temp-file "gate-dir" t)))
             (ordo-crew-profiles
              `(("app" :root ,,root :check ("sh" "check.sh")
                 :members ((:role "owner") (:role "check")))))
@@ -44,7 +47,8 @@ run that leaves no `exit' file fails here too."
                  "exit 0\n"))
        (crew-test--git ,root "add" "check.sh")
        (crew-test--git ,root "commit" "-q" "-m" "check")
-       ,@body)))
+       (cl-letf (((symbol-function 'ordo-crew-gate--unit-state) (lambda (_) "active")))
+         ,@body))))
 
 (defun gate-test--branch (root branch file &optional content)
   "Branch BRANCH from main with FILE committed, back on main; return its sha."
@@ -987,24 +991,85 @@ run that leaves no `exit' file fails here too."
         (should (equal (ordo-crew-gate--prop b "STATE") "check"))
         (should (string-match-p "(1) run it again; (2) reject the bundle" (plist-get b :question)))))))
 
-(ert-deftest gate-a-stopped-systemd-unit-is-lost-and-probed-once ()
-  (dolist (state '("active" "inactive"))
+(defun gate-test--started-run (root)
+  "Start a check for ROOT as a systemd unit that runs; return its run directory."
+  (gate-test--ready root "b1" "x")
+  (let ((b (gate-test--tick-bundle root)))
+    (should (equal (ordo-crew-gate--prop b "RUNNER") "systemd"))
+    (ordo-crew-gate--run-dir root (plist-get b :id) (ordo-crew-gate--prop b "RUN"))))
+
+(ert-deftest gate-a-started-systemd-run-is-probed-on-every-tick ()
+  "The Emacs that started a unit still learns that it died."
+  (dolist (state '("active" "inactive" "failed"))
     (gate-test--with-crew root
       (let ((ordo-crew-gate-runner #'gate-test--noop-run)
             (probes nil))
-        (cl-letf (((symbol-function 'ordo-crew-gate--boot-id) (lambda () "boot-a"))
-                  ((symbol-function 'ordo-crew-gate--unit-state)
+        (gate-test--started-run root)
+        (cl-letf (((symbol-function 'ordo-crew-gate--unit-state)
                    (lambda (unit) (push unit probes) state)))
-          (gate-test--ready root "b1" "x")
-          (gate-test--tick-bundle root)
-          ;; A run started in this Emacs is not probed.
-          (should-not probes)
-          (clrhash ordo-crew-gate--probed)
           (ordo-crew-gate-tick root)
           (ordo-crew-gate-tick root))
         (let ((b (gate-test--bundle root)))
-          (should (equal probes (list (ordo-crew-gate--unit-name root (plist-get b :id) 2))))
-          (should (equal (equal (plist-get b :state) "PARKED") (equal state "inactive"))))))))
+          (should (member (ordo-crew-gate--unit-name root (plist-get b :id) 2) probes))
+          (if (equal state "active")
+              (progn (should (= (length probes) 2))
+                     (should-not (equal (plist-get b :state) "PARKED")))
+            (should (= (length probes) 1))
+            (should (equal (plist-get b :state) "PARKED"))
+            (should (equal (ordo-crew-gate--prop b "STATE") "check"))
+            (should (string-match-p
+                     "\\`The check left no result: its systemd unit no longer runs\\. It was started 0 minutes ago\\. Possible causes: out of memory, a kill or a stop\\. (1) run it again; (2) reject the bundle"
+                     (plist-get b :question)))
+            (should-not (string-match-p "time limit" (plist-get b :question)))))))))
+
+(ert-deftest gate-a-stopped-unit-that-left-its-exit-file-is-read ()
+  (gate-test--with-crew root
+    (let* ((ordo-crew-gate-runner #'gate-test--noop-run)
+           (run-dir (gate-test--started-run root)))
+      ;; The run ends between the look for `exit' and the ask.
+      (cl-letf (((symbol-function 'ordo-crew-gate--unit-state)
+                 (lambda (_)
+                   (write-region "0\n" nil (expand-file-name "exit" run-dir) nil 'silent)
+                   "inactive")))
+        (ordo-crew-gate-tick root)
+        (should-not (equal (plist-get (gate-test--bundle root) :state) "PARKED"))
+        (ordo-crew-gate-tick root))
+      (let ((b (gate-test--bundle root)))
+        (should (equal (ordo-crew-gate--prop b "STATE") "await"))
+        (should-not (string-match-p "left no result" (plist-get b :question)))))))
+
+(ert-deftest gate-a-lost-run-past-the-time-limit-names-it-as-possible ()
+  "The time is read at the ask, not at the stop, so no cause is claimed."
+  (gate-test--with-crew root
+    (let* ((ordo-crew-gate-runner #'gate-test--noop-run)
+           (ordo-crew-gate-max-seconds 900)
+           (run-dir (gate-test--started-run root)))
+      (set-file-times (expand-file-name "boot_id" run-dir) (time-subtract nil 1290))
+      (cl-letf (((symbol-function 'ordo-crew-gate--unit-state) (lambda (_) "inactive")))
+        (ordo-crew-gate-tick root))
+      (let ((q (plist-get (gate-test--bundle root) :question)))
+        (should (string-match-p
+                 "\\`The check left no result: its systemd unit no longer runs\\. It was started 21 minutes ago\\. The time limit is 15 minutes (`ordo-crew-gate-max-seconds'), so the limit is one possible cause, alongside out of memory, a kill or a stop\\. (1) run it again"
+                 q))
+        (should-not (string-match-p "hit the time limit" q))))))
+
+(ert-deftest gate-a-lost-after-merge-run-offers-to-close-the-bundle ()
+  (gate-test--with-crew root
+    (setq ordo-crew-profiles
+          `(("app" :root ,root :check ("sh" "check.sh") :after-merge ("sh" "after.sh")
+             :members ((:role "owner") (:role "check")))))
+    (gate-test--after-script root)
+    (gate-test--bare root)
+    (let ((bid (plist-get (gate-test--await root) :id))
+          (ordo-crew-gate-runner #'gate-test--noop-run))
+      (ordo-crew-queue-decide root bid "1")
+      (should (equal (ordo-crew-gate--prop (ordo-crew-queue-get root bid) "STATE") "after"))
+      (cl-letf (((symbol-function 'ordo-crew-gate--unit-state) (lambda (_) "inactive")))
+        (ordo-crew-gate-tick root))
+      (let ((b (ordo-crew-queue-get root bid)))
+        (should (equal (plist-get b :state) "PARKED"))
+        (should (string-match-p "\\`The after-merge command left no result: .*(1) run it again; (2) close the bundle\\'"
+                                (plist-get b :question)))))))
 
 (ert-deftest gate-unit-state-asks-systemctl ()
   (let (argv)
@@ -1066,8 +1131,8 @@ run that leaves no `exit' file fails here too."
 
 (ert-deftest gate-never-resets-a-tree-that-is-not-its-worktree ()
   (gate-test--with-crew root
-    (crew-test--git ordo-crew-directory "init" "-q")
-    (let ((keep (expand-file-name "keep" ordo-crew-directory)))
+    (crew-test--git ordo-crew-gate-directory "init" "-q")
+    (let ((keep (expand-file-name "keep" ordo-crew-gate-directory)))
       (write-region "keep\n" nil keep)
       (gate-test--ready root "b1" "x")
       (gate-test--tick-bundle root)
@@ -1093,11 +1158,100 @@ run that leaves no `exit' file fails here too."
       (should-not (gate-test--bundle root)))))
 
 (ert-deftest gate-systemd-run-gets-the-emacs-path ()
-  (let ((process-environment (cons "PATH=/a:/b" process-environment)))
+  (let ((process-environment (cons "PATH=/a:/b" process-environment))
+        (ordo-crew-gate-max-seconds nil))
     (should (equal (ordo-crew-gate--systemd-argv "u" "/t/" '("sh" "-c" "s"))
                    '("systemd-run" "--user" "--quiet" "--collect" "--unit" "u"
                      "--working-directory" "/t/" "--setenv=PATH=/a:/b"
                      "--" "sh" "-c" "s")))))
+
+(ert-deftest gate-systemd-run-gets-the-time-limit ()
+  (should (= (default-value 'ordo-crew-gate-max-seconds) 3600))
+  (let ((ordo-crew-gate-max-seconds 900))
+    (should (member "--property=RuntimeMaxSec=900"
+                    (ordo-crew-gate--systemd-argv "u" "/t/" '("sh" "-c" "s")))))
+  (let ((ordo-crew-gate-max-seconds nil))
+    (should-not (seq-some (lambda (arg) (string-match-p "RuntimeMaxSec" arg))
+                          (ordo-crew-gate--systemd-argv "u" "/t/" '("sh" "-c" "s"))))))
+
+;;; Where the gate directory is
+
+(ert-deftest gate-directory-is-outside-the-crew-directory ()
+  (gate-test--with-crew root
+    (should (string-prefix-p ordo-crew-gate-directory (ordo-crew-gate--dir root)))
+    (gate-test--ready root "b1" "x")
+    (gate-test--tick-bundle root)
+    (should (file-directory-p (expand-file-name "tree/" (ordo-crew-gate--new-dir root))))
+    (should-not (file-exists-p (expand-file-name "gate" ordo-crew-directory)))))
+
+(ert-deftest gate-directory-default-follows-xdg-state-home ()
+  (let ((process-environment (cons "XDG_STATE_HOME=/x/state" process-environment)))
+    (should (equal (eval (car (get 'ordo-crew-gate-directory 'standard-value)) t)
+                   "/x/state/ordo/gate/")))
+  (let ((process-environment (cons "XDG_STATE_HOME" process-environment)))
+    (should (equal (eval (car (get 'ordo-crew-gate-directory 'standard-value)) t)
+                   (expand-file-name "~/.local/state/ordo/gate/")))))
+
+(defun gate-test--old-gate (root)
+  "Give ROOT a gate directory in the old place, with a tree, a run and a cache."
+  (let ((old (ordo-crew-gate--old-dir root)))
+    (make-directory (expand-file-name "runs/c-1/" old) t)
+    (write-region "out\n" nil (expand-file-name "runs/c-1/output" old) nil 'silent)
+    (write-region "()" nil (expand-file-name "cache.eld" old) nil 'silent)
+    (ordo-crew-gate--reset-tree root (crew-test--git-out root "rev-parse" "main"))
+    (write-region "secret\n" nil (expand-file-name "tree/untracked" old) nil 'silent)
+    old))
+
+(ert-deftest gate-an-old-gate-directory-stays-in-use ()
+  (gate-test--with-crew root
+    (let ((old (gate-test--old-gate root)))
+      (should (equal (ordo-crew-gate--dir root) old))
+      (gate-test--ready root "b1" "x")
+      (gate-test--tick-bundle root)
+      (should (= (gate-test--runs) 1))
+      (should-not (file-exists-p (ordo-crew-gate--new-dir root))))))
+
+(ert-deftest gate-migrate-moves-the-old-gate-directory ()
+  (gate-test--with-crew root
+    (let ((old (gate-test--old-gate root))
+          (new (ordo-crew-gate--new-dir root)))
+      (ordo-crew-gate-migrate root)
+      (should-not (file-exists-p old))
+      (should (equal (ordo-crew-gate--dir root) new))
+      (should (ordo-crew-gate--tree-p (ordo-crew-gate--tree root)))
+      (should (file-exists-p (expand-file-name "tree/untracked" new)))
+      (should (file-exists-p (expand-file-name "runs/c-1/output" new)))
+      (should-not (file-exists-p (expand-file-name "cache.eld" new)))
+      (should (string-match-p (regexp-quote (directory-file-name (file-truename (expand-file-name "tree" new))))
+                              (crew-test--git-out root "worktree" "list" "--porcelain")))
+      ;; The gate works from the new place.
+      (gate-test--ready root "b1" "x")
+      (should (equal (ordo-crew-gate--prop (gate-test--tick-bundle root) "STATE") "await"))
+      (should-error (ordo-crew-gate-migrate root) :type 'user-error))))
+
+(ert-deftest gate-migrate-finishes-a-move-that-stopped-part-way ()
+  (gate-test--with-crew root
+    (let ((old (gate-test--old-gate root))
+          (new (ordo-crew-gate--new-dir root)))
+      (cl-letf (((symbol-function 'rename-file)
+                 (lambda (&rest _) (signal 'file-error '("Renaming" "Disk full")))))
+        (should-error (ordo-crew-gate-migrate root) :type 'user-error))
+      (should (file-exists-p (expand-file-name "tree/untracked" new)))
+      (should (file-exists-p (expand-file-name "runs/c-1/output" old)))
+      (ordo-crew-gate-migrate root)
+      (should-not (file-exists-p old))
+      (should (file-exists-p (expand-file-name "runs/c-1/output" new)))
+      (should (ordo-crew-gate--tree-p (ordo-crew-gate--tree root))))))
+
+(ert-deftest gate-migrate-refuses-while-a-bundle-is-open ()
+  (gate-test--with-crew root
+    (let ((old (gate-test--old-gate root)))
+      (gate-test--ready root "b1" "x")
+      (gate-test--tick-bundle root)
+      (should-error (ordo-crew-gate-migrate root) :type 'user-error)
+      (should (ordo-crew-gate--tree-p (expand-file-name "tree/" old)))
+      (should (file-exists-p (expand-file-name "runs/c-1/output" old)))
+      (should-not (file-exists-p (ordo-crew-gate--new-dir root))))))
 
 (ert-deftest gate-check-runs-first-in-line-for-the-oom-killer ()
   (skip-unless (file-readable-p "/proc/self/oom_score_adj"))
@@ -1234,7 +1388,6 @@ run that leaves no `exit' file fails here too."
   "A run that has its result is not kept: the next gets its own directory."
   (gate-test--with-crew root
     (let* ((ordo-crew-gate--processes (make-hash-table :test #'equal))
-           (ordo-crew-gate--probed (make-hash-table :test #'equal))
            (ordo-crew-gate-runner
             (lambda (unit dir argv run-dir)
               (puthash run-dir 'gone ordo-crew-gate--processes)
@@ -1242,8 +1395,7 @@ run that leaves no `exit' file fails here too."
       (gate-test--ready root "b1" "x")
       (gate-test--tick-bundle root)
       (should (= (gate-test--runs) 1))
-      (should (zerop (hash-table-count ordo-crew-gate--processes)))
-      (should (zerop (hash-table-count ordo-crew-gate--probed))))))
+      (should (zerop (hash-table-count ordo-crew-gate--processes))))))
 
 (provide 'test-ordo-crew-gate)
 ;;; test-ordo-crew-gate.el ends here

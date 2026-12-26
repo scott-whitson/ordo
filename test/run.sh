@@ -40,6 +40,9 @@ emacs_args+=(--eval "(setq ordo-db-directory \"$scratch_db\")")
 # without binding it writes crew-root*.org there.
 scratch_crew="$(mktemp -d)"
 emacs_args+=(--eval "(setq ordo-crew-directory \"$scratch_crew/\")")
+# The gate keeps its worktree and runs under ~/.local/state by default.
+scratch_gate="$(mktemp -d)"
+emacs_args+=(--eval "(setq ordo-crew-gate-directory \"$scratch_gate/\")")
 
 # A chat buffer keeps its input ring under `ordo-shell-root-path', which
 # defaults to `user-emacs-directory'.  Suites that open one write there.
@@ -82,7 +85,7 @@ total_tests=0
 unisolated=()
 skipped=0
 log="$(mktemp)"
-trap 'rm -f "$log"; rm -rf "$scratch_db" "$scratch_crew" "$scratch_shell" "$scratch_sessions"' EXIT
+trap 'rm -f "$log"; rm -rf "$scratch_db" "$scratch_crew" "$scratch_gate" "$scratch_shell" "$scratch_sessions"' EXIT
 # Suite files as arguments run only those, and ORDO_TEST_SELECTOR narrows
 # them to the matching tests, so one test never needs a bare `emacs
 # -batch', which skips every scratch directory above.

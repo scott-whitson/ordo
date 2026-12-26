@@ -679,7 +679,8 @@ not stop the member from starting.
 A profile with ~:check~, the command that checks the project (a list such as
 ~("make" "test")~), gets a gate. When the checkers have closed work and the crew
 has been quiet for ~ordo-crew-gate-quiet-minutes~, ~ordo-crew-watch-mode~ merges
-the ready branches into a worktree under ~ordo-crew-directory~, runs the check
+the ready branches into a worktree under ~ordo-crew-gate-directory~
+(=~/.local/state/ordo/gate/=, or =ordo/gate/= in ~XDG_STATE_HOME~), runs the check
 once, and parks one bundle on you. ~ordo-crew-decide~ approves it. The decision
 text must begin with ~1~ or ~2~, or with ~approve~, ~retry~ or ~landed~ for
 (1), or ~reject~ or ~close~ for (2); anything else parks the bundle again with
@@ -707,7 +708,15 @@ checkout: it catches up on your next pull. When the remote refuses the push, or
 there is no remote, the bundle stays on ~gate/<bundle>~ and the question gives
 the command that lands it. Checks run as ~systemd-run --user~ units when that is
 available, so a restart of Emacs does not stop one; otherwise they run inside
-Emacs, and a run lost to a restart is parked for you to run again. A checker in
+Emacs, and a run lost to a restart is parked for you to run again. A unit may
+run for ~ordo-crew-gate-max-seconds~ (3600, ~nil~ for no limit). The same
+limit covers a bisect run, which runs the check several times, so raise it
+when a bisect over a large bundle needs longer. A unit that stops without a
+result, at that limit or because the kernel killed it for memory, parks the
+bundle on you with what is known (systemd keeps no cause) and "(1) run it
+again; (2) reject the bundle". A gate directory that an earlier ordo made under
+~ordo-crew-directory~ stays in use until ~M-x ordo-crew-gate-migrate~ moves
+it, which it does only while no bundle is open. A checker in
 a gated crew also gets a rule to read the change and not re-run the whole
 check. The new file, the ~ordo-crew-gate-quiet-minutes~ option and the new item
 properties need a restart of Emacs the first time.

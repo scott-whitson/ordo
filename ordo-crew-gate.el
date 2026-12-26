@@ -32,12 +32,31 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'xdg)
 (require 'ordo-crew-list)
 (require 'ordo-crew-rpc)
 
 (defcustom ordo-crew-gate-quiet-minutes 10
   "Minutes the crew must have been quiet before the gate cuts a bundle."
   :type 'natnum
+  :group 'ordo-crew)
+
+(defcustom ordo-crew-gate-max-seconds 3600
+  "Seconds a check may run before systemd stops it, or nil for no limit.
+The limit is the unit's RuntimeMaxSec, so it covers each run the gate
+starts: a check, a bisect or an after-merge command.  A bisect runs the
+check several times inside one unit, so raise the limit when a bisect
+over a large bundle needs more than this.  A run started as an Emacs
+process, the fallback without systemd, has no limit."
+  :type '(choice (const :tag "No limit" nil) natnum)
+  :group 'ordo-crew)
+
+(defcustom ordo-crew-gate-directory (expand-file-name "ordo/gate/" (xdg-state-home))
+  "Directory holding one gate directory per crew: its worktree and its runs.
+It is on this machine only, outside any synced directory.  A gate
+directory made by an earlier ordo under `ordo-crew-directory' stays in
+use until `ordo-crew-gate-migrate' moves it."
+  :type 'directory
   :group 'ordo-crew)
 
 (defvar ordo-crew-gate--own-ssh (make-hash-table :test #'equal)
@@ -135,10 +154,21 @@ Never signals."
 
 ;;; The gate worktree
 
-(defun ordo-crew-gate--dir (root)
-  "The directory holding ROOT's gate worktree and runs."
+(defun ordo-crew-gate--old-dir (root)
+  "Where ROOT's gate directory was before `ordo-crew-gate-directory' existed."
   (expand-file-name (format "gate/%s/" (file-name-base (ordo-crew-queue-file root)))
                     ordo-crew-directory))
+
+(defun ordo-crew-gate--new-dir (root)
+  "ROOT's gate directory under `ordo-crew-gate-directory'."
+  (expand-file-name (file-name-as-directory (file-name-base (ordo-crew-queue-file root)))
+                    ordo-crew-gate-directory))
+
+(defun ordo-crew-gate--dir (root)
+  "The directory holding ROOT's gate worktree and runs.
+The old place while it exists, so a run in flight keeps its files."
+  (let ((old (ordo-crew-gate--old-dir root)))
+    (if (file-directory-p old) old (ordo-crew-gate--new-dir root))))
 
 (defun ordo-crew-gate--tree (root)
   "The gate's worktree for ROOT."
@@ -368,9 +398,6 @@ It returns `systemd' or `process'.  Nil means
 (defvar ordo-crew-gate--processes (make-hash-table :test #'equal)
   "Check processes started in this Emacs, keyed by run directory.")
 
-(defvar ordo-crew-gate--probed (make-hash-table :test #'equal)
-  "Run directories whose systemd unit this Emacs started or has asked about.")
-
 (defun ordo-crew-gate--read (file)
   "FILE's text, trimmed, or nil when it cannot be read."
   (ignore-errors
@@ -402,9 +429,12 @@ session.  The ACP adapter wrapper does the same for agents.")
 
 (defun ordo-crew-gate--systemd-argv (unit dir wrapped)
   "The `systemd-run' command that runs WRAPPED in DIR as UNIT.
-The unit gets Emacs's PATH, not the user manager's."
+The unit gets Emacs's PATH, not the user manager's, and stops after
+`ordo-crew-gate-max-seconds'."
   `("systemd-run" "--user" "--quiet" "--collect" "--unit" ,unit
     "--working-directory" ,dir
+    ,@(when ordo-crew-gate-max-seconds
+        (list (format "--property=RuntimeMaxSec=%d" ordo-crew-gate-max-seconds)))
     ,@(when-let* ((path (getenv "PATH"))) (list (concat "--setenv=PATH=" path)))
     "--" ,@wrapped))
 
@@ -484,7 +514,6 @@ KIND is `check', `trunk', `bisect', `alone' or `after'."
     (make-directory run-dir t)
     (when-let* ((boot (ordo-crew-gate--boot-id)))
       (write-region boot nil (expand-file-name "boot_id" run-dir) nil 'silent))
-    (puthash run-dir t ordo-crew-gate--probed)
     (ordo-crew-queue-record-gate
      root bundle-id `(("GATE_RUN" . ,(number-to-string run)) ("GATE_STATE" . ,kind)))
     (let ((used (funcall runner (ordo-crew-gate--unit-name root bundle-id run)
@@ -822,26 +851,52 @@ The human asked for the run again.  `ordo-crew-gate--run-cached' clears it.")
                                 (append (plist-get config :after-merge)
                                         (split-string (or (ordo-crew-gate--prop bundle "ITEMS") "")))))))))
 
-(defun ordo-crew-gate--unit-lost-p (root bundle-id run run-dir)
-  "Non-nil when the unit of RUN of BUNDLE-ID in ROOT stopped with no result.
-That is a run from an earlier boot, or, asked once per Emacs per run, a
-unit systemd no longer runs.  RUN-DIR holds the run."
+(defun ordo-crew-gate--unit-lost (root bundle-id run run-dir)
+  "What is known when the unit of RUN of BUNDLE-ID in ROOT left no result, or nil.
+Nil while the unit runs.  Otherwise the run is from an earlier boot, or
+systemd, asked on every tick, no longer runs its unit.  A stopped unit
+is collected at once, so systemd cannot say why it stopped, and the
+text claims no cause: it gives the time since the start, and names
+`ordo-crew-gate-max-seconds' as a possible cause only when that time
+has reached it.  The text continues \"The check\" or \"The after-merge
+command\".  RUN-DIR holds the run."
   (let ((was (ordo-crew-gate--read (expand-file-name "boot_id" run-dir)))
         (now (ordo-crew-gate--boot-id)))
-    (or (and was now (not (equal was now)))
-        (unless (gethash run-dir ordo-crew-gate--probed)
-          (puthash run-dir t ordo-crew-gate--probed)
-          (and (member (ordo-crew-gate--unit-state
-                        (ordo-crew-gate--unit-name root bundle-id run))
-                       '("inactive" "failed"))
-               ;; It may have finished between the two looks.
-               (not (ordo-crew-gate--exit run-dir)))))))
+    (cond
+     ((and was now (not (equal was now)))
+      "was started before the last reboot and left no result.")
+     ((and (member (ordo-crew-gate--unit-state
+                    (ordo-crew-gate--unit-name root bundle-id run))
+                   '("inactive" "failed"))
+           ;; It may have finished between the two looks.
+           (not (ordo-crew-gate--exit run-dir)))
+      (let* ((started (file-attribute-modification-time
+                       (file-attributes (expand-file-name "boot_id" run-dir))))
+             (ago (and started (float-time (time-since started)))))
+        (concat
+         "left no result: its systemd unit no longer runs."
+         (when ago (format " It was started %d minutes ago." (/ ago 60)))
+         (if (and ago ordo-crew-gate-max-seconds (>= ago ordo-crew-gate-max-seconds))
+             (format " The time limit is %d minutes (`ordo-crew-gate-max-seconds'), so the limit is one possible cause, alongside out of memory, a kill or a stop."
+                     (/ ordo-crew-gate-max-seconds 60))
+           " Possible causes: out of memory, a kill or a stop.")))))))
+
+(defun ordo-crew-gate--lost (root bundle-id state what run-dir)
+  "Park BUNDLE-ID in ROOT: its STATE run, kept in RUN-DIR, left no result.
+WHAT continues a sentence about the run.  A bundle in `after' has
+landed, so it can be closed but not rejected."
+  (ordo-crew-gate--forget run-dir)
+  (ordo-crew-gate--park
+   root bundle-id
+   (if (equal state "after")
+       (format "The after-merge command %s (1) run it again; (2) close the bundle" what)
+     (format "The check %s (1) run it again; (2) reject the bundle" what))
+   (expand-file-name "output" run-dir)))
 
 (defun ordo-crew-gate--forget (run-dir)
   "Drop what this Emacs holds for the run in RUN-DIR, which is over.
 The next run of the bundle gets a directory of its own."
-  (remhash run-dir ordo-crew-gate--processes)
-  (remhash run-dir ordo-crew-gate--probed))
+  (remhash run-dir ordo-crew-gate--processes))
 
 (defun ordo-crew-gate--step (root bundle-id state)
   "Advance ROOT's BUNDLE-ID in STATE, one that runs.
@@ -862,19 +917,13 @@ Return non-nil when it moved on."
            ;; was lost, never passed.
            ((and (equal runner "process")
                  (not (process-live-p (gethash run-dir ordo-crew-gate--processes))))
-            (ordo-crew-gate--forget run-dir)
-            (ordo-crew-gate--retry
-             root bundle-id "The check ran inside Emacs and did not survive a restart."
-             (expand-file-name "output" run-dir))
+            (ordo-crew-gate--lost root bundle-id state
+                                  "ran inside Emacs and did not survive a restart." run-dir)
             nil)
-           ((and (equal runner "systemd")
-                 (ordo-crew-gate--unit-lost-p root bundle-id
-                                              (ordo-crew-gate--prop bundle "RUN") run-dir))
-            (ordo-crew-gate--forget run-dir)
-            (ordo-crew-gate--retry
-             root bundle-id
-             "The check's systemd unit stopped without a result (a reboot, a kill or a stop)."
-             (expand-file-name "output" run-dir))
+           ((equal runner "systemd")
+            (when-let* ((why (ordo-crew-gate--unit-lost
+                              root bundle-id (ordo-crew-gate--prop bundle "RUN") run-dir)))
+              (ordo-crew-gate--lost root bundle-id state why run-dir))
             nil)))
       (ordo-crew-gate--begin root bundle-id state)
       t)))
@@ -1149,6 +1198,54 @@ decision that failed, recorded in GATE_RETRY."
                     (ordo-crew-gate--cut root nil t))))
       (ordo-crew-gate--advance root id)
     (message "Nothing is waiting for the gate")))
+
+;;;###autoload
+(defun ordo-crew-gate-migrate (root)
+  "Move the gate directory of the crew at ROOT to `ordo-crew-gate-directory'.
+An earlier ordo kept it under `ordo-crew-directory', which may be a
+synced directory.  The worktree moves with `git worktree move', so
+untracked files in it come along; the runs move too, and the cache,
+which names run directories by their old path, is deleted.  Refused
+while a bundle is open: its run and its evidence live in the old place.
+An item handed back earlier may carry \"Full log: <old path>\" in its
+brief; that path no longer exists after the move, and the log is under
+the new `runs/'.  A move that stopped part way is finished by running
+the command again: it moves what is still in the old place."
+  (interactive (list (ordo-crew--read-root "Move the gate directory of crew: ")))
+  (let* ((old (ordo-crew-gate--old-dir root))
+         (new (ordo-crew-gate--new-dir root))
+         (tree (expand-file-name "tree/" old))
+         (runs (expand-file-name "runs/" old)))
+    (cond
+     ((not (file-directory-p old)) (user-error "No gate directory at %s" old))
+     ((ordo-crew-gate--open-bundle root)
+      (user-error "A gate bundle is open; move the gate directory once it has closed"))
+     ((and (file-directory-p tree) (not (ordo-crew-gate--tree-p tree)))
+      (user-error "%s is not a git worktree; delete %s and the gate makes a new one" tree old)))
+    (dolist (name '("tree" "runs"))
+      (when (and (file-exists-p (expand-file-name name old))
+                 (file-exists-p (expand-file-name name new)))
+        (user-error "%s exists in both %s and %s" name old new)))
+    (make-directory new t)
+    (when (file-directory-p tree)
+      (let ((res (ordo-crew-gate--git root "worktree" "move" (directory-file-name tree)
+                                      (expand-file-name "tree" new))))
+        (unless (eql 0 (car res))
+          (ignore-errors (delete-directory new))
+          (user-error "The gate worktree did not move: %s" (cdr res)))))
+    (when (file-directory-p runs)
+      (condition-case err
+          (rename-file (directory-file-name runs) (expand-file-name "runs" new))
+        (file-error
+         (user-error "The worktree is at %s, but the runs did not move (%s); run this command again"
+                     new (error-message-string err)))))
+    (delete-file (expand-file-name "cache.eld" old))
+    ;; Not recursive: a file nobody expected stays, and so does OLD.
+    (condition-case nil
+        (progn (delete-directory old)
+               (message "The gate directory is now %s" new))
+      (file-error (message "Moved the gate to %s, but %s is not empty; delete it, or the gate keeps using it"
+                           new old)))))
 
 (provide 'ordo-crew-gate)
 ;;; ordo-crew-gate.el ends here

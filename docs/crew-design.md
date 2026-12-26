@@ -654,7 +654,7 @@ settings, because it is a log line and changes nothing a member does.
 A crew whose profile has `:check` turns checked work into landed work after
 one human approval per bundle. The decisions are in
 `docs/design/2026-12-09-crew-gate.md`. This is the one place the package runs
-git on its own. It writes the gate's worktree under `ordo-crew-directory`, the
+git on its own. It writes the gate's worktree under `ordo-crew-gate-directory`, the
 remote trunk, and branches named `gate/*`. In the human's repository it also
 updates `refs/remotes/<remote>/*` when it fetches and the worktree records
 under `.git/worktrees/`. It never moves a branch or a file in the human's
@@ -681,21 +681,51 @@ stopped on an error, which "(1)" repeats). A closed item carries `GATE_READY`
 (the sha the checker approved), `GATE_READY_AT` (when it became ready, which
 orders a bundle and times the quiet period) and `GATE_LANDED`.
 
-Files live in `gate/<queue file name>/` under `ordo-crew-directory`: `tree/`
-is the worktree, `runs/<bundle>-<run>/` holds the `output`, `exit`,
-`boot_id` and `summary.txt` files of one run, and each entry of `cache.eld`
-is (key exit-code run-dir), where the key is a check command, a trunk sha and
-a set of branch shas. The cache can be deleted at any time.
+Files live in `<queue file name>/` under `ordo-crew-gate-directory`, which is
+`ordo/gate/` in `$XDG_STATE_HOME` (`~/.local/state` when that is unset). The
+queue file stays in `ordo-crew-directory`. The gate directory is kept apart
+because `ordo-crew-directory` may be synced between machines, and a worktree
+holds a whole checkout with its untracked files. `tree/` is the worktree,
+`runs/<bundle>-<run>/` holds the `output`, `exit`, `boot_id` and `summary.txt`
+files of one run, and each entry of `cache.eld` is (key exit-code run-dir),
+where the key is a check command, a trunk sha and a set of branch shas. The
+cache can be deleted at any time.
+
+Until 2026-12-25 the gate directory was `gate/<queue file name>/` under
+`ordo-crew-directory`. A directory that exists there stays in use, so a run in
+flight keeps its files. `M-x ordo-crew-gate-migrate` moves it: the worktree
+with `git worktree move`, so untracked files come along, then `runs/`; it
+deletes `cache.eld`, whose entries name the old run directories. It refuses
+while a bundle is open. An item handed back earlier may carry "Full log:
+<old path>" in its brief; after the move that path is gone and the log is
+under the new `runs/`. A move that stopped part way is finished by running the
+command again. When the two places are on different filesystems
+`git worktree move` fails and nothing moves; then, with no bundle open, run
+`git worktree remove --force <old>/tree` in the repository and delete the old
+directory, and the gate makes a new worktree at its next run, without the
+untracked files.
 
 `ordo-crew-watch-mode` calls `ordo-crew-gate-tick` for each running crew with a
 gate. A tick reads the queue and changes it only through the queue writers, so
 a hand-edited, unsaved queue buffer is not overwritten. After a restart the
-next tick resumes the bundle from its recorded state. A `systemd` run is left
-alone until it writes `exit`, unless it started under another boot, or
-`systemctl --user is-active`, asked once per run per Emacs, says its unit no
-longer runs. A `process` run with no live process and no `exit` file was lost
-with Emacs. A lost run parks on the human with "(1) run it again; (2) reject
-the bundle"; it never counts as a pass. The crew loads the gate on any `done`
+next tick resumes the bundle from its recorded state. A `systemd` run with no
+`exit` file is lost when it started under another boot, or when
+`systemctl --user is-active`, asked on every tick, says its unit no longer
+runs. The Emacs that started the unit asks too: the check is the kernel's
+first choice when memory runs out, and a unit stopped that way writes no
+`exit`. `systemd-run` returns once the unit runs, so the first ask already
+finds it, and `exit` is read again after the ask in case the run finished in
+between. `ordo-crew-gate-max-seconds` is the unit's `RuntimeMaxSec`; one limit
+covers a bisect run too, which runs the check several times. systemd collects
+a stopped unit at once and keeps no reason, and the time since the start is
+read at the ask, not at the stop. So the question claims no cause: it says how
+long ago the run started, and names the limit as one possible cause, alongside
+out of memory, a kill or a stop, only when that time has reached it. A
+`process` run with no live process and no `exit` file was lost with Emacs. A
+lost run parks on the human with what is known and "(1) run it again; (2)
+reject the bundle", or "(2) close the bundle" for an after-merge run, whose
+bundle has landed; it never counts as a pass, is not cached and blames no
+branch. The crew loads the gate on any `done`
 or `decide` in a gated queue, so items are marked ready and decisions act
 whether or not a member runs; a decision that no tick acted on yet, because
 Emacs stopped, is acted on by the next tick. A bundle left in `await` or `stranded` without
@@ -761,6 +791,8 @@ own status display use the function and hook instead. `PARKED` items appear in
 | `ordo-crew-stages`, `ordo-crew-check-minutes` | `nil`; stages after the merge, unless the profile sets `:stages` / `5`; minutes a stage check's answer is trusted |
 | `ordo-crew-clean-claim-roles` | `("check")`; roles whose claim is not refused for a dirty tree |
 | `ordo-crew-gate-quiet-minutes` | `10`; minutes the crew must be quiet before the gate cuts a bundle |
+| `ordo-crew-gate-max-seconds` | `3600`; seconds a gate run may last before systemd stops it, `nil` for no limit |
+| `ordo-crew-gate-directory` | `ordo/gate/` in `$XDG_STATE_HOME`; the gate's worktrees and runs |
 
 ## Packaging
 

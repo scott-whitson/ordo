@@ -27,7 +27,7 @@ Agent Client Protocol; and a crew work queue for several sessions.
   repository root with warnings treated as errors, then runs every suite. The
   `test/*.el` files are not byte-compiled. No test may touch the real database,
   the real crew directory or `~/.config/ordo/config.eld`. The runner points the
-  database, the crew directory and `ordo-shell-root-path` at scratch
+  database, the crew directory, the gate directory and `ordo-shell-root-path` at scratch
   directories, and fails the run when a suite creates anything in the scratch
   database directory or the scratch crew directory. It points `ORDO_CONFIG` at
   a path that does not exist. A suite without the vec0 extension skips and
