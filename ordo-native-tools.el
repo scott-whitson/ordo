@@ -621,8 +621,11 @@ given.  A nil LIMIT cuts nothing."
 
 (defun ordo-native-tools--result (text failed limit)
   "Return the result plist for TEXT cut to LIMIT, FAILED or not.
-A cut result also holds the uncut TEXT as `:full', for the message log."
-  (let ((cut (ordo-native-tools-cut text limit)))
+A cut result also holds the uncut TEXT as `:full', for the message log.
+A NUL or a byte that is not UTF-8 becomes U+FFFD: the request is JSON,
+which carries no raw bytes, and one would fail every later request."
+  (let* ((text (replace-regexp-in-string "[\0\x3fff80-\x3fffff]" "\uFFFD" text t t))
+         (cut (ordo-native-tools-cut text limit)))
     (append (list :text cut :failed failed :content (list (ordo-native-tools--text-item cut)))
             (unless (eq cut text) (list :full text)))))
 

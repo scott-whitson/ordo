@@ -376,6 +376,22 @@ files of the project are killed afterwards."
     (should (string-match-p (regexp-quote (directory-file-name (file-truename project)))
                             (plist-get (ant-run s "shell" '(:command "pwd -P")) :text)))))
 
+;; `cat' of an executable once put raw bytes in the conversation, and every
+;; request after it failed: `json-serialize' refuses them.
+(ert-deftest ant-binary-output-can-be-sent ()
+  (ant-with (s _project)
+    (dolist (limit '(nil 20))
+      (let ((r (ant-run s "shell" '(:command "printf 'caf\\303\\251 \\177ELF\\000\\270\\377 end of the output'")
+                        limit)))
+        (should-not (plist-get r :failed))
+        (should (string-match-p "the output" (plist-get r :text)))
+        (should-not (string-search "\0" (plist-get r :text)))
+        (should (json-serialize (list :text (plist-get r :text)
+                                      :full (or (plist-get r :full) "")
+                                      :content (vconcat (plist-get r :content)))))
+        (should (string-search "caf\u00e9 \177ELF\uFFFD\uFFFD\uFFFD"
+                               (or (plist-get r :full) (plist-get r :text))))))))
+
 ;;; grep and find
 
 (ert-deftest ant-grep-finds-with-and-without-ripgrep ()
