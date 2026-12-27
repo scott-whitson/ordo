@@ -235,6 +235,21 @@ transcript has the conversation."
    (:optionId "reject" :name "Reject" :kind "reject_once")]
   "Permission options in the agent's order, which the card reorders.")
 
+;; Neomacs's `recenter' signals when it cannot lay out the text around
+;; point.  comint calls it after dropping the old prompt, so the error left
+;; the buffer with no prompt and every later key failed.
+(ert-deftest ach-a-failing-recenter-does-not-lose-the-prompt ()
+  (ach--with-chat (_s _b buf)
+    (save-window-excursion
+      (set-window-buffer (selected-window) buf)
+      (goto-char (point-max))
+      (set-window-point (selected-window) (point-max))
+      (cl-letf (((symbol-function 'recenter)
+                 (lambda (&rest _) (error "Recenter point is outside measured coverage"))))
+        (ordo-chat-send))
+      (should (ordo-chat--live-prompt-p))
+      (should (equal (ach--input) "")))))
+
 (defun ach--permission (session)
   "Ask SESSION's permission to run ls."
   (ordo-session-request-permission

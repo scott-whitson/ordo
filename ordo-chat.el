@@ -3982,7 +3982,11 @@ the global hook would outlive both."
   (let ((prompt (ordo-chat--prompt
                  (ordo-backend-name (ordo-session-backend session)))))
     (setq-local ordo-shell--buffer-name-override (buffer-name)
-                ordo-shell-prompt-before-killing-buffer nil)
+                ordo-shell-prompt-before-killing-buffer nil
+                ;; ordo scrolls by itself.  comint's `recenter' comes after
+                ;; it drops the old prompt, and on Neomacs it can signal,
+                ;; which would leave the buffer without a prompt.
+                comint-scroll-show-maximum-output nil)
     (ordo-shell--initialize (make-ordo-shell-config
                             :name ordo-chat--shell-name
                             :prompt prompt
