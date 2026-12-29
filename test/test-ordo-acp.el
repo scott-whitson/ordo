@@ -127,7 +127,7 @@ SECOND is that option's kind, or t for `reject_once'."
       (should (equal (plist-get params :clientCapabilities)
                      '(:fs (:readTextFile t :writeTextFile t) :terminal :json-false
                            :auth (:terminal t)
-                           :elicitation (:form t))))
+                           :elicitation (:form nil))))
       (should (equal (plist-get (plist-get params :clientInfo) :name) "ordo")))
     (should (equal (ordo-acp-capabilities s) '(:loadSession t)))))
 

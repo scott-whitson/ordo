@@ -441,7 +441,10 @@ differ only in what they ask the agent next."
 		   :clientCapabilities '(:fs (:readTextFile t :writeTextFile t)
                                              :terminal :json-false
                                              :auth (:terminal t)
-                                             :elicitation (:form t))
+                                             ;; ACP wants an object here, and nil is
+                                             ;; written as {}.  claude-agent-acp drops any
+                                             ;; other value and turns AskUserQuestion off.
+                                             :elicitation (:form nil))
 		   :clientInfo (list :name "ordo"
                                      :version (or (bound-and-true-p ordo-version) "unknown")))
              :timeout ordo-acp--startup-timeout
