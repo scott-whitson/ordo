@@ -207,6 +207,8 @@ makes the next redraw read it whatever they are.")
     (define-key map (kbd "RET") #'ordo-sessions-open)
     (define-key map (kbd "TAB") #'ordo-sessions-toggle-fold)
     (define-key map "k" #'ordo-sessions-end)
+    ;; Modal keys such as Meow's take `k' to move up; `x' is left alone.
+    (define-key map "x" #'ordo-sessions-end)
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
     (define-key map "m" #'ordo-session-distill)
@@ -549,12 +551,12 @@ An open chat buffer follows: its name and its header carry the new title."
 (defun ordo-sessions-delete ()
   "Delete the session at point, after confirming.
 Its transcript goes to the trash; a session whose agent still runs is
-refused, because ending it is `k' and only then is its record free."
+refused, because ending it is `x' and only then is its record free."
   (interactive)
   (when-let* ((session (ordo-sessions--session-at-point)))
     (let ((title (ordo-session-title session)))
       (if (ordo-session-running-p session)
-          (user-error "Session %s still has a running agent: press k to end it, then d to delete it"
+          (user-error "Session %s still has a running agent: press x to end it, then d to delete it"
                       title)
         (when (yes-or-no-p (format "Delete session %s and its transcript? " title))
           (ordo-sessions--remove session)

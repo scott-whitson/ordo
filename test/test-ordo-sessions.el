@@ -895,6 +895,11 @@ type at the row the way a person would."
         (should (equal (asp-ids)
                        '(new new-home "/p/" "a" (backend . "robot") crews)))))))
 
+(ert-deftest asp-x-ends-a-session-as-k-does ()
+  ;; `x' is there for modal keys that take `k'.
+  (dolist (key '("k" "x"))
+    (should (eq (lookup-key ordo-sessions-mode-map key) 'ordo-sessions-end))))
+
 (ert-deftest asp-no-crew-sessions-no-crews-heading ()
   (asp-with-sessions ((a "/p/" idle 5.0))
     (should-not (asp--crews-heading))))

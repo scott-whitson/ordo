@@ -239,7 +239,7 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 - ~d~ deletes the session at point, after you confirm. Its transcript moves to
   a dated ~.trash~ directory under ~ordo-session-directory~, and its row and
   its ~sessions~ index entries go with it. A session whose agent is still
-  running is refused: press ~k~ first.
+  running is refused: press ~x~ first.
 - ~m~ distills the session at point into unidex, after you confirm; ~M-x
   ordo-session-distill~ does the same from a chat buffer. The conversation's
   own agent gets one prompt that asks it to record each durable memory with
@@ -268,7 +268,8 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   kill from a timer or a program. When one command closes more than
   ~ordo-session-distill-ask-above~ (3) such sessions, ordo asks once whether
   to distill them all; nil never asks.
-- ~k~ ends the session at point, after you confirm. An ended session is
+- ~x~ or ~k~ ends the session at point, after you confirm. Modal keys such as
+  Meow's take ~k~ to move up, so ~x~ is the one to use there. An ended session is
   saved and then keeps no conversation in memory, as one loaded from storage:
   opening it resumes it, and its transcript holds what it said. Its chat
   buffer stays open. The chat buffer of a crew member or of a delegate closes
