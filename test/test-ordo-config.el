@@ -193,8 +193,10 @@ variable set after ordo loads replaces the file's."
  :session-project-backends ((\"/p/\" . \"x\"))
  :session-mcp-servers ((:name \"ordo\" :command \"ordo\" :args (\"mcp\"))
                       (:name \"unidex\" :command \"unidex\" :args (\"mcp\") :trust t))
+ :session-fold-backends (\"x\")
  :session-default-modes ((\"claude\" . \"auto\")))"
     (let ((settings (ordo-config-read file)))
+      (should (equal (alist-get 'ordo-sessions-fold-backends settings) '("x")))
       (should (equal (alist-get 'ordo-session-default-modes settings) '(("claude" . "auto"))))
       (should (equal (alist-get 'ordo-session-backends settings)
                      '(("claude" "claude-agent-acp") ("x" "x-agent"))))

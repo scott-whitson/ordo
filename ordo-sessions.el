@@ -30,7 +30,9 @@
 ;; every status afresh.
 ;;
 ;; A session titled NAME@PROJECT is a crew member's.  Those sit under one
-;; Crews heading after the projects, folded until TAB or RET opens it.
+;; Crews heading after the projects, folded until TAB or RET opens it.  The
+;; sessions of an agent in `ordo-sessions-fold-backends' get such a heading
+;; of their own, named after the agent.
 
 ;;; Code:
 
@@ -288,6 +290,17 @@ Its three cells are the status mark, the title and the age."
   "Non-nil when the pane shows the crew sessions under the Crews heading.
 It lasts for the Emacs session and is not saved.")
 
+(defcustom ordo-sessions-fold-backends nil
+  "Names of agents whose sessions sit under a heading of their own.
+Each name is a backend's, as in `ordo-session-backends'.  The heading is
+folded until opened, as the Crews heading is."
+  :type '(repeat string)
+  :group 'ordo)
+
+(defvar ordo-sessions--backends-open nil
+  "Names in `ordo-sessions-fold-backends' whose heading is open.
+It lasts for the Emacs session and is not saved.")
+
 (defcustom ordo-sessions-fold-after-days 14
   "Days without a change after which a session sits under the Older heading.
 Folding only moves the row: the session is not ended, distilled or
@@ -342,33 +355,38 @@ change first.  INDENT, a string, is put before each heading and title."
           (push row rows))))
     (nreverse rows)))
 
-(defun ordo-sessions--crews-heading (crews)
-  "Return the Crews heading row for the session list CREWS.
-It shows the fold mark and the count; folded, it also counts the
-sessions that need you, so a request is not hidden."
-  (let ((needs (cl-count 'needs-you crews :key #'ordo-session-status)))
-    (list 'crews
-          (vector "" (format "%s Crews (%d%s)"
-                             (if ordo-sessions--crews-open "▾" "▸")
-                             (length crews)
-                             (if (and (not ordo-sessions--crews-open) (> needs 0))
-                                 (format ", %d %s you" needs (if (= needs 1) "needs" "need"))
-                               ""))
-                  ""))))
+(defun ordo-sessions--fold-rows (id name sessions open)
+  "Return the heading row ID called NAME, then SESSIONS' rows when OPEN.
+Nil when there are no SESSIONS.  The heading shows the fold mark and the
+count; folded, it also counts the sessions that need you, so a request
+is not hidden."
+  (when sessions
+    (let ((needs (cl-count 'needs-you sessions :key #'ordo-session-status)))
+      (cons (list id
+                  (vector "" (format "%s %s (%d%s)"
+                                     (if open "▾" "▸") name (length sessions)
+                                     (if (and (not open) (> needs 0))
+                                         (format ", %d %s you" needs
+                                                 (if (= needs 1) "needs" "need"))
+                                       ""))
+                          ""))
+            (and open (ordo-sessions--project-rows sessions "  "))))))
 
 (defun ordo-sessions--rows ()
   "Return the pane's entries.
 The entries are the two start rows, then a heading row per project
-followed by its sessions, then the Older and Crews headings.  A start
-row's id is `new' or `new-home', a heading's id is the project directory,
-the Older heading's id is `older', the Crews heading's id is `crews', a
-session row's id the session.
+followed by its sessions, then the Older heading, a heading per agent in
+`ordo-sessions-fold-backends' and the Crews heading.  A start row's id is
+`new' or `new-home', a heading's id is the project directory, the Older
+heading's id is `older', an agent heading's id is (backend . NAME), the
+Crews heading's id is `crews', a session row's id the session.
 Projects come first by their newest change; inside a project, newest
 change first.  Asking a question is itself a change, so a session
 waiting on the person is normally newest and sits at the top.
 Sessions named NAME@PROJECT (see `ordo-sessions--crew-p') are crew
 members.  They sit under the Crews heading, grouped the same way and
 indented, and only while `ordo-sessions--crews-open' is non-nil.
+An agent's heading works the same way, whatever the sessions' age.
 Sessions `ordo-sessions--older-p' picks sit under the Older heading the
 same way, while `ordo-sessions--older-open' is non-nil.
 
@@ -377,11 +395,15 @@ database has no row for joins the registry -- one read of
 `ordo-session-directory' each time the directory has changed, and
 nothing written: see `ordo-sessions--adopt'."
   (ordo-sessions--adopt)
-  (let (plain older crews)
+  (let (plain older crews agents)
     (dolist (session (ordo-session-all))
       (cond ((or (ordo-session-crew session)
                  (ordo-sessions--crew-p (ordo-session-title session)))
              (push session crews))
+            ((when-let* ((backend (ordo-session-backend session))
+                         (name (car (member (ordo-backend-name backend)
+                                            ordo-sessions-fold-backends))))
+               (push session (alist-get name agents nil nil #'equal))))
             ((ordo-sessions--older-p session) (push session older))
             (t (push session plain))))
     (append ordo-sessions--actions
@@ -394,10 +416,13 @@ nothing written: see `ordo-sessions--adopt'."
                                      ""))
                        (and ordo-sessions--older-open
                             (ordo-sessions--project-rows older "  "))))
-            (and crews
-                 (cons (ordo-sessions--crews-heading crews)
-                       (and ordo-sessions--crews-open
-                            (ordo-sessions--project-rows crews "  ")))))))
+            (mapcan (lambda (name)
+                      (ordo-sessions--fold-rows
+                       (cons 'backend name) (capitalize name)
+                       (alist-get name agents nil nil #'equal)
+                       (member name ordo-sessions--backends-open)))
+                    ordo-sessions-fold-backends)
+            (ordo-sessions--fold-rows 'crews "Crews" crews ordo-sessions--crews-open))))
 
 (defun ordo-sessions--refresh ()
   "Redraw the pane now, if it still exists."
@@ -453,7 +478,7 @@ interval and not once a burst."
 
 (defun ordo-sessions-open (&optional pick)
   "Show the chat buffer of the session at point in the main window.
-On the Older or Crews heading, fold or unfold it.  On a start row, start
+On a folding heading, fold or unfold it.  On a start row, start
 a session instead: \"New session\" in the project
 `ordo-session-new' offers, \"New home session\" in `~/'.  With prefix
 argument PICK, choose the agent and model first, as `ordo-session-new' does."
@@ -467,7 +492,7 @@ argument PICK, choose the agent and model first, as `ordo-session-new' does."
        (when window (select-window window))
        (let ((display-buffer-overriding-action '(display-buffer-same-window)))
          (ordo-session-new pick nil (and (eq id 'new-home) "~/"))))
-      ((or 'older 'crews) (ordo-sessions-toggle-fold))
+      ((or 'older 'crews `(backend . ,_)) (ordo-sessions-toggle-fold))
       ((pred ordo-session-p)
        (ordo-sessions--wake id)
        (let ((buffer (ordo-chat-open id)))
@@ -486,13 +511,19 @@ so a chat buffer drawn from the old ones is closed first."
     (ordo-session--resume session)))
 
 (defun ordo-sessions-toggle-fold ()
-  "Fold or unfold the Older or Crews heading when point is on it."
+  "Fold or unfold the Older, Crews or agent heading when point is on it."
   (interactive)
   (pcase (tabulated-list-get-id)
     ('older (setq ordo-sessions--older-open (not ordo-sessions--older-open))
             (tabulated-list-print t))
     ('crews (setq ordo-sessions--crews-open (not ordo-sessions--crews-open))
-            (tabulated-list-print t))))
+            (tabulated-list-print t))
+    (`(backend . ,name)
+     (setq ordo-sessions--backends-open
+           (if (member name ordo-sessions--backends-open)
+               (remove name ordo-sessions--backends-open)
+             (cons name ordo-sessions--backends-open)))
+     (tabulated-list-print t))))
 
 (defun ordo-sessions-end ()
   "End the session at point, after confirming."

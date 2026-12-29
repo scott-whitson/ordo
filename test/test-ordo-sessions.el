@@ -707,9 +707,9 @@ type at the row the way a person would."
          (ordo-sessions)
          (with-current-buffer ordo-sessions--buffer-name
            (goto-char (point-min))
-           (while (and (not (eq (tabulated-list-get-id) ,session)) (not (eobp)))
+           (while (and (not (equal (tabulated-list-get-id) ,session)) (not (eobp)))
              (forward-line 1))
-           (should (eq (tabulated-list-get-id) ,session))
+           (should (equal (tabulated-list-get-id) ,session))
            ,@body))
      (when (get-buffer ordo-sessions--buffer-name)
        (kill-buffer ordo-sessions--buffer-name))))
@@ -875,6 +875,25 @@ type at the row the way a person would."
         (execute-kbd-macro (kbd "RET"))
         (should-not ordo-sessions--crews-open)
         (should (equal (asp-ids) '(new new-home "/p/" "a" crews)))))))
+
+(ert-deftest asp-an-agents-sessions-fold-under-its-own-heading ()
+  (let ((ordo-sessions-fold-backends '("robot")) (ordo-sessions--backends-open nil)
+        (ordo-sessions--crews-open nil) (robot (make-ordo-acp-backend :name "robot")))
+    (asp-with-sessions ((a "/p/" idle 5.0) (b "/p/" needs-you 9.0) (c "/q/" done 8.0)
+                        (lead@p "/p/" idle 7.0))
+      (dolist (s (list b c lead@p)) (setf (ordo-session-backend s) robot))
+      ;; A crew member stays under Crews, whatever its agent.
+      (should (equal (asp-ids) '(new new-home "/p/" "a" (backend . "robot") crews)))
+      (should (equal "▸ Robot (2, 1 needs you)"
+                     (aref (cadr (assoc '(backend . "robot") (ordo-sessions--rows))) 1)))
+      (asp-with-pane '(backend . "robot")
+        (execute-kbd-macro (kbd "TAB"))
+        (should (equal (tabulated-list-get-id) '(backend . "robot")))
+        (should (equal (asp-ids) '(new new-home "/p/" "a" (backend . "robot")
+                                   "/p/" "b" "/q/" "c" crews)))
+        (execute-kbd-macro (kbd "RET"))
+        (should (equal (asp-ids)
+                       '(new new-home "/p/" "a" (backend . "robot") crews)))))))
 
 (ert-deftest asp-no-crew-sessions-no-crews-heading ()
   (asp-with-sessions ((a "/p/" idle 5.0))

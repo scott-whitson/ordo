@@ -63,6 +63,7 @@ init file, such as a batch Emacs or a serving daemon, at a file."
     (:session-project-backends . ordo-session-project-backends)
     (:session-mcp-servers . ordo-session-mcp-servers)
     (:session-default-modes . ordo-session-default-modes)
+    (:session-fold-backends . ordo-sessions-fold-backends)
     (:providers . ordo-session-providers)
     (:global-instructions . ordo-native-global-instructions))
   "Configuration keys that set one variable each, verbatim.
@@ -148,7 +149,7 @@ instead of surfacing later as a query that matches nothing or a
                           (and (consp cell) (stringp (car cell))
                                (symbolp (cdr cell)) (cdr cell)))
                         value)))
-        (:enabled-collections (ordo-config--string-list-p value))
+        ((or :enabled-collections :session-fold-backends) (ordo-config--string-list-p value))
         (:scopes
          (and (listp value)
               (cl-every (lambda (cell)

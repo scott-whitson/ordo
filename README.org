@@ -223,6 +223,10 @@ at first and shows the number of crew sessions, for example "▸ Crews (12)".
 the crew sessions that need you, as in "▸ Crews (12, 1 needs you)". The fold
 lasts until Emacs exits.
 
+An agent named in ~ordo-sessions-fold-backends~ gets a heading of its own, above
+Crews, that works the same way. With ~("robot")~ the sessions of the backend
+~robot~ sit under "▸ Robot (24)". A crew member stays under Crews.
+
 Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 
 - ~c~ starts a new session, in the project of the row at point.
@@ -314,15 +318,15 @@ of the buffer:
 
 *** Configuration
 
-Five settings in ~config.eld~ choose the agents. The file is ~$ORDO_CONFIG~
+Six settings in ~config.eld~ set up the agents. The file is ~$ORDO_CONFIG~
 when that is set, otherwise ~$XDG_CONFIG_HOME/ordo/config.eld~ (usually
 ~~/.config/ordo/config.eld~). It also takes ~:index-plan~,
 ~:enabled-collections~, ~:scopes~ and ~:embedding~, and an unknown or duplicate
-key is an error. The five settings are read as data, like the rest of that
+key is an error. The six settings are read as data, like the rest of that
 file, and their variables are
 ~ordo-session-backends~, ~ordo-session-default-backend~,
-~ordo-session-project-backends~, ~ordo-session-mcp-servers~ and
-~ordo-session-default-modes~.
+~ordo-session-project-backends~, ~ordo-session-mcp-servers~,
+~ordo-session-default-modes~ and ~ordo-sessions-fold-backends~.
 
 #+begin_src elisp
 (:session-backends (("claude" "claude-agent-acp"))
@@ -342,7 +346,8 @@ A server that cannot start here is left out and said once rather than handed
 over to fail on the agent's first turn: the command must be on ~PATH~, and an
 ~ORDO_SOCKET~ entry names an Emacs daemon whose socket must be there.
 ~:session-default-modes~ is an alist of backend name to mode id, applied when a
-session starts and again when it resumes. The values above are the defaults,
+session starts and again when it resumes. ~:session-fold-backends~ is a list of
+backend names whose sessions fold under a heading of their own. The values above are the defaults,
 apart from the project entry.
 
 ~:providers~ (variable ~ordo-session-providers~) lists the OpenAI-compatible
