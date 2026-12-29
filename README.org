@@ -226,6 +226,8 @@ lasts until Emacs exits.
 An agent named in ~ordo-sessions-fold-backends~ gets a heading of its own, above
 Crews, that works the same way. With ~("robot")~ the sessions of the backend
 ~robot~ sit under "▸ Robot (24)". A crew member stays under Crews.
+While one of its sessions is live, the heading shows that session's mark: ~●~
+working, ~◐~ needs you, ~○~ idle. With several live, it shows the most pressing.
 
 Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
 

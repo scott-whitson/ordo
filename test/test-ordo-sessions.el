@@ -895,6 +895,24 @@ type at the row the way a person would."
         (should (equal (asp-ids)
                        '(new new-home "/p/" "a" (backend . "robot") crews)))))))
 
+(ert-deftest asp-an-agents-heading-shows-its-live-session ()
+  (let ((ordo-sessions-fold-backends '("robot")) (ordo-sessions--backends-open nil)
+        (robot (make-ordo-acp-backend :name "robot")))
+    (asp-with-sessions ((a "/p/" done 5.0) (b "/p/" failed 6.0) (lead@p "/p/" working 7.0))
+      (dolist (s (list a b)) (setf (ordo-session-backend s) robot))
+      (cl-flet ((mark (id) (aref (cadr (assoc id (ordo-sessions--rows))) 0)))
+        (should (equal "" (mark '(backend . "robot"))))
+        (pcase-dolist (`(,status . ,shown)
+                       '((idle . "○") (working . "●") (needs-you . "◐")))
+          (setf (ordo-session-status a) status)
+          (should (equal shown (mark '(backend . "robot")))))
+        ;; The most pressing one shows, and an open heading keeps its mark.
+        (setf (ordo-session-status b) 'idle
+              (ordo-session-status a) 'working)
+        (let ((ordo-sessions--backends-open '("robot")))
+          (should (equal "●" (mark '(backend . "robot")))))
+        (should (equal "" (mark 'crews)))))))
+
 (ert-deftest asp-x-ends-a-session-as-k-does ()
   ;; `x' is there for modal keys that take `k'.
   (dolist (key '("k" "x"))

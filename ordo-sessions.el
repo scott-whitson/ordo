@@ -357,20 +357,31 @@ change first.  INDENT, a string, is put before each heading and title."
           (push row rows))))
     (nreverse rows)))
 
+;; needs-you first: a heading must not hide a request behind other work.
+(defun ordo-sessions--live-mark (sessions)
+  "Return the mark of the most pressing live session in SESSIONS, or \"\".
+A session that is done or failed is not live."
+  (let ((status (cl-find-if (lambda (status)
+                              (cl-find status sessions :key #'ordo-session-status))
+                            '(needs-you working starting idle))))
+    (alist-get status ordo-sessions--marks "")))
+
 (defun ordo-sessions--fold-rows (id name sessions open)
   "Return the heading row ID called NAME, then SESSIONS' rows when OPEN.
 Nil when there are no SESSIONS.  The heading shows the fold mark and the
 count; folded, it also counts the sessions that need you, so a request
-is not hidden."
+is not hidden.  An agent's heading carries `ordo-sessions--live-mark' in
+the mark column."
   (when sessions
     (let ((needs (cl-count 'needs-you sessions :key #'ordo-session-status)))
       (cons (list id
-                  (vector "" (format "%s %s (%d%s)"
-                                     (if open "▾" "▸") name (length sessions)
-                                     (if (and (not open) (> needs 0))
-                                         (format ", %d %s you" needs
-                                                 (if (= needs 1) "needs" "need"))
-                                       ""))
+                  (vector (if (consp id) (ordo-sessions--live-mark sessions) "")
+                          (format "%s %s (%d%s)"
+                                  (if open "▾" "▸") name (length sessions)
+                                  (if (and (not open) (> needs 0))
+                                      (format ", %d %s you" needs
+                                              (if (= needs 1) "needs" "need"))
+                                    ""))
                           ""))
             (and open (ordo-sessions--project-rows sessions "  "))))))
 
