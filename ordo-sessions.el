@@ -21,9 +21,9 @@
 ;; mark, the session's title, and how long ago it last changed.  Nothing
 ;; in a row is a file read; the one read a redraw makes is the store's
 ;; own directory, to pick up a transcript the database has no row for
-;; (`ordo-session-adopt-transcripts').  Sessions are ordered by their
-;; last change, newest first, within a project and for the projects
-;; themselves, so the one being worked on sits at the top.  Events arrive
+;; (`ordo-session-adopt-transcripts').  Sessions are ordered by when they
+;; were created, newest first, within a project and for the projects
+;; themselves, so a row stays where it is while its session works.  Events arrive
 ;; in bursts (one per streamed chunk), so the subscriber only arms a short
 ;; idle timer and the redraw happens once.  An event does not say that a
 ;; status changed, only that something might have, so the redraw reads
@@ -229,7 +229,9 @@ makes the next redraw read it whatever they are.")
   "Keymap for `ordo-sessions-mode'; `g' comes from `tabulated-list-mode'.")
 
 (defconst ordo-sessions--width 24
-  "The pane's width: columns of 1, 16 and 4, and one of padding beside each.")
+  "The pane's width: columns of 1, 16 and 4, and one of padding beside each.
+It is the width of the text area, so a fringe, a margin or a divider
+takes nothing from the age column.")
 
 (define-derived-mode ordo-sessions-mode tabulated-list-mode "ordo sessions"
   "Major mode listing every agent session, grouped by project."
@@ -243,6 +245,8 @@ makes the next redraw read it whatever they are.")
                                       (list "Age" 4 nil))
         tabulated-list-padding 1
         tabulated-list-entries #'ordo-sessions--rows)
+  ;; Line numbers would take columns the age needs.
+  (display-line-numbers-mode -1)
   (tabulated-list-init-header)
   ;; `g' reads the directory whatever its stamp says.
   (add-hook 'tabulated-list-revert-hook #'ordo-sessions--forget-listing nil t)
@@ -266,15 +270,17 @@ directory regardless."
       (setq ordo-sessions--listed stamp))))
 
 (defun ordo-sessions--newer-p (a b)
-  "Return non-nil when session A changed after session B."
-  (> (ordo-session-modified a) (ordo-session-modified b)))
+  "Return non-nil when session A was created after session B.
+The order uses the creation time, which never moves.  Every event moves
+the last-change time, so two busy sessions ordered by it swap rows."
+  (> (ordo-session-created a) (ordo-session-created b)))
 
 (defun ordo-sessions--newest (sessions)
-  "Return the last-change time of the newest of SESSIONS."
-  (apply #'max (mapcar #'ordo-session-modified sessions)))
+  "Return the creation time of the newest of SESSIONS."
+  (apply #'max (mapcar #'ordo-session-created sessions)))
 
 (defun ordo-sessions--sort-group (sessions)
-  "Return SESSIONS, a project's group, newest change first."
+  "Return SESSIONS, a project's group, newest created first."
   (sort (copy-sequence sessions) #'ordo-sessions--newer-p))
 
 (defun ordo-sessions--age (session)
@@ -352,8 +358,8 @@ require it, so the pane works without it."
 
 (defun ordo-sessions--project-rows (sessions indent)
   "Return the rows of SESSIONS, a heading per project then its sessions.
-Projects come first by their newest change; inside a project, newest
-change first.  INDENT, a string, is put before each heading and title."
+Projects come first by their newest session; inside a project, newest
+created first.  INDENT, a string, is put before each heading and title."
   (let ((groups (make-hash-table :test #'equal)) projects rows)
     (dolist (session sessions)
       (push session (gethash (ordo-session--root (ordo-session-project session))
@@ -415,9 +421,8 @@ followed by its sessions, then the Older heading, a heading per agent in
 `new' or `new-home', a heading's id is the project directory, the Older
 heading's id is `older', an agent heading's id is (backend . NAME), the
 Crews heading's id is `crews', a session row's id the session.
-Projects come first by their newest change; inside a project, newest
-change first.  Asking a question is itself a change, so a session
-waiting on the person is normally newest and sits at the top.
+Projects come first by their newest session; inside a project, newest
+created first.  A change moves no row: the mark shows who is waiting.
 Sessions named NAME@PROJECT (see `ordo-sessions--crew-p') are crew
 members.  They sit under the Crews heading, grouped the same way and
 indented, and only while `ordo-sessions--crews-open' is non-nil.
@@ -969,7 +974,7 @@ hide it."
         (goto-char (point-min)))
       (add-hook 'ordo-session-events-functions #'ordo-sessions--on-event)
       (when-let* ((window (display-buffer-in-side-window
-                           buffer `((side . left) (window-width . ,ordo-sessions--width)
+                           buffer `((side . left) (window-width . (body-columns . ,ordo-sessions--width))
                                     (preserve-size . (t . nil))
                                     (window-parameters . ((no-delete-other-windows . t)))))))
         (select-window window)))))

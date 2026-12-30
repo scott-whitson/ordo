@@ -284,40 +284,39 @@ shows: a session with no entry is blank, and has no row."
                           (car row)))
           (ordo-sessions--rows)))
 
-(ert-deftest asp-rows-order-by-last-change ()
+(ert-deftest asp-rows-order-by-creation ()
   (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" needs-you 0.5)
                       (c "/p/" working 2.0) (d "/q/" idle 9.0)
                       (e "/r/" needs-you 0.1))
-    ;; No stamp moves, so `created' is the last change of each.
     (should (equal (asp-ids) '(new new-home "/q/" "d" "/p/" "c" "a" "b" "/r/" "e")))))
 
-(ert-deftest asp-rows-order-a-project-by-last-change ()
+(ert-deftest asp-a-change-does-not-move-a-row-in-its-project ()
+  ;; Every event moves `updated', so an order by it swaps busy sessions.
   (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" idle 2.0) (c "/p/" idle 3.0))
     (setf (ordo-session-updated a) 30.0
           (ordo-session-updated b) 10.0
           (ordo-session-updated c) 20.0)
-    (should (equal (asp-ids) '(new new-home "/p/" "a" "c" "b")))))
+    (should (equal (asp-ids) '(new new-home "/p/" "c" "b" "a")))))
 
-(ert-deftest asp-rows-order-projects-by-their-newest-change ()
+(ert-deftest asp-a-change-does-not-move-a-project ()
   (asp-with-sessions ((a "/p/" idle 1.0) (b "/q/" idle 2.0)
                       (c "/p/" idle 3.0) (d "/q/" idle 4.0))
     (setf (ordo-session-updated a) 10.0
           (ordo-session-updated b) 5.0
           (ordo-session-updated c) 100.0
           (ordo-session-updated d) 50.0)
-    (should (equal (asp-ids) '(new new-home "/p/" "c" "a" "/q/" "d" "b")))))
+    (should (equal (asp-ids) '(new new-home "/q/" "d" "b" "/p/" "c" "a")))))
 
-(ert-deftest asp-a-newer-working-session-is-not-lifted-by-needs-you ()
-  ;; Asking a question is itself a change, so a parked session is normally
-  ;; newest and sits on top.  When it is not, time decides: the removed
-  ;; `needs-you' lift must not bring it back, inside a project or across.
-  (asp-with-sessions ((parked "/p/" needs-you 2.0) (busy "/p/" working 1.0))
-    (setf (ordo-session-updated parked) 5.0
-          (ordo-session-updated busy) 50.0)
+(ert-deftest asp-a-parked-session-is-not-lifted ()
+  ;; A question is a change, and a change moves no row: the older session
+  ;; that asks stays under the newer one, inside a project and across.
+  (asp-with-sessions ((parked "/p/" needs-you 1.0) (busy "/p/" working 2.0))
+    (setf (ordo-session-updated parked) 50.0
+          (ordo-session-updated busy) 5.0)
     (should (equal (asp-ids) '(new new-home "/p/" "busy" "parked"))))
   (asp-with-sessions ((p "/p/" needs-you 1.0) (q "/q/" working 2.0))
-    (setf (ordo-session-updated p) 5.0
-          (ordo-session-updated q) 50.0)
+    (setf (ordo-session-updated p) 50.0
+          (ordo-session-updated q) 5.0)
     (should (equal (asp-ids) '(new new-home "/q/" "q" "/p/" "p")))))
 
 (ert-deftest asp-rows-group-by-project ()
@@ -1003,7 +1002,7 @@ type at the row the way a person would."
             (ordo-session-updated old) (- now (* 15 86400)))
       (let ((ordo-sessions-fold-after-days 14))
         (should (equal (asp-ids)
-                       '(new new-home "/p/" "new" "/q/" "asks" "busy" older)))
+                       '(new new-home "/q/" "asks" "busy" "/p/" "new" older)))
         (asp-with-pane 'older
           (execute-kbd-macro (kbd "TAB"))
           (should (equal (last (asp-ids) 3) '(older "/p/" "old")))
