@@ -279,7 +279,7 @@ not landed is still picked up by the cut after the profile gains a pool.
       `:after-check`, and the statement about where the package runs git.
 - [x] Final `README.org` pass against the design's sections.
 - [x] Add an "As built" section to the design for anything that differs.
-- [ ] Tell Scott that Emacs needs a restart on rafik and whistle for the
+- [x] Tell Scott that Emacs needs a restart on rafik and whistle for the
       deleted and added `defcustom`s, after pulling on both.
 
 Check: `bash test/run.sh` last line, and the three acceptance items in the
