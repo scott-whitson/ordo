@@ -255,7 +255,8 @@ about that reads none of the operator's own.")
   "Run BODY with fresh sessions made from SPECS, each (VAR PROJECT STATUS CREATED).
 `ordo-session-events-functions' is empty, so the pane is not subscribed,
 and the store is `asp--no-store', so no transcript is picked up unless
-BODY binds one."
+BODY binds one.  Each session holds an empty thought, which no transcript
+shows: a session with no entry is blank, and has no row."
   (declare (indent 1))
   `(let ((ordo-session--registry (make-hash-table :test #'equal))
          (ordo-session-events-functions nil)
@@ -269,7 +270,9 @@ BODY binds one."
                        (let ((s (ordo-session-create backend ,(nth 1 spec)
                                                     ,(symbol-name (nth 0 spec)))))
                          (setf (ordo-session-status s) ',(nth 2 spec)
-                               (ordo-session-created s) ,(nth 3 spec))
+                               (ordo-session-created s) ,(nth 3 spec)
+                               (ordo-session-entries s)
+                               (list (list :type 'thought :text "" :id 1)))
                          s)))
                    specs)
        ,@body)))
@@ -589,7 +592,7 @@ BODY binds one."
         (save-window-excursion
           (delete-other-windows)
           (setq session (asp-fake-session dir))
-          (ordo-session-add-entry session (list :type 'notice :text "hello"))
+          (ordo-session-add-entry session (list :type 'user :text "hello"))
           (setq chat (ordo-chat-open session))
           (kill-buffer chat)
           (should (memq session (ordo-session-all)))
@@ -675,6 +678,77 @@ BODY binds one."
           (ordo-test-wait-until (lambda () (not (process-live-p (asp-process session))))
                                2))
       (delete-directory dir t))))
+
+(ert-deftest asp-j-and-k-move-and-x-ends ()
+  (dolist (cell '(("j" . next-line) ("k" . previous-line) ("x" . ordo-sessions-end)))
+    (should (eq (cdr cell) (lookup-key ordo-sessions-mode-map (car cell)))))
+  ;; Meow's motion state outranks the pane's map for the keys it binds.
+  (let ((motion (make-sparse-keymap)))
+    (define-key motion "j" 'meow-next)
+    (define-key motion "k" 'meow-prev)
+    (with-temp-buffer
+      (ordo-sessions-mode)
+      (let ((emulation-mode-map-alists `(((t . ,motion)))))
+        (should (eq 'meow-prev (key-binding "k")))
+        (should (eq 'ordo-sessions-end (key-binding "x")))))))
+
+(ert-deftest asp-ending-marks-the-row-while-the-session-ends ()
+  (asp-with-sessions ((a "/p/" idle 1.0))
+    (ordo-session-add-entry a '(:type user :text "hi"))
+    (let (during)
+      (asp-with-pane a
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                  ((symbol-function 'ordo-session-end)
+                   (lambda (s)
+                     (setq during (buffer-string))
+                     (setf (ordo-session-status s) 'done))))
+          (call-interactively #'ordo-sessions-end))
+        (should (string-match-p "⊘ +a" during))
+        (should-not (string-search "⊘" (buffer-string)))
+        (should (string-match-p "✓ +a" (buffer-string)))))))
+
+(ert-deftest asp-ending-an-ended-session-says-so ()
+  (asp-with-sessions ((a "/p/" done 1.0))
+    (setf (ordo-session-stale a) t)
+    (asp-with-pane a
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Asked"))))
+        (should-error (ordo-sessions-end) :type 'user-error)))))
+
+;;; Blank sessions
+
+(ert-deftest asp-a-blank-session-has-no-row-until-a-prompt ()
+  (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" starting 2.0) (c "/p/" idle 3.0)
+                      (d "/p/" failed 4.0))
+    (dolist (s (list a b c d)) (setf (ordo-session-entries s) nil))
+    (should (equal (asp-ids) '(new new-home "/p/" "d")))
+    (ordo-session-add-entry a '(:type notice :text "ready"))
+    (should-not (member "a" (asp-ids)))
+    (ordo-session-add-entry a '(:type user :text "hi"))
+    (ordo-session-send b "queued while starting")
+    (setf (ordo-session-crew c) t)
+    (should (member "a" (asp-ids)))
+    (should (member "b" (asp-ids)))
+    (should-not (ordo-session-blank-p c))))
+
+(ert-deftest asp-closing-a-blank-session-ends-and-forgets-it ()
+  (asp-with-sessions ((a "/p/" idle 1.0) (b "/p/" idle 2.0) (c "/p/" idle 3.0))
+    (dolist (s (list a c)) (setf (ordo-session-entries s) nil))
+    (dolist (s (list a b)) (kill-buffer (ordo-chat-open s)))
+    (let ((ordo-session--internal-kill t)) (kill-buffer (ordo-chat-open c)))
+    (should (eq (ordo-session-status a) 'done))
+    (should-not (memq a (ordo-session-all)))
+    (should (eq (ordo-session-status b) 'idle))
+    (should (memq b (ordo-session-all)))
+    (should (memq c (ordo-session-all)))))
+
+(ert-deftest asess-a-session-whose-buffer-fails-is-ended ()
+  (asess-with-agents '(("claude" . t))
+    (let (made)
+      (cl-letf (((symbol-function 'ordo-chat-open)
+                 (lambda (s) (setq made s) (error "Drawing failed"))))
+        (should-error (ordo-session-new)))
+      (should (eq (ordo-session-status made) 'done))
+      (should-not (ordo-session-all)))))
 
 (ert-deftest asp-c-in-the-pane-uses-the-project-at-point ()
   (should (eq 'ordo-session-new (lookup-key ordo-sessions-mode-map "c")))
@@ -913,10 +987,6 @@ type at the row the way a person would."
           (should (equal "●" (mark '(backend . "robot")))))
         (should (equal "" (mark 'crews)))))))
 
-(ert-deftest asp-x-ends-a-session-as-k-does ()
-  ;; `x' is there for modal keys that take `k'.
-  (dolist (key '("k" "x"))
-    (should (eq (lookup-key ordo-sessions-mode-map key) 'ordo-sessions-end))))
 
 (ert-deftest asp-no-crew-sessions-no-crews-heading ()
   (asp-with-sessions ((a "/p/" idle 5.0))

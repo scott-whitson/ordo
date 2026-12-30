@@ -293,7 +293,8 @@ image cache is renamed to agent-shell's in the text."
           (setq session (ordo-session-create backend cwd "t"))
           (when native (setf (ordo-session-model session) "m1"))
           (when resume
-            (setf (ordo-session-backend-id session) "fake-1"))
+            (setf (ordo-session-backend-id session) "fake-1"
+                  (ordo-session-stale session) t)) ; as loaded from storage
           (setq chat (ordo-chat-open session))
           (if resume
               (ordo-backend-resume backend session)

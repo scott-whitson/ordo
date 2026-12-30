@@ -622,6 +622,17 @@ SCHEMA is the `requestedSchema', a single string question by default."
       (ordo-session-end s)
       (should-not (aac--buffers-of s)))))
 
+(ert-deftest aac-a-blank-session-resumes-as-new ()
+  ;; It was never saved, so no transcript says it holds no message.
+  (aac--with-session (s '(:turns nil))
+    (aac--wait-status s 'idle)
+    (ordo-session-end s)
+    (ordo-backend-resume (ordo-session-backend s) s)
+    (aac--wait-status s 'idle)
+    (should (equal (aac--methods)
+                   '("initialize" "session/new" "initialize" "session/new")))
+    (should (ordo-session-blank-p s))))
+
 (ert-deftest aac-ending-a-failed-session-saves-it-as-done ()
   (let* ((seen nil) (saved nil)
          (ordo-session-events-functions
@@ -629,7 +640,9 @@ SCHEMA is the `requestedSchema', a single string question by default."
                 #'ordo-session--persist))
          (s (ordo-session-create
              (make-ordo-acp-backend :name "none" :command '("false")) "/tmp" "t")))
-    (setf (ordo-session-status s) 'failed)
+    (setf (ordo-session-status s) 'failed
+          ;; A blank session is not saved, and a crew member's is never blank.
+          (ordo-session-crew s) t)
     (setq seen nil)
     (cl-letf (((symbol-function 'ordo-session-save)
                (lambda (s) (push (ordo-session-status s) saved))))
@@ -694,6 +707,7 @@ SCHEMA is the `requestedSchema', a single string question by default."
     (push s aac--sessions)
     (setf (ordo-session-backend-id s) "fake-1"
           (ordo-session-status s) 'done
+          (ordo-session-stale s) t
           (ordo-session-mcp-servers s) '((:name "only" :command "sh")))
     (unwind-protect
         (progn
@@ -887,7 +901,8 @@ EVENTS names a variable holding the events seen, newest first."
                              aac--log)))
          (s (ordo-session-create backend "/tmp" "t")))
     (setf (ordo-session-backend-id s) "fake-1"
-          (ordo-session-status s) 'done)
+          (ordo-session-status s) 'done
+          (ordo-session-stale s) t)
     (unwind-protect
         (progn
           (ordo-backend-resume backend s)
@@ -983,7 +998,8 @@ EVENTS names a variable holding the events seen, newest first."
                              aac--log)))
          (s (ordo-session-create backend "/tmp" "t")))
     (setf (ordo-session-backend-id s) "fake-1"
-          (ordo-session-status s) 'done)
+          (ordo-session-status s) 'done
+          (ordo-session-stale s) t)
     (unwind-protect
         (progn
           (ordo-backend-resume backend s)

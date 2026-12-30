@@ -207,6 +207,12 @@ for the picker."
                (vconcat (mapcar (lambda (id) (list :value id :name id)) models)))
     (ordo-session-info-changed s)))
 
+(defconst ordo-native--commands
+  [(:name "rename" :description "Rename this session: /rename TITLE")
+   (:name "compact" :description "Summarize the earlier conversation to free context")]
+  "The slash commands of a native session, as ACP's `availableCommands'.
+`ordo-native--run-command' runs them.")
+
 (cl-defmethod ordo-backend-start ((backend ordo-native-backend) s)
   "Start BACKEND's native agent for S."
   (ordo-native--open backend s))
@@ -236,7 +242,8 @@ and before the session is ready, to load an earlier conversation."
       (ordo-native-mcp-start s)
       (setf (ordo-session-model s) model
             (ordo-session-modes s) (ordo-native--modes (ordo-native-tools--mode s))
-            (ordo-session-config-options s) (ordo-native--config-options model known))
+            (ordo-session-config-options s) (ordo-native--config-options model known)
+            (ordo-session-commands s) ordo-native--commands)
       (ordo-native--put s :window ordo-native--default-window)
       (ordo-native--put s :messages nil)
       (when restore (funcall restore))
@@ -486,18 +493,69 @@ usage fields."
           `(:chat_template_kwargs (:enable_thinking t)
             :reasoning (:effort ,level))))))
 
+;;;; Slash commands
+
+(defun ordo-native--run-command (s text)
+  "Run TEXT in session S when it is a slash command, and return non-nil if so.
+A command is not part of the conversation: neither the model nor the
+message log gets it.  Any other text, an unknown command included, is a
+prompt."
+  (when-let* ((name (ordo-session-command s text)))
+    (let ((argument (string-clean-whitespace (substring text (1+ (length name))))))
+      (pcase name
+        ("rename"
+         (if (string-empty-p argument)
+             (ordo-session-notice s "Give the new title: /rename TITLE")
+           ;; The turn must end even when the save fails.
+           (condition-case err
+               (progn (ordo-session-rename s argument)
+                      (ordo-session-notice s (format "Renamed to %s" argument)))
+             (error (ordo-session-notice
+                     s (format "The new title could not be saved: %s"
+                               (error-message-string err))))))
+         (ordo-session-turn-ended s "end_turn")
+         t)
+        ("compact" (ordo-native--compact-now s) t)))))
+
+(defun ordo-native--compact-now (s)
+  "Compact session S's conversation as a turn of its own, for `/compact'.
+The turn is S's `:compact-turn', so a failed summary ends it instead of
+sending a request: see `ordo-native--summary-failed'."
+  (let ((turn (ordo-native--turn-make)))
+    ;; The distill before a compaction uses the MCP servers.
+    (ordo-native-mcp-wait s)
+    (ordo-native--put s :turn turn)
+    (ordo-native--put s :compact-turn turn)
+    (condition-case err
+        (if (ordo-native--worth-compacting-p
+             (car (ordo-native-context-split (cdr (ordo-native--state s :messages)))))
+            (ordo-native--compact s turn (ordo-native--size s)
+                                  (lambda () (ordo-native--compacted s)))
+          (ordo-session-notice s "Nothing to compact: the earlier conversation is too short.")
+          (ordo-native--compacted s))
+      (error (ordo-native--internal-error s turn err)))))
+
+(defun ordo-native--compacted (s)
+  "End session S's `/compact' turn, or answer the steering that came during it."
+  (ordo-native--put s :compact-turn nil)
+  (if (ordo-native--state s :steer)
+      (ordo-native--send s t)
+    (ordo-native--close-turn s nil)
+    (ordo-session-turn-ended s "end_turn")))
+
 (cl-defmethod ordo-backend-prompt ((_backend ordo-native-backend) s text)
-  "Send TEXT to S's native agent.
+  "Run TEXT when it is a slash command, else send it to S's native agent.
 The first prompt of a start or a resume waits for the MCP servers,
 then gives the system message what unidex recalls for the project,
 then asks what it recalls for TEXT.  A session with no unidex server
 pays none of it."
-  (ordo-native-mcp-wait s)
-  (ordo-native--recall-start s)
-  (ordo-native--put s :note (ordo-native--recall-note s text))
-  (ordo-native--append s (list :role "user" :content text))
-  (ordo-native--put s :turn (ordo-native--turn-make))
-  (ordo-native--send s))
+  (unless (ordo-native--run-command s text)
+    (ordo-native-mcp-wait s)
+    (ordo-native--recall-start s)
+    (ordo-native--put s :note (ordo-native--recall-note s text))
+    (ordo-native--append s (list :role "user" :content text))
+    (ordo-native--put s :turn (ordo-native--turn-make))
+    (ordo-native--send s)))
 
 (defun ordo-native--delta (s turn type string)
   "Add STRING to TURN's entry of TYPE in session S, starting it if need be."
@@ -889,14 +947,17 @@ streamed before a failure is kept (`ordo-native--summary-failed')."
 Nothing the summary streamed is kept: a part of a summary must not stand
 for the history it would have replaced.  The older history is trimmed
 as far as it can be instead, and the request is sent; when there is
-nothing to trim, the turn ends and the history is unchanged."
+nothing to trim, the turn ends and the history is unchanged.  After a
+`/compact' there is no request to send, so the turn ends."
   (let ((before (ordo-native--size s)))
     (if (ordo-native--trim s before 0 t)
         (progn
           (ordo-session-notice
            s (format "The summary of the earlier conversation failed (%s), so it was trimmed instead (%d → %d tokens)."
                      message before (ordo-native--size s)))
-          (ordo-native--send s t))
+          (if (eq (ordo-native--state s :turn) (ordo-native--state s :compact-turn))
+              (ordo-native--compacted s)
+            (ordo-native--send s t)))
       (ordo-native--failed
        s (list :code code :message message)
        (format "The summary of the earlier conversation failed (%s), so the request was not sent and the history is unchanged."
@@ -1483,14 +1544,18 @@ empty, and `ordo-native--open' gives the starting mode again with no
   (ordo-session-set-status s 'starting)
   (setf (ordo-session-startup s) nil
         (ordo-session-state s) nil)
-  (if (and (null (ordo-session-backend-id s))
-           (not (file-exists-p (ordo-session-native-log s))))
-      ;; A transcript adopted with no row and no log: a record only.
-      (progn
-        (ordo-session-notice s "This session has no message log to resume from; showing the transcript.")
-        (ordo-session-set-status s 'done)
-        (ordo-session-show-transcript s))
-    (ordo-native--open backend s (lambda () (ordo-native--restore s)))))
+  (cond
+   ;; Nothing was ever sent, so there is nothing to restore.
+   ((and (ordo-session-blank-p s)
+         (not (file-exists-p (ordo-session-native-log s))))
+    (ordo-native--open backend s))
+   ((and (null (ordo-session-backend-id s))
+         (not (file-exists-p (ordo-session-native-log s))))
+    ;; A transcript adopted with no row and no log: a record only.
+    (ordo-session-notice s "This session has no message log to resume from; showing the transcript.")
+    (ordo-session-set-status s 'done)
+    (ordo-session-show-transcript s))
+   (t (ordo-native--open backend s (lambda () (ordo-native--restore s))))))
 
 (cl-defmethod ordo-backend-answer-elicitation ((_backend ordo-native-backend) _s _request
                                               _action _content)

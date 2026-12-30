@@ -209,6 +209,11 @@ status:
 | ~✓~  | done      | ended, or loaded from storage; it has no agent       |
 | ~✗~  | failed    | the agent did not start, or died                     |
 
+A new session gets a row, and is saved, once you submit something to it. Until
+then only its chat buffer reaches it, and closing that buffer ends it. A session
+that failed to start is listed all the same, so that ~RET~ can start it again,
+but it is not saved.
+
 A session unchanged for more than ~ordo-sessions-fold-after-days~ days (14) sits
 under one "Older" heading after the last project, folded at first, for example
 "▸ Older (40)". ~TAB~ or ~RET~ on it opens and closes it. Folding ends, distills
@@ -270,8 +275,11 @@ Keys in the pane (the usual ~tabulated-list-mode~ keys apply as well):
   kill from a timer or a program. When one command closes more than
   ~ordo-session-distill-ask-above~ (3) such sessions, ordo asks once whether
   to distill them all; nil never asks.
-- ~x~ or ~k~ ends the session at point, after you confirm. Modal keys such as
-  Meow's take ~k~ to move up, so ~x~ is the one to use there. An ended session is
+- ~j~ and ~k~ move down and up a row.
+- ~x~ ends the session at point, after you confirm. Modal keys such as Meow's
+  take ~k~ to move up, so ending is ~x~. While the agent is being stopped the
+  row has the mark ~⊘~ and a struck-out title. The row then stays, as ~done~;
+  ~d~ deletes it. An ended session is
   saved and then keeps no conversation in memory, as one loaded from storage:
   opening it resumes it, and its transcript holds what it said. Its chat
   buffer stays open. The chat buffer of a crew member or of a delegate closes
@@ -373,6 +381,13 @@ environment variables whose names end in ~_KEY~ or ~_PAT~ or contain
 ~SECRET~, ~TOKEN~, ~PASSW~ or ~CREDENTIAL~, in any case. Cancel kills a running tool, and
 steering while a prompt is open denies it and sends the steer text next. A
 turn stops after 50 rounds of tool calls (~ordo-native-max-tool-rounds~).
+
+A native session has two slash commands, which ~/~ at the start of the prompt
+completes. ~/rename TITLE~ renames the session, as ~R~ does in the pane.
+~/compact~ summarizes the earlier conversation now, as ordo does by itself when
+the window fills. The command itself is not sent to the model. A command queued while
+the agent is busy runs in its turn, apart from the prompts around it. Any other text
+that starts with ~/~ is sent as a prompt.
 
 A native session also starts the MCP servers in ~:session-mcp-servers~, the
 same list an ACP session is handed, and offers their tools beside the

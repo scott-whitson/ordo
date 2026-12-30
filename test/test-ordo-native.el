@@ -1142,6 +1142,7 @@ S is a session on provider \"fake\" with model \"m1\", already started."
 (ert-deftest anr-resume-without-a-log-says-so ()
   (anl-with (s server nil)
     (ordo-session-end s)
+    (setf (ordo-session-stale s) t)      ; as loaded from storage
     (anr-resume s)
     (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'notice)
                                          (string-match-p "message log" (plist-get e :text))))
@@ -1156,6 +1157,7 @@ S is a session on provider \"fake\" with model \"m1\", already started."
   (anl-with (s _server nil)
     (ordo-session-end s)
     (ordo-session-save s)
+    (setf (ordo-session-stale s) t)
     (setf (ordo-session-backend-id s) nil)
     (save-window-excursion
       (unwind-protect
@@ -1377,6 +1379,115 @@ request past 80 % of the window, and the older part is that history."
      (anc-fit-window ,(car spec) 1300)
      (anl-turn ,(car spec) "read it")
      ,@body))
+
+;;;; Slash commands
+
+(ert-deftest anl-a-native-session-offers-its-commands ()
+  (anl-with (s _server nil)
+    (should (equal (mapcar (lambda (c) (plist-get c :name)) (ordo-session-commands s))
+                   '("rename" "compact")))))
+
+(ert-deftest anl-rename-names-the-session-and-asks-no-model ()
+  (anl-with (s server nil)
+    (ordo-session-send s "/rename  Kill  key ")
+    (should (equal (ordo-session-title s) "Kill key"))
+    (should (eq (ordo-session-status s) 'idle))
+    (ordo-session-send s "/rename")
+    (should (equal (ordo-session-title s) "Kill key"))
+    (should (string-search "/rename TITLE"
+                           (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (accept-process-output nil 0.1)
+    (should-not (fake-openai-requests server))
+    ;; A command is not part of the conversation, and only an exact name is one.
+    (anl-turn s "/renamed files are where?")
+    (should (equal (mapcar (lambda (m) (plist-get m :content)) (cdr (anl-messages server 0)))
+                   '("/renamed files are where?")))))
+
+(ert-deftest anl-a-queued-command-is-sent-alone ()
+  (anl-with (s server nil)
+    (setf (ordo-session-status s) 'working)
+    (dolist (text '("first" "second" "/rename foo" "fix the tests"))
+      (ordo-session-send s text))
+    (ordo-session-turn-ended s "end_turn")
+    (ordo-test-wait-until (lambda () (= 2 (length (fake-openai-requests server)))))
+    (anl-idle s)
+    (should (equal (ordo-session-title s) "foo"))
+    (should-not (ordo-session-queue s))
+    (should (equal (mapcar (lambda (e) (plist-get e :text))
+                           (cl-remove 'user (ordo-session-entries s) :test-not #'eq
+                                      :key (lambda (e) (plist-get e :type))))
+                   '("first\n\nsecond" "/rename foo" "fix the tests")))))
+
+(ert-deftest anl-a-rename-that-cannot-be-saved-ends-its-turn ()
+  (anl-with (s _server nil)
+    (cl-letf (((symbol-function 'ordo-session-save)
+               (lambda (_s) (error "Database is locked"))))
+      (ordo-session-send s "/rename foo"))
+    (should (eq (ordo-session-status s) 'idle))
+    (should (string-search "Database is locked"
+                           (plist-get (ordo-session-last-entry s 'notice) :text)))))
+
+(ert-deftest anl-a-bare-command-does-not-name-the-session ()
+  (anl-with (s _server nil)
+    (let ((dir (file-name-nondirectory (directory-file-name (ordo-session-project s))))
+          (ordo-session-events-functions (list #'ordo-session--name-from-prompt)))
+      (setf (ordo-session-title s) dir)
+      (ordo-session-send s "/compact")
+      (should (equal (ordo-session-title s) dir))
+      (anl-turn s "Fix the pane")
+      (should (equal (ordo-session-title s) "Fix the pane")))))
+
+(ert-deftest anl-steering-after-a-compact-is-an-ordinary-turn ()
+  (anl-with (s server '(:replies (((:pause 0.3) (:text "SUMMARY-TEXT") (:finish "stop"))
+                                  ((:text "steered") (:finish "stop")))))
+    (anc-start s)
+    (ordo-session-send s "/compact")
+    (ordo-session-steer s "do X")
+    (anl-idle s)
+    (should (= 2 (length (fake-openai-requests server))))
+    (should (equal (plist-get (ordo-session-last-entry s 'agent) :text) "steered"))
+    (should-not (ordo-native--state s :compact-turn))))
+
+(ert-deftest anr-a-blank-session-resumes-as-new ()
+  (anl-with (s _server nil)
+    (ordo-session-end s)
+    (anr-resume s)
+    (should (eq (ordo-session-status s) 'idle))
+    (should (ordo-session-blank-p s))))
+
+(ert-deftest anl-compact-on-a-short-conversation-says-so ()
+  (anl-with (s server nil)
+    (ordo-session-send s "/compact")
+    (should (eq (ordo-session-status s) 'idle))
+    (should (string-search "too short" (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (should-not (ordo-native--state s :turn))
+    (should-not (fake-openai-requests server))))
+
+(ert-deftest anl-compact-summarizes-and-sends-nothing-more ()
+  (anl-with (s server '(:replies (((:text "SUMMARY-TEXT") (:finish "stop")))))
+    (anc-start s)
+    (anl-turn s "/compact")
+    (should (= 1 (length (fake-openai-requests server))))
+    (should (string-prefix-p "Compacted 1 earlier"
+                             (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (should (equal (ordo-session-stop-reason s) "end_turn"))
+    (should-not (ordo-native--state s :turn))
+    (should-not (string-search "/compact" (anc-messages-text s)))))
+
+(ert-deftest anl-a-failed-compact-sends-no-request-after-its-trim ()
+  (anl-with (s server '(:replies (((:text "HALF") (:finish "length")))))
+    (anc-start s
+               (list :message (list :role "user" :content anc-big))
+               '(:message (:role "assistant" :content :null
+                           :tool_calls [(:id "old" :type "function"
+                                         :function (:name "read" :arguments "{}"))]))
+               `(:message (:role "tool" :tool_call_id "old" :content ,(make-string 300 ?o)))
+               '(:message (:role "assistant" :content "noted")))
+    (anl-turn s "/compact")
+    (should (= 1 (length (fake-openai-requests server))))
+    (should (string-search "trimmed instead"
+                           (plist-get (ordo-session-last-entry s 'notice) :text)))
+    (should-not (ordo-native--state s :turn))))
 
 (defun anc-messages-text (s)
   "Return S's API messages and its log as one string."

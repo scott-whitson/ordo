@@ -59,6 +59,28 @@ FROM sessions;"))))
       (should (file-exists-p (ordo-session-file s)))
       (should (equal '("idle") (car (sqlite-select (ordo-db) "SELECT status FROM sessions;")))))))
 
+(ert-deftest ass-a-blank-session-is-not-saved ()
+  (ass--with-store
+    (let* ((ordo-session-events-functions
+            (list #'ordo-session--name-from-prompt #'ordo-session--persist))
+           (s (ordo-session-create (make-ordo-test-backend) "/proj" "proj"))
+           (rows (lambda () (caar (sqlite-select (ordo-db) "SELECT count(*) FROM sessions;")))))
+      (ordo-session-turn-ended s nil)
+      (ordo-session-add-entry s '(:type notice :text "started"))
+      (ordo-session-rename s "Named by the agent")
+      (ordo-session--save-running)
+      (should (equal (ordo-session-title s) "Named by the agent"))
+      (should (= 0 (funcall rows)))
+      (should-not (file-exists-p (ordo-session-file s)))
+      (ordo-session-end s)
+      (should (= 0 (funcall rows)))
+      (should-not (file-exists-p (ordo-session-file s)))
+      (let ((s2 (ordo-session-create (make-ordo-test-backend) "/proj" "proj")))
+        (ordo-session-turn-ended s2 nil)
+        (ordo-session-send s2 "first prompt")
+        (should (= 1 (funcall rows)))
+        (should (file-exists-p (ordo-session-file s2)))))))
+
 (ert-deftest ass-stored-sessions-load-as-done ()
   (ass--with-store
     (let ((s (ass--session)) (backend (make-ordo-test-backend)))
@@ -120,6 +142,7 @@ Return (SESSION . LOG-FILE)."
       (prin1 `(:capabilities ,capabilities) (current-buffer)))
     (ordo-session-save s)
     (setf (ordo-session-entries s) nil (ordo-session-status s) 'done)
+    (setf (ordo-session-stale s) t) ; as loaded from storage
     (ordo-backend-resume backend s)
     (cons s log)))
 

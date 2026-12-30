@@ -168,9 +168,20 @@ session, or until the agent sends a title of its own; see
     ;; After the start, which a failed write must not prevent.  An agent
     ;; that never reports a model would otherwise leave no last-used.
     (ordo-session--agents-put :last choice)
-    (let ((buffer (ordo-chat-open session)))
+    (let ((buffer (condition-case err
+                      (ordo-chat-open session)
+                    ;; With no buffer and no row, nothing could end it.
+                    (error (ordo-session--forget-blank session)
+                           (signal (car err) (cdr err))))))
       (pop-to-buffer buffer)
       buffer)))
+
+(defun ordo-session--forget-blank (session)
+  "End SESSION and drop its record, if it is blank."
+  (when (ordo-session-blank-p session)
+    (when (ordo-session-running-p session)
+      (ordo-session-end session))
+    (remhash (ordo-session-id session) ordo-session--registry)))
 
 ;;;; The sessions pane
 
@@ -206,8 +217,10 @@ makes the next redraw read it whatever they are.")
     (define-key map "c" #'ordo-session-new)
     (define-key map (kbd "RET") #'ordo-sessions-open)
     (define-key map (kbd "TAB") #'ordo-sessions-toggle-fold)
-    (define-key map "k" #'ordo-sessions-end)
-    ;; Modal keys such as Meow's take `k' to move up; `x' is left alone.
+    ;; Meow's motion state takes `j' and `k' for the same moves before
+    ;; this map sees them, so ending a session is `x'.
+    (define-key map "j" #'next-line)
+    (define-key map "k" #'previous-line)
     (define-key map "x" #'ordo-sessions-end)
     (define-key map "R" #'ordo-sessions-rename)
     (define-key map "d" #'ordo-sessions-delete)
@@ -273,13 +286,22 @@ directory regardless."
           ((< seconds 86400) (format "%dh" (/ seconds 3600)))
           (t (format "%dd" (/ seconds 86400))))))
 
+(defvar ordo-sessions--ending nil
+  "The session `ordo-sessions-end' is ending now, or nil.")
+
 (defun ordo-sessions--row (session)
   "Return the `tabulated-list-entries' entry for SESSION.
-Its three cells are the status mark, the title and the age."
-  (list session
-        (vector (alist-get (ordo-session-status session) ordo-sessions--marks "?")
-                (ordo-session-title session)
-                (ordo-sessions--age session))))
+Its three cells are the status mark, the title and the age.  The session
+being ended has the mark ⊘ and a struck-out title."
+  (let ((ending (eq session ordo-sessions--ending))
+        (title (ordo-session-title session)))
+    (list session
+          (vector (if ending "⊘"
+                    (alist-get (ordo-session-status session) ordo-sessions--marks "?"))
+                  (if ending
+                      (propertize title 'face '(:inherit shadow :strike-through t))
+                    title)
+                  (ordo-sessions--age session)))))
 
 ;; The pane is the one door to sessions, so its first two rows start them:
 ;; one in the project `ordo-session-new' offers, one in the home directory.
@@ -402,6 +424,8 @@ indented, and only while `ordo-sessions--crews-open' is non-nil.
 An agent's heading works the same way, whatever the sessions' age.
 Sessions `ordo-sessions--older-p' picks sit under the Older heading the
 same way, while `ordo-sessions--older-open' is non-nil.
+A session nothing was submitted to (see `ordo-session-blank-p') has no
+row, unless it failed: `RET' on the row is how it is started again.
 
 Every redraw passes through here, so this is where a transcript the
 database has no row for joins the registry -- one read of
@@ -410,7 +434,9 @@ nothing written: see `ordo-sessions--adopt'."
   (ordo-sessions--adopt)
   (let (plain older crews agents)
     (dolist (session (ordo-session-all))
-      (cond ((or (ordo-session-crew session)
+      (cond ((and (ordo-session-blank-p session)
+                  (not (eq (ordo-session-status session) 'failed))))
+            ((or (ordo-session-crew session)
                  (ordo-sessions--crew-p (ordo-session-title session)))
              (push session crews))
             ((when-let* ((backend (ordo-session-backend session))
@@ -539,11 +565,25 @@ so a chat buffer drawn from the old ones is closed first."
      (tabulated-list-print t))))
 
 (defun ordo-sessions-end ()
-  "End the session at point, after confirming."
+  "End the session at point, after confirming.
+Its row is marked as ending while its agent is stopped.  An ended
+session keeps its row, so one that has no agent is refused with the key
+that removes it."
   (interactive)
   (when-let* ((session (ordo-sessions--session-at-point)))
-    (when (y-or-n-p (format "End session %s? " (ordo-session-title session)))
-      (ordo-session-end session))))
+    (let ((title (ordo-session-title session)))
+      (unless (ordo-session-running-p session)
+        (user-error "Session %s has already ended; press d to delete it" title))
+      (when (y-or-n-p (format "End session %s? " title))
+        (unwind-protect
+            (let ((ordo-sessions--ending session))
+              (ordo-sessions--refresh)
+              (message "Ending session %s..." title)
+              ;; Stopping the agent blocks Emacs, so draw the mark first.
+              (redisplay)
+              (ordo-session-end session))
+          (ordo-sessions--refresh))
+        (message "Ended session %s" title)))))
 
 (defun ordo-sessions-rename ()
   "Rename the session at point, in its row, its transcript and its viewers.
@@ -888,9 +928,18 @@ one session's failure leaves the rest of a batch to distill."
     (error (message "Session %s closed without a distill: %s"
                          (ordo-session-title session) (error-message-string err)))))
 
+(defun ordo-sessions--drop-blank ()
+  "For a chat buffer's `kill-buffer-hook': end and forget a blank session.
+It has no row in the pane, so without its buffer nothing could reach its
+agent.  ordo's own kills leave it alone: see `ordo-session--internal-kill'."
+  (when-let* ((session ordo-chat--session)
+              ((not ordo-session--internal-kill)))
+    (ordo-session--forget-blank session)))
+
 (defun ordo-sessions--watch-close ()
-  "Distill this chat buffer's session when the person kills the buffer."
-  (add-hook 'kill-buffer-hook #'ordo-sessions--distill-on-close nil t))
+  "Distill this chat buffer's session, or drop a blank one, when it is killed."
+  (add-hook 'kill-buffer-hook #'ordo-sessions--distill-on-close nil t)
+  (add-hook 'kill-buffer-hook #'ordo-sessions--drop-blank nil t))
 
 (add-hook 'ordo-chat-mode-hook #'ordo-sessions--watch-close)
 

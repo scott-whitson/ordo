@@ -421,13 +421,28 @@ them has to resume it, as the sessions pane does."
   (ordo-session-set-status session 'working)
   (ordo-backend-prompt (ordo-session-backend session) session text))
 
+(defun ordo-session-command (session text)
+  "Return the name of the slash command TEXT starts with, or nil.
+Only one of SESSION's own `commands' is a command."
+  (when (string-match "\\`/\\([^[:space:]]+\\)" text)
+    (let ((name (match-string 1 text)))
+      (and (cl-find name (append (ordo-session-commands session) nil)
+                    :key (lambda (c) (plist-get c :name)) :test #'equal)
+           name))))
+
 (defun ordo-session-send-queue (session &optional count)
   "Send the first COUNT of SESSION's queued prompts, or all, as one prompt.
-They are joined by blank lines, and the user entry has :queued t.  Does
-nothing unless SESSION is `idle' and has a queue."
+They are joined by blank lines, and the user entry has :queued t.  A
+slash command is only one at the start of a prompt and takes the rest as
+its argument, so it is sent alone; the end of its turn sends what
+follows it.  Does nothing unless SESSION is `idle' and has a queue."
   (when-let* ((queue (ordo-session-queue session))
               ((eq (ordo-session-status session) 'idle)))
-    (let ((n (min (or count (length queue)) (length queue))))
+    (let* ((n (min (or count (length queue)) (length queue)))
+           (command (cl-position-if (lambda (text) (ordo-session-command session text))
+                                    queue)))
+      (when command
+        (setq n (min n (max 1 command))))
       (setf (ordo-session-queue session) (nthcdr n queue))
       (ordo-session--prompt session (string-join (take n queue) "\n\n")
                            '(:queued t)))))
@@ -527,6 +542,18 @@ SESSION; its entries are released last, once every layer has run."
   (ordo-session-set-status session 'done)
   (ordo-session--run session 'ended)
   (ordo-session--release session))
+
+(defun ordo-session-blank-p (session)
+  "Return non-nil when nothing has been submitted to SESSION.
+It holds no entry but notices.  Such a session is not saved.  A prompt
+still queued counts as submitted.
+A session loaded from storage is `stale', so it is never blank, and
+neither is a crew member's, which ordo starts to give it work."
+  (not (or (ordo-session-stale session)
+           (ordo-session-crew session)
+           (ordo-session-queue session)
+           (cl-find 'notice (ordo-session-entries session)
+                    :key (lambda (e) (plist-get e :type)) :test-not #'eq))))
 
 (defun ordo-session-running-p (session)
   "Non-nil while SESSION's agent has not ended or failed.
@@ -914,10 +941,11 @@ ON CONFLICT (id) DO UPDATE SET backend = excluded.backend,
            (or (ordo-session-distilled session) "NULL"))))
 
 (defun ordo-session--save-safely (session)
-  "Save SESSION, reporting a failure instead of signalling it.
+  "Save SESSION unless it is blank, reporting a failure instead of signalling it.
 A full disk must not break the session itself."
   (condition-case err
-      (ordo-session-save session)
+      (unless (ordo-session-blank-p session)
+        (ordo-session-save session))
     (error (message "ordo-session: could not save %s: %s"
                     (ordo-session-id session) (error-message-string err)))))
 
@@ -940,11 +968,13 @@ this; its title line would otherwise be stale."
   "Rename SESSION to TITLE, in its row, its transcript and its viewers.
 Returns TITLE.  Both the stored row and the transcript's first line
 carry the title, so both are written here; a session loaded from
-storage is appended to, and so has that line rewritten in place."
+storage is appended to, and so has that line rewritten in place.  A
+blank session is not saved; its first prompt saves it with the title."
   (unless (equal title (ordo-session-title session))
     (setf (ordo-session-title session) title)
     (ordo-session--retitle-transcript session)
-    (ordo-session-save session)
+    (unless (ordo-session-blank-p session)
+      (ordo-session-save session))
     (ordo-session-info-changed session))
   title)
 
@@ -1001,6 +1031,12 @@ A prompt that is blank, or nothing but markers, gives nil."
              return (ordo-session--name-cut
                      (replace-regexp-in-string "[[:space:]]+" " " cleaned)))))
 
+(defun ordo-session--bare-command-p (session entry)
+  "Return non-nil when ENTRY of SESSION is a slash command and no more."
+  (when-let* ((text (plist-get entry :text))
+              (name (ordo-session-command session text)))
+    (equal (string-trim text) (concat "/" name))))
+
 (defun ordo-session--name-from-prompt (session event entry)
   "Hook function: name SESSION after its first prompt, when nothing else has.
 The title starts as the project directory's name and stays that until an
@@ -1009,7 +1045,8 @@ nothing names is called after its directory, so every session of one
 project shares a name and the pane says nothing.  This takes the prompt
 instead.  Three things leave the title alone: a title that is not the
 directory's name, which is already someone's choice, the agent's or the
-person's; a prompt ordo sent itself, which is not the person speaking;
+person's; a prompt ordo sent itself, which is not the person speaking,
+and a slash command with no argument, which says nothing about the work;
 and any prompt but the session's first, so the name is chosen once and a
 later prompt never replaces it.  EVENT is the session event and ENTRY the
 entry it carries."
@@ -1019,8 +1056,11 @@ entry it carries."
              ;; A `starting' session's user entries are its replay, whose
              ;; transcript already carries whatever name it has.
              (not (eq (ordo-session-status session) 'starting))
-             (eq 1 (cl-count 'user (ordo-session-entries session)
-                             :key (lambda (e) (plist-get e :type)))))
+             (not (ordo-session--bare-command-p session entry))
+             (eq 1 (cl-count-if (lambda (e)
+                                  (and (eq (plist-get e :type) 'user)
+                                       (not (ordo-session--bare-command-p session e))))
+                                (ordo-session-entries session))))
     (when (equal (ordo-session-title session)
                  (file-name-nondirectory
                   (directory-file-name (ordo-session-project session))))
@@ -1124,8 +1164,10 @@ A finished session then costs what one `ordo-session-load-stored'
 registers does, and has that shape: stale, nothing appended, no entries.
 Opening it reads the transcript, and a resume rebuilds the entries.  A
 save that fails keeps them, so nothing is dropped that is not on disk.
-A request still pending is marked cancelled first: its entry is going."
-  (when (ordo-session-entries session)
+A request still pending is marked cancelled first: its entry is going.
+A blank session is not saved, so it keeps its entries."
+  (when (and (ordo-session-entries session)
+             (not (ordo-session-blank-p session)))
     (ordo-session-drop-requests session 'cancelled 'cancelled)
     (condition-case err
         (progn
