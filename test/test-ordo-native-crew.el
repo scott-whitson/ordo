@@ -215,5 +215,61 @@ Role \"dev\" has the brief \"Dev brief text.\" and the protocol is
       (should (ordo-native-backend-p
                (ordo-session-backend (ordo-crew-member-session "dev@my-app" root)))))))
 
+(ert-deftest anc-a-native-lead-session-has-the-leads-four-crew-tools ()
+  "R11 on the native backend: the tool list, and a call the list left out."
+  (anc-with (root server
+              ;; A slot's directory is a git worktree of its own.
+              ((slot (let* ((d (expand-file-name "../wt-1/" root))
+                            (default-directory d))
+                       (make-directory d t)
+                       (call-process "git" nil nil nil "init" "-q")
+                       d))
+               (ordo-crew-profiles
+                `(("p" :root ,root
+                   :pool (:size 1 :directory ,(expand-file-name "../wt-%d/" root)))))
+               (ordo-crew--leads (make-hash-table :test #'equal))
+               (ordo-crew--pools nil)
+               (ordo-session-default-backend "fake")
+               (ordo-session-project-backends nil))
+              `(:replies
+                (,(anc-calls '("c1" "crew_create" (:title "Add it" :brief "Done when x."
+                                                   :owner "pool" :kind "build" :ref "PRL-9"))
+                             '("c2" "crew_claim" (:id "any"))
+                             '("c3" "crew_create" (:title "Ask" :brief "b" :owner "human")))
+                 ((:text "filed") (:finish "stop")))))
+    (ignore slot)
+    ;; A lead session names no model, so the provider's own list gives one.
+    (let* ((ordo-session-providers
+            (list (list "fake" :url (fake-openai-url server) :models '("m1"))))
+           (s (ordo-crew-lead "p")))
+      (unwind-protect
+          (let* ((bodies (anc-requests-until server 2))
+                 (first (car bodies))
+                 (results (anc-results (nth 1 bodies))))
+            (anc-idle s)
+            (should (ordo-native-backend-p (ordo-session-backend s)))
+            (should-not (ordo-session-mcp-servers s))
+            (should-not (ordo-crew--member-sessions root))
+            (should (string-match-p "ONE ITEM PER UNIT" (car (anc-user-texts first))))
+            (should (equal (mapcar (lambda (d) (plist-get (plist-get d :function) :name))
+                                   (plist-get first :tools))
+                           '("read" "write" "edit" "shell" "grep" "find"
+                             "web_fetch" "web_search" "history" "delegate"
+                             "crew_list" "crew_show" "crew_create" "crew_note")))
+            (should (string-match-p "crew_claim is refused: a lead session has only"
+                                    (cdr (assoc "c2" results))))
+            (should (string-match-p "A lead session creates items for `pool` only"
+                                    (cdr (assoc "c3" results))))
+            (let* ((items (ordo-crew-queue-list root))
+                   (item (car items)))
+              (should (= (length items) 1))
+              (should (equal (plist-get item :id)
+                             (alist-get 'id (json-parse-string (cdr (assoc "c1" results))
+                                                               :object-type 'alist))))
+              (should (ordo-crew-waiting-pool-item-p item))
+              (should (equal (plist-get item :from) "lead"))
+              (should (equal (plist-get item :ref) "PRL-9"))))
+        (ordo-session-end s)))))
+
 (provide 'test-ordo-native-crew)
 ;;; test-ordo-native-crew.el ends here

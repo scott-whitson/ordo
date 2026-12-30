@@ -41,6 +41,16 @@ Nil means nobody is told; items still wait in the queue.")
   "Function called with ROOT that returns the names allowed as owners.
 Nil accepts any name.")
 
+(defvar ordo-crew-rpc-kinds-function nil
+  "Function called with ROOT that returns the names of its pool's kinds.
+It returns nil for a crew with no pool.  Nil means no crew has a pool.")
+
+(defvar ordo-crew-rpc-own-item-function nil
+  "Function called with ACTOR and ROOT that returns the item ACTOR is held to.
+It returns the item's id for a pool slot's running session, and nil for
+anybody else.  Nil means no session is held to one item.  See
+`ordo-crew--rpc-check-own-item'.")
+
 (defvar ordo-crew-rpc-closed-function nil
   "Function called with ACTOR, ROOT and ID after ACTOR closes or hands off ID.
 Nil does nothing.  The session side records what the item cost and gives
@@ -96,11 +106,12 @@ back to their owner 5 or more times, one 11 times (2026-11-02).  Only
 the queue counts, not the archive, and only work with a branch.")
 
 
-(defun ordo-crew--returns (root to branch)
+(defun ordo-crew--returns (root to branch &optional kind)
   "How often TO has held BRANCH in ROOT's queue since the human decided on it.
 Each item TO owned on BRANCH counts once, by when it was created; a
 decision on any item on BRANCH starts the count again from the next
-minute."
+minute.  With KIND, count the items of that kind on BRANCH instead and
+ignore TO: a pool item's owner changes with every assignment."
   (let* ((items (seq-filter (lambda (item) (equal (plist-get item :branch) branch))
                             (ordo-crew-queue-list root)))
          (decided (car (sort (delq nil (mapcan
@@ -112,7 +123,9 @@ minute."
                                         items))
                              (lambda (a b) (time-less-p b a))))))
     (seq-count (lambda (item)
-                 (and (equal (plist-get item :owner) to)
+                 (and (if kind
+                          (equal (plist-get item :kind) kind)
+                        (equal (plist-get item :owner) to))
                       (let ((created (ordo-crew--line-time
                                       (or (car (plist-get item :log)) ""))))
                         (or (null decided)
@@ -122,23 +135,27 @@ minute."
                             (and created (time-less-p decided created))))))
                items)))
 
-(defun ordo-crew--rpc-check-returns (root id to branch)
+(defun ordo-crew--rpc-check-returns (root id to branch &optional kind)
   "Fail when handing ID in ROOT to TO would pass `ordo-crew-max-returns'.
 BRANCH is the hand-off's branch, or nil for the item's own.  A hand-off
-to the human is never checked: that is where a loop should go."
-  (when (and ordo-crew-max-returns (not (equal to "human")))
+to the human is never checked: that is where a loop should go.  KIND is
+the hand-off's kind when TO is `pool'.  For the pool the `fix' items of
+the branch are counted, so only a hand-off with kind `fix' is checked."
+  (when (and ordo-crew-max-returns (not (equal to "human"))
+             (or (not (equal to "pool")) (equal kind "fix")))
     (let ((branch (if (ordo-crew--blank-p branch)
                       (plist-get (ordo-crew-queue-get root id) :branch)
                     branch)))
       (unless (ordo-crew--blank-p branch)
-        (let ((held (ordo-crew--returns root to branch)))
+        (let* ((pool (equal to "pool"))
+               (held (ordo-crew--returns root to branch (and pool kind))))
           (when (> held ordo-crew-max-returns)
             (ordo-crew--fail
              "Hand-off refused: %s has already had branch %s %d times since the human last \
 decided on it (limit %d), so this work is going round in a loop.  Nothing was handed off.  \
 Park item %s on the human with crew_park instead: say what keeps failing, and end the \
 question with its options"
-             to branch held ordo-crew-max-returns id)))))))
+             (if pool "a fix worker" to) branch held ordo-crew-max-returns id)))))))
 
 (defun ordo-crew--nudge-body (id body)
   "Return BODY for item ID, cut at `ordo-crew-nudge-max-chars'.
@@ -180,6 +197,7 @@ and has to be before it is worked."
     (state . ,(plist-get item :state))
     (owner . ,(plist-get item :owner))
     (from . ,(plist-get item :from))
+    (kind . ,(plist-get item :kind))
     (parent . ,(plist-get item :parent))
     (evidence . ,(plist-get item :evidence))
     (ref . ,(plist-get item :ref))
@@ -191,17 +209,30 @@ and has to be before it is worked."
     (brief . ,(plist-get item :brief))
     (log . ,(vconcat (plist-get item :log)))))
 
-(defun ordo-crew--open-summaries (items)
-  "Return the open ITEMS as a vector of summaries, without brief or log.
+(defun ordo-crew--summaries (items)
+  "Return ITEMS as a vector of summaries, without brief or log.
 Every item ever, with its log, ran to megabytes and broke the reply
 \(2026-10-12); `show' still returns the whole item."
   (vconcat
    (mapcar (lambda (item)
              (seq-remove (lambda (pair) (memq (car pair) '(brief log evidence)))
                          (ordo-crew--item-json item)))
-           (seq-filter (lambda (item)
-                         (member (plist-get item :state) ordo-crew--open-states))
-                       items))))
+           items)))
+
+(defun ordo-crew--open-summaries (items)
+  "Return the open ITEMS as a vector of summaries; see `ordo-crew--summaries'."
+  (ordo-crew--summaries
+   (seq-filter (lambda (item)
+                 (member (plist-get item :state) ordo-crew--open-states))
+               items)))
+
+(defun ordo-crew--ref-summaries (root ref)
+  "Return every item in ROOT's queue file that carries REF, open or closed.
+The summaries are those of `ordo-crew--summaries'.  An item the archive
+has moved out of the queue file is not returned."
+  (ordo-crew--summaries
+   (seq-filter (lambda (item) (equal (plist-get item :ref) ref))
+               (ordo-crew-queue-list root))))
 
 (defun ordo-crew--rpc-arg (args key &optional required)
   "Return KEY from ARGS, failing when REQUIRED and blank."
@@ -210,13 +241,63 @@ Every item ever, with its log, ran to megabytes and broke the reply
       (ordo-crew--fail "Missing argument: %s" key))
     value))
 
-(defun ordo-crew--rpc-check-member (root name)
-  "Fail unless NAME may own items in ROOT."
-  (when ordo-crew-rpc-members-function
-    (let ((members (funcall ordo-crew-rpc-members-function root)))
-      (unless (member name members)
-        (ordo-crew--fail "%s is not a member of this crew (members: %s)"
-                                name (string-join members ", "))))))
+(defun ordo-crew--rpc-check-member (root name &optional kind)
+  "Fail unless NAME may be given an item of KIND in ROOT.
+NAME is the owner of a create or the recipient of a hand-off, and KIND
+is the call's `kind' argument.  `pool' needs a kind that the crew
+declares, and the refusal lists the declared kinds.  A kind is refused
+for any other name.  In a crew with a pool a slot's name is refused,
+because only `ordo-crew-queue-assign' gives an item to a slot.  Any
+other name must be a member of the crew.  The caller writes nothing
+after a failure."
+  (let ((kinds (and ordo-crew-rpc-kinds-function
+                    (funcall ordo-crew-rpc-kinds-function root))))
+    (cond
+     ((and kinds (ordo-crew-slot-name-p name))
+      (ordo-crew--fail
+       "%s is a pool worker, and only ordo gives an item to a worker: use pool with a kind \
+\(kinds: %s).  Nothing was written"
+       name (string-join kinds ", ")))
+     ((equal name "pool")
+      (cond
+       ((null kinds)
+        (ordo-crew--fail "This crew has no pool, so pool cannot be given an item.  \
+Nothing was written"))
+       ((not (member kind kinds))
+        (ordo-crew--fail
+         "An item for pool needs a `kind` that this crew declares (kinds: %s); %s.  \
+Nothing was written"
+         (string-join kinds ", ")
+         (if (ordo-crew--blank-p kind) "this call gave none"
+           (format "%s is not one of them" kind))))))
+     ((not (ordo-crew--blank-p kind))
+      (ordo-crew--fail
+       "`kind` is only for an item given to pool, and this one is for %s.  Leave `kind` \
+out, or use pool with a kind.  Nothing was written"
+       name))
+     (ordo-crew-rpc-members-function
+      (let ((members (funcall ordo-crew-rpc-members-function root)))
+        (unless (member name members)
+          (ordo-crew--fail "%s is not a member of this crew (members: %s)"
+                           name
+                           (string-join
+                            (if kinds
+                                (append (seq-remove #'ordo-crew-slot-name-p members)
+                                        '("pool"))
+                              members)
+                            ", "))))))))
+
+(defun ordo-crew--rpc-check-lead-owner (actor owner)
+  "Fail when ACTOR is a lead session and OWNER is not `pool'.
+A lead files work for the pool only.  It asks the human in its chat, so
+it has no use for an item owned by `human', and a named member takes
+work from the crew's other members.  Called after
+`ordo-crew--rpc-check-member', whose refusal of a slot's name says more."
+  (when (and (equal actor ordo-crew-lead-actor) (not (equal owner "pool")))
+    (ordo-crew--fail
+     "A lead session creates items for `pool` only, with a `kind`, and this one is for \
+%s.  Ask the human in the chat when you need a decision.  Nothing was written"
+     owner)))
 
 (defun ordo-crew--rpc-check-ref (root ref parent allow)
   "Fail when an open item in ROOT already carries REF.
@@ -235,12 +316,40 @@ on 2026-09-28."
 Hand off or add to that one, or pass allow_duplicate_ref if this really is separate work"
        (plist-get open :id) (plist-get open :state) (plist-get open :owner) ref))))
 
+(defun ordo-crew--rpc-check-own-item (actor root verb id)
+  "Fail when ACTOR's session works one item and VERB would write on another, ID.
+A pool slot's session works the item it was started for.  A claim, a
+done, a hand-off, a park, a checkpoint or a note on any other item is
+refused, even when the slot owns that item, so a session cannot go on
+to a second item.  Reads are never refused.  The caller writes nothing
+after a failure."
+  (when-let* (((member verb '("claim" "done" "handoff" "park" "checkpoint" "note")))
+              (own (ordo-crew--rpc-call ordo-crew-rpc-own-item-function actor root))
+              ((not (equal id own))))
+    (ordo-crew--fail
+     "crew_%s on %s is refused: this session works item %s and no other.  An item \
+you own starts in a new session when this one ends.  Nothing was written"
+     verb (if (ordo-crew--blank-p id) "no item" id) own)))
+
+(defun ordo-crew--rpc-slot-p (root name)
+  "Non-nil when NAME is a pool slot of ROOT's crew.
+It has a slot's name and the crew has a pool."
+  (and (ordo-crew-slot-name-p name)
+       ordo-crew-rpc-kinds-function
+       (funcall ordo-crew-rpc-kinds-function root)
+       t))
+
 (defun ordo-crew--rpc-notify (member root text &optional urgent id)
-  "Tell MEMBER of ROOT's crew TEXT, unless MEMBER is the human.
-URGENT non-nil asks for the text to be steered into a running turn.  ID,
-when non-nil, is the item MEMBER is expected to act on; see
-`ordo-crew-rpc-expect-function'."
-  (when (and ordo-crew-rpc-notify-function (not (equal member "human")))
+  "Tell MEMBER of ROOT's crew TEXT, unless MEMBER is the human, the pool or a slot.
+No session is named `pool', so a waiting pool item has nobody to tell.
+A slot is never told by name: what its worker has to know is written on
+the item, and the session that works the item is given it from there;
+see `ordo-crew--slot-tell'.  URGENT non-nil asks for the text to be steered
+into a running turn.  ID, when non-nil, is the item MEMBER is expected
+to act on; see `ordo-crew-rpc-expect-function'."
+  (when (and ordo-crew-rpc-notify-function
+             (not (member member '("human" "pool")))
+             (not (ordo-crew--rpc-slot-p root member)))
     (when id
       (ordo-crew--rpc-call ordo-crew-rpc-expect-function member root id))
     (condition-case nil
@@ -250,18 +359,25 @@ when non-nil, is the item MEMBER is expected to act on; see
       (error nil))))
 
 (defun ordo-crew--rpc-dispatch (actor root verb args)
-  "Run VERB with ARGS in ROOT's queue on behalf of ACTOR."
+  "Run VERB with ARGS in ROOT's queue on behalf of ACTOR.
+A write by a pool slot's session on an item other than its own is
+refused first; see `ordo-crew--rpc-check-own-item'."
   (let ((arg (lambda (key &optional required) (ordo-crew--rpc-arg args key required))))
+    (ordo-crew--rpc-check-own-item actor root verb (funcall arg 'id))
     (pcase verb
       ("mine"(ordo-crew--open-summaries (ordo-crew-queue-list root actor)))
-      ("list" (ordo-crew--open-summaries (ordo-crew-queue-list root)))
+      ("list" (let ((ref (funcall arg 'ref)))
+                (if (ordo-crew--blank-p ref)
+                    (ordo-crew--open-summaries (ordo-crew-queue-list root))
+                  (ordo-crew--ref-summaries root ref))))
       ("show" (ordo-crew--item-json (ordo-crew-queue-get root (funcall arg 'id t))))
       ("create"
        (let ((owner (funcall arg 'owner t)) (title (funcall arg 'title t))
-             (request (funcall arg 'request_id)))
+             (request (funcall arg 'request_id)) (kind (funcall arg 'kind)))
          (if-let* ((old (ordo-crew-queue-find-request root actor request)))
              `((id . ,old) (duplicate . t))
-           (ordo-crew--rpc-check-member root owner)
+           (ordo-crew--rpc-check-member root owner kind)
+           (ordo-crew--rpc-check-lead-owner actor owner)
            (ordo-crew--rpc-check-ref root (funcall arg 'ref) (funcall arg 'parent)
                                             (eq (funcall arg 'allow_duplicate_ref) t))
            (let ((id (ordo-crew-queue-create root actor :title title :owner owner
@@ -271,7 +387,8 @@ when non-nil, is the item MEMBER is expected to act on; see
                                                     :parent (funcall arg 'parent)
                                                     :status (funcall arg 'status)
                                                     :branch (funcall arg 'branch)
-                                                    :request request)))
+                                                    :request request
+                                                    :kind kind)))
              (ordo-crew--rpc-notify owner root (ordo-crew--nudge-text root id)
                                            (eq (funcall arg 'urgent) t) id)
              `((id . ,id))))))
@@ -279,21 +396,23 @@ when non-nil, is the item MEMBER is expected to act on; see
       ("note" (ordo-crew-queue-note root actor (funcall arg 'id t) (funcall arg 'text t))
               '((done . t)))
       ("handoff"
-       (let ((to (funcall arg 'to t)) (request (funcall arg 'request_id)))
+       (let ((to (funcall arg 'to t)) (request (funcall arg 'request_id))
+             (kind (funcall arg 'kind)))
          (if-let* ((old (ordo-crew-queue-find-request root actor request)))
              `((id . ,old) (duplicate . t))
-           (ordo-crew--rpc-check-member root to)
+           (ordo-crew--rpc-check-member root to kind)
            (ordo-crew--rpc-check-summary to (funcall arg 'summary t))
-           (ordo-crew--rpc-check-returns root (funcall arg 'id t) to (funcall arg 'branch))
+           (ordo-crew--rpc-check-returns root (funcall arg 'id t) to (funcall arg 'branch) kind)
            (let* ((new (ordo-crew-queue-handoff root actor (funcall arg 'id t) to
                                                        (funcall arg 'summary t) (funcall arg 'brief)
                                                        (funcall arg 'status) (funcall arg 'branch)
-                                                       request)))
+                                                       request kind)))
              (ordo-crew--rpc-notify to root (ordo-crew--nudge-text root new) nil new)
              (ordo-crew--rpc-call ordo-crew-rpc-closed-function actor root (funcall arg 'id t))
              `((id . ,new))))))
       ("checkpoint" (ordo-crew-queue-checkpoint root actor (funcall arg 'id t)
-                                                       (funcall arg 'text t))
+                                                       (funcall arg 'text t)
+                                                       (funcall arg 'branch))
                     '((done . t)))
       ("stage" (ordo-crew-queue-stage root actor (funcall arg 'id t) (funcall arg 'stage t)
                                              (funcall arg 'evidence t) (funcall arg 'status))
@@ -311,10 +430,13 @@ when non-nil, is the item MEMBER is expected to act on; see
          ;; cancelled it, and every owner of an item the cancel cascaded to.
          (dolist (lost (cons (cons id owner) cascaded))
            (unless (equal (cdr lost) actor)
-             (ordo-crew--rpc-notify
-              (cdr lost) root
-              (format "Crew item %s was canceled by %s. Stop work on it." (car lost) actor)
-              t)))
+             (let ((text (format "Crew item %s was canceled by %s. Stop work on it."
+                                 (car lost) actor)))
+               ;; A slot is not told by name.  The cancel is written on its
+               ;; item, and reaches the session that works that item.
+               (if (ordo-crew--rpc-slot-p root (cdr lost))
+                   (ordo-crew-queue-record-pool root (car lost) nil text)
+                 (ordo-crew--rpc-notify (cdr lost) root text t)))))
          (when (equal owner actor)
            (ordo-crew--rpc-call ordo-crew-rpc-closed-function actor root id))
          `((done . t) (canceled_children . ,(vconcat (mapcar #'car cascaded))))))
@@ -336,17 +458,25 @@ when non-nil, is the item MEMBER is expected to act on; see
 whether it succeeded, e.g. 'Built and gated, merged to main; live check not reached.'"))
         (branch '(:type "string" :description "The git branch this work is on, if any."))
         (request '(:type "string" :description "Optional id for this call; repeating it \
-returns the existing item instead of creating another.")))
+returns the existing item instead of creating another."))
+        (kind '(:type "string" :description "The kind of job, such as `build`, `review` or \
+`fix`. Required when the item goes to `pool`, and refused otherwise. A kind the crew does \
+not declare is refused, and the refusal lists the declared kinds.")))
     (list
      (ordo-crew--mcp-tool "crew_mine" "List your OPEN crew items (pending, active, parked), \
 without brief or log; crew_show gives the whole item.")
      (ordo-crew--mcp-tool "crew_list" "List every OPEN crew item in this project, without \
-brief or log; crew_show gives the whole item.")
+brief or log; crew_show gives the whole item. With `ref`, list every item that carries that \
+ref instead, open or closed, each with its state."
+                         '(:ref (:type "string" :description "Optional ref of a unit of \
+work, such as a ticket key. Closed items are listed too, until the archive removes them.")))
      (ordo-crew--mcp-tool "crew_show" "Show one crew item: brief, properties and log."
                          `(:id ,s) '("id"))
      (ordo-crew--mcp-tool
-      "crew_create" "Create a crew item for a crew member, or for `human`."
-      `(:title ,s :brief ,s :owner ,s :evidence ,s :ref ,s :status ,status :branch ,branch
+      "crew_create" "Create a crew item for a crew member, or for `human`. In a crew with \
+a pool, create it for `pool` with a `kind`; a worker's name such as w-2 is refused."
+      `(:title ,s :brief ,s :owner ,s :kind ,kind :evidence ,s :ref ,s :status ,status
+               :branch ,branch
                :parent (:type "string" :description "Optional id of the item this work \
 belongs to, which must be one you own or created; cancelling that item cancels this one too.")
                :request_id ,request
@@ -363,14 +493,17 @@ PENDING, so claim it again then."
                          `(:id ,s) '("id"))
      (ordo-crew--mcp-tool "crew_note" "Append a line to an item's log."
                          `(:id ,s :text ,s) '("id" "text"))
-     (ordo-crew--mcp-tool "crew_handoff" "Close your item as HANDED and open a new item for `to`."
-                         `(:id ,s :to ,s :summary ,s :brief ,s :status ,status :branch ,branch
-                               :request_id ,request)
+     (ordo-crew--mcp-tool "crew_handoff" "Close your item as HANDED and open a new item for \
+`to`. In a crew with a pool, hand off to `pool` with a `kind`; a worker's name such as w-2 \
+is refused."
+                         `(:id ,s :to ,s :kind ,kind :summary ,s :brief ,s :status ,status
+                               :branch ,branch :request_id ,request)
                          '("id" "to" "summary"))
      (ordo-crew--mcp-tool "crew_checkpoint" "Record where your item stands, as one line: the \
 phase reached and what is next. Replaces the last checkpoint. If your session restarts, you \
-resume from it, so set one at each task boundary."
-                         `(:id ,s :text ,s) '("id" "text"))
+resume from it, so set one at each task boundary. Pass `branch` once your work has a \
+branch, so the item records it."
+                         `(:id ,s :text ,s :branch ,branch) '("id" "text"))
      (ordo-crew--mcp-tool "crew_stage" "Record that your item's work has reached a stage the \
 crew tracks after it closes, such as `deployed` or `live-checked`, with the evidence. Works \
 on a closed item."
@@ -392,6 +525,33 @@ not descend from the item's base."
                                :branch ,branch)
                          '("id" "reason"))))
   "The crew's MCP tools, as `json-serialize' plists.")
+
+(defconst ordo-crew-lead-tools '("crew_list" "crew_show" "crew_create" "crew_note")
+  "The crew tools a lead session has; see `ordo-crew-lead'.
+A lead files work for the pool and reads the queue.  It cannot claim,
+close, park or hand off an item.")
+
+(defun ordo-crew--mcp-tools-for (actor)
+  "Return the tools of `ordo-crew--mcp-tools' that ACTOR is offered.
+The actor `ordo-crew-lead-actor' gets `ordo-crew-lead-tools', and any
+other actor gets every tool.  The native backend builds its tool
+definitions from this list as well (ordo-native-tools.el)."
+  (if (equal actor ordo-crew-lead-actor)
+      (seq-filter (lambda (tool) (member (plist-get tool :name) ordo-crew-lead-tools))
+                  ordo-crew--mcp-tools)
+    ordo-crew--mcp-tools))
+
+(defun ordo-crew--mcp-check-lead (actor name)
+  "Fail when ACTOR is a lead session and tool NAME is not one of its tools.
+A lead may call only `ordo-crew-lead-tools'.  Its create is checked by
+`ordo-crew--rpc-check-lead-owner' and its note by `ordo-crew-queue-note'.
+The caller writes nothing after a failure."
+  (when (and (equal actor ordo-crew-lead-actor)
+             (not (member name ordo-crew-lead-tools)))
+    (ordo-crew--fail
+     "%s is refused: a lead session has only %s.  A lead cannot claim, close, park or \
+hand off an item.  Nothing was written"
+     name (string-join ordo-crew-lead-tools ", "))))
 
 (defun ordo-crew--mcp-args (name arguments)
   "ARGUMENTS for tool NAME, with keys its schema lacks dropped.
@@ -421,6 +581,7 @@ A failure is an `isError' result, which the agent reads, not a protocol error."
                   (ordo-crew--fail "No valid project: CREW_PROJECT is %S" root))
                 (let* ((args (ordo-crew--mcp-args name (alist-get 'arguments params)))
                        (id (alist-get 'id args)))
+                  (ordo-crew--mcp-check-lead actor name)
                   (ordo-crew--rpc-call ordo-crew-rpc-heard-function actor root
                                       (and (stringp id) (not (string-empty-p id)) id))
                   (cons nil (json-encode (ordo-crew--rpc-dispatch
@@ -466,7 +627,7 @@ its environment, never from the message."
                  (when (and (stringp actor) (not (string-empty-p actor))
                             (stringp project) (file-directory-p project))
                    (ordo-crew--rpc-call ordo-crew-rpc-heard-function actor project nil))
-                 (reply :result (list :tools (vconcat ordo-crew--mcp-tools))))
+                 (reply :result (list :tools (vconcat (ordo-crew--mcp-tools-for actor)))))
                 ("tools/call" (reply :result (ordo-crew--mcp-call actor project params)))
                 (method (reply :error (fail -32601 (format "Method not found: %s" method)))))
             (error (reply :error (fail -32603 (error-message-string err)))))))))))

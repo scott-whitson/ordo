@@ -1073,4 +1073,101 @@ part-way through leaves the old queue whole."
       (should (= (length warnings) 1))
       (should (string-match-p (regexp-quote (file-name-nondirectory copy)) (car warnings))))))
 
+;;;; Pool items
+
+(ert-deftest crew-queue-kind-survives-a-write-and-a-read ()
+  (crew-test--with-project root
+    (let* ((id (ordo-crew-queue-create root "lead" :title "Build it" :owner "pool"
+                                       :kind "build" :ref "T-1"))
+           (item (ordo-crew-queue-get root id))
+           (plain (ordo-crew-queue-get
+                   root (ordo-crew-queue-create root "human" :title "T" :owner "owner@x"))))
+      (should (equal (plist-get item :kind) "build"))
+      (should (equal (plist-get item :owner) "pool"))
+      (should (ordo-crew-pool-item-p item))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get (car (ordo-crew-queue-list root "pool")) :kind) "build"))
+      (should-not (plist-get plain :kind))
+      (should-not (ordo-crew-pool-item-p plain))
+      (should-not (ordo-crew-waiting-pool-item-p plain)))))
+
+(ert-deftest crew-queue-kind-and-the-owner-pool-come-together ()
+  (crew-test--with-project root
+    (should-error (ordo-crew-queue-create root "human" :title "T" :owner "pool")
+                  :type 'ordo-crew-error)
+    (should-error (ordo-crew-queue-create root "human" :title "T" :owner "owner@x"
+                                          :kind "build")
+                  :type 'ordo-crew-error)
+    (should-error (ordo-crew-queue-create root "human" :title "T" :owner "w-1@my-app"
+                                          :kind "build")
+                  :type 'ordo-crew-error)
+    (should-not (ordo-crew-queue-list root))))
+
+(ert-deftest crew-queue-assign-moves-a-waiting-item-to-a-slot ()
+  (crew-test--with-project root
+    (let* ((seen nil)
+           (id (ordo-crew-queue-create root "lead" :title "T" :owner "pool" :kind "review"))
+           (ordo-crew-changed-hook (list (lambda (_r i v) (push (list i v) seen)))))
+      (ordo-crew-queue-assign root id "w-2@my-app")
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :owner) "w-2@my-app"))
+        (should (equal (plist-get item :state) "PENDING"))
+        (should (equal (plist-get item :kind) "review"))
+        (should (ordo-crew-pool-item-p item))
+        (should-not (ordo-crew-waiting-pool-item-p item))
+        (should (string-match-p "assigned to w-2@my-app" (car (last (plist-get item :log))))))
+      (should (equal seen (list (list id 'assign))))
+      ;; A second assignment finds the item already taken.
+      (should-error (ordo-crew-queue-assign root id "w-1@my-app") :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root id) :owner) "w-2@my-app")))))
+
+(ert-deftest crew-queue-assign-refuses-what-is-not-waiting ()
+  (crew-test--with-project root
+    (let ((active (ordo-crew-queue-create root "lead" :title "A" :owner "pool" :kind "build"))
+          (plain (ordo-crew-queue-create root "human" :title "B" :owner "owner@x"))
+          (waiting (ordo-crew-queue-create root "lead" :title "C" :owner "pool" :kind "build")))
+      ;; An ACTIVE pool item: a slot claimed it.
+      (ordo-crew-queue-assign root active "w-1@my-app")
+      (ordo-crew-queue-claim root "w-1@my-app" active)
+      (should-error (ordo-crew-queue-assign root active "w-2@my-app") :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root active) :owner) "w-1@my-app"))
+      ;; An item with no kind, owned by a member.
+      (should-error (ordo-crew-queue-assign root plain "w-2@my-app") :type 'ordo-crew-error)
+      (should (equal (plist-get (ordo-crew-queue-get root plain) :owner) "owner@x"))
+      ;; Only a slot's name can be given a pool item: a named member and
+      ;; the reserved names are refused.
+      (dolist (name '("owner@my-app" "check" "pool" "human" "gate" "lead" ""))
+        (should-error (ordo-crew-queue-assign root waiting name) :type 'ordo-crew-error))
+      (should (ordo-crew-waiting-pool-item-p (ordo-crew-queue-get root waiting))))))
+
+(ert-deftest crew-queue-handoff-to-pool-makes-a-waiting-item ()
+  (crew-test--with-project root
+    (let* ((sha (crew-test--repo root))
+           (id (ordo-crew-queue-create root "lead" :title "T" :owner "pool" :kind "build"
+                                       :ref "T-9"))
+           (_ (ordo-crew-queue-assign root id "w-1@my-app"))
+           (_ (ordo-crew-queue-claim root "w-1@my-app" id))
+           ;; The branch is on the source item, and the hand-off passes none.
+           (_ (ordo-crew-queue-set-branch root "w-1@my-app" id "crew/t-9"))
+           (new (ordo-crew-queue-handoff root "w-1@my-app" id "pool" "built" nil nil
+                                         nil nil "review"))
+           (item (ordo-crew-queue-get root new)))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get item :kind) "review"))
+      (should (equal (plist-get item :from) "w-1@my-app"))
+      (should (equal (plist-get item :ref) "T-9"))
+      (should (equal (plist-get item :branch) "crew/t-9"))
+      (should (plist-get item :base))
+      (should (equal (plist-get item :base) sha))
+      (should (equal (plist-get item :base-branch) "main"))
+      (should (equal (plist-get item :parent) id))
+      ;; Without a kind nothing is handed off.
+      (let* ((second (ordo-crew-queue-create root "lead" :title "U" :owner "pool"
+                                             :kind "build")))
+        (ordo-crew-queue-assign root second "w-1@my-app")
+        (ordo-crew-queue-claim root "w-1@my-app" second)
+        (should-error (ordo-crew-queue-handoff root "w-1@my-app" second "pool" "built")
+                      :type 'ordo-crew-error)
+        (should (equal (plist-get (ordo-crew-queue-get root second) :state) "ACTIVE"))))))
+
 ;;; ordo-crew-queue-test.el ends here

@@ -48,5 +48,41 @@
   (crew-test--git root "commit" "-q" "--allow-empty" "-m" "start")
   (crew-test--git-out root "rev-parse" "HEAD"))
 
+;;; The gate's check runner and :after-check recorder, for both crew suites
+
+(defun gate-test--sync-run (_unit dir argv run-dir)
+  "Run ARGV in DIR, waiting for it; return `process'.
+ARGV arrives already wrapped, as the systemd runner receives it, so a
+run that leaves no `exit' file fails here too."
+  (let ((default-directory dir))
+    (apply #'call-process (car argv) nil nil nil (cdr argv)))
+  'process)
+
+(defun gate-test--report-script (&optional exit)
+  "Write an :after-check script; return (SCRIPT . LOG), the file it records in.
+Each call adds the line \"VERDICT|RUN|BUNDLE|ITEMS\" to LOG.  RUN is
+\"run\" when the second argument is a directory and that argument in
+brackets otherwise.  ITEMS is `ORDO_GATE_ITEMS' with \"=\" for each tab
+and \",\" for each newline.  The script exits EXIT, or 0."
+  (let ((script (make-temp-file "gate-report" nil ".sh"))
+        (log (make-temp-file "gate-report-log")))
+    (with-temp-file script
+      (insert "[ -d \"$2\" ] && run=run || run=\"[$2]\"\n"
+              "printf '%s|%s|%s|%s\\n' \"$1\" \"$run\" \"$ORDO_GATE_BUNDLE\" "
+              "\"$(printf '%s' \"$ORDO_GATE_ITEMS\" | tr '\\t\\n' '=,')\" >> " log "\n"
+              (format "exit %d\n" (or exit 0))))
+    (cons script log)))
+
+(defun gate-test--reports (log)
+  "The lines the :after-check script wrote to LOG, sorted, once every report ended.
+Reports started in one tick run side by side, so their order in LOG is
+not fixed."
+  (while (seq-some (lambda (p) (string-prefix-p "ordo-gate-report" (process-name p)))
+                   (process-list))
+    (accept-process-output nil 0.05))
+  (with-temp-buffer
+    (insert-file-contents log)
+    (sort (split-string (buffer-string) "\n" t) #'string<)))
+
 (provide 'ordo-crew-test-git)
 ;;; ordo-crew-test-git.el ends here

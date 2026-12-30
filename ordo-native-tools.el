@@ -38,6 +38,7 @@
 (declare-function ordo-crew-session-identity "ordo-crew" (session))
 (declare-function ordo-crew--mcp-call "ordo-crew-rpc" (actor root params))
 (declare-function ordo-crew--rpc-call "ordo-crew-rpc" (function &rest args))
+(declare-function ordo-crew--mcp-tools-for "ordo-crew-rpc" (actor))
 (declare-function ordo-native-delegate "ordo-native-delegate" (session args limit done))
 (declare-function ordo-native-history "ordo-native" (session args limit))
 (defvar ordo-crew--mcp-tools)
@@ -79,8 +80,8 @@ the tools of its MCP servers come last.  A session started as another
 session's delegate is offered the other nine: a child cannot delegate."
   (append
    (ordo-native-tools--offered session)
-   (and session (ordo-native-tools-crew-identity session)
-        (ordo-native-tools--crew-definitions))
+   (when-let* ((identity (and session (ordo-native-tools-crew-identity session))))
+     (ordo-native-tools--crew-definitions (car identity)))
    (and session (ordo-native-mcp-definitions session))))
 
 (defconst ordo-native-tools-mcp-prefix "mcp__"
@@ -445,10 +446,13 @@ sends can change it."
        (featurep 'ordo-crew-rpc)
        (ordo-crew-session-identity session)))
 
-(defun ordo-native-tools--crew-definitions ()
-  "Return the crew tools of `ordo-native-tools-crew-tools' as OpenAI definitions.
-Their descriptions and schemas are the crew MCP server's own."
-  (cl-loop for tool in ordo-crew--mcp-tools
+(defun ordo-native-tools--crew-definitions (actor)
+  "Return the crew tools ACTOR is offered as OpenAI definitions.
+They are the tools of `ordo-native-tools-crew-tools' that the crew's MCP
+server lists to ACTOR, so a lead session is offered the lead's four; see
+`ordo-crew--mcp-tools-for'.  Their descriptions and schemas are the crew
+MCP server's own."
+  (cl-loop for tool in (ordo-crew--mcp-tools-for actor)
            when (member (plist-get tool :name) ordo-native-tools-crew-tools)
            collect (list :type "function"
                          :function (list :name (plist-get tool :name)

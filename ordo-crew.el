@@ -102,9 +102,37 @@ reaches about items, see `ordo-crew-gate--report'; :after-merge, an argv
 run after a landing; :remote, the remote the gate pushes to (default
 \"origin\").  One profile per root
 sets :check; a second profile for the root may omit it and shares the
-gate, but two different :check values are refused."
+gate, but two different :check values are refused.
+
+:pool, a plist, gives the crew a pool of interchangeable worker slots.
+Its :size is the number of slots, and its :directory is a format string
+that takes the slot number and names one worktree per slot, such as
+\"~/wt/app-%d/\".  Each of those directories must be a git worktree of
+its own, and none may be the crew's root.  Its optional :claude-settings
+is as for a member.
+The slots are members named w-1 to w-N, so no entry in :members may have
+a name of that form.  A pool item names one of the crew's
+kinds, which are `ordo-crew-shipped-kinds' and the profile's :kinds, a list of
+\(NAME . PLIST) with :brief, :backend and :model.  A :kinds entry with
+a shipped kind's name overrides the keys it sets and keeps the others,
+and an entry with a new name adds a kind; see `ordo-crew-kinds'.  A kind
+may not have the name of a role in `ordo-crew-roles' or the name lead."
   :type '(alist :key-type string :value-type plist)
   :group 'ordo-crew)
+
+(defconst ordo-crew-shipped-kinds
+  (mapcar (lambda (kind)
+            (list (car kind)
+                  :brief (expand-file-name (format "crew/briefs/kinds/%s.md" (car kind))
+                                           ordo-crew--package-dir)
+                  :backend "claude"
+                  :model (cdr kind)))
+          '(("build" . "opus") ("review" . "sonnet") ("fix" . "opus") ("rules" . "sonnet")))
+  "The job kinds every pool takes, as (NAME . PLIST).
+PLIST has :brief, :backend and :model, as a role in `ordo-crew-roles'
+does.  Builds and fixes run on Opus and reviews on Sonnet because the
+Pearl crew ran its owners and checkers that way.  A profile changes or
+adds kinds with :kinds; see `ordo-crew-profiles'.")
 
 (defun ordo-crew--profiles-for-root (root)
   "Return every profile (NAME . PLIST) whose root is ROOT."
@@ -114,11 +142,128 @@ gate, but two different :check values are refused."
                     (equal (ordo-crew--normal-root r) root)))
                 ordo-crew-profiles)))
 
+(defun ordo-crew--pool (root)
+  "Return the :pool plist of the first profile for ROOT that has one, or nil."
+  (seq-some (lambda (profile) (plist-get (cdr profile) :pool))
+            (ordo-crew--profiles-for-root root)))
+
+(defun ordo-crew--merge-kinds (kinds)
+  "Return `ordo-crew-shipped-kinds' with the profile entries KINDS applied.
+An entry with a shipped name overrides the keys it sets; any other entry
+is added after the shipped kinds."
+  (let ((merged (mapcar #'copy-sequence ordo-crew-shipped-kinds)))
+    (dolist (kind kinds)
+      (if-let* ((cell (assoc (car kind) merged)))
+          (cl-loop for (key value) on (cdr kind) by #'cddr
+                   do (setcdr cell (plist-put (cdr cell) key value)))
+        (setq merged (append merged (list (copy-sequence kind))))))
+    merged))
+
+(defun ordo-crew-kinds (root)
+  "Return the job kinds ROOT's pool takes, as (NAME . PLIST), or nil.
+Nil means no profile for ROOT has a :pool.  The kinds are
+`ordo-crew-shipped-kinds' with the :kinds of every profile for ROOT
+applied in order; see `ordo-crew--merge-kinds'."
+  (when (ordo-crew--pool root)
+    (ordo-crew--merge-kinds
+     (mapcan (lambda (profile) (copy-sequence (plist-get (cdr profile) :kinds)))
+             (ordo-crew--profiles-for-root root)))))
+
+(defun ordo-crew-kind-names (root)
+  "Return the names of the kinds ROOT's pool takes, or nil without a pool."
+  (mapcar #'car (ordo-crew-kinds root)))
+
+(defun ordo-crew-kind (root name)
+  "Return the plist of kind NAME in ROOT's crew.
+An undeclared kind fails with the declared ones in the message."
+  (or (cdr (assoc name (ordo-crew-kinds root)))
+      (ordo-crew--fail "%s is not a kind of this crew (kinds: %s)"
+                       (if (ordo-crew--blank-p name) "(none)" name)
+                       (string-join (ordo-crew-kind-names root) ", "))))
+
+(defun ordo-crew--slot-specs (root)
+  "Return a member spec for each slot of ROOT's pool, or nil without a pool.
+Slot N is named w-N and works in the pool's :directory formatted with N.
+A spec has :name, :slot (the number), :directory and :claude-settings.
+It has no :role, :backend, :model or :brief: those come from the kind of
+the item a slot works."
+  (when-let* ((pool (ordo-crew--pool root))
+              (size (plist-get pool :size))
+              (directory (plist-get pool :directory))
+              ;; A malformed pool has no slots, so listing the members
+              ;; never signals; `ordo-crew--pool-refusal' reports it.
+              ((integerp size))
+              ((stringp directory)))
+    (cl-loop for n from 1 to size
+             collect (list :name (format "w-%d" n)
+                           :slot n
+                           :directory (format directory n)
+                           :claude-settings (plist-get pool :claude-settings)))))
+
+(defun ordo-crew--pool-refusal (root)
+  "Return why ROOT's pool cannot be used, or nil.
+Nil also when no profile for ROOT has a :pool.  The pool, its slots and
+its kinds belong to the root, so the member names and the kind briefs of
+every profile for ROOT are checked, whichever profile is being started.
+A kind may not have the name of a member role or of the lead actor: a
+slot's session is started with its kind as its role, and would take that
+role's settings.  Each slot directory must be a git worktree of its own
+and not the crew's root, because ordo checks branches out there.
+Checked before anything starts; see `ordo-crew-start-profile'."
+  (when-let* ((profiles (ordo-crew--profiles-for-root root))
+              (owner (seq-find (lambda (profile) (plist-get (cdr profile) :pool)) profiles)))
+    (let* ((name (car owner))
+           (pool (plist-get (cdr owner) :pool))
+           (size (plist-get pool :size))
+           (directory (plist-get pool :directory)))
+      (cond
+       ((not (and (integerp size) (> size 0)))
+        (format "Crew profile %s: :pool needs a :size of 1 or more" name))
+       ((not (stringp directory))
+        (format "Crew profile %s: :pool needs a :directory format string" name))
+       ((not (string-match-p "%d" directory))
+        (format "Crew profile %s: the :pool :directory %s must take the slot number \
+\(%%d), so that every slot has its own worktree" name directory))
+       ((seq-some
+         (lambda (profile)
+           (seq-some (lambda (spec)
+                       (and (ordo-crew-slot-name-p (ordo-crew--spec-name spec))
+                            (format "Crew profile %s: its root has a pool, so its member %s \
+cannot have a slot's name (w-1, w-2, ...); give it another :name"
+                                    (car profile) (ordo-crew--spec-name spec))))
+                     (plist-get (cdr profile) :members)))
+         profiles))
+       ((let ((roles (cons ordo-crew-lead-actor (mapcar #'car ordo-crew-roles))))
+          (when-let* ((kind (seq-find (lambda (kind) (member kind roles))
+                                      (ordo-crew-kind-names root))))
+            (format "Crew kind %s has the name of a member role (%s); give the kind \
+another name" kind (string-join roles ", ")))))
+       ((cl-loop for n from 1 to size
+                 for dir = (format directory n)
+                 unless (file-directory-p dir)
+                 return (format "Crew slot w-%d: no directory %s" n dir)))
+       ((cl-loop for (kind . spec) in (ordo-crew-kinds root)
+                 for brief = (plist-get spec :brief)
+                 unless (and (stringp brief) (not (ordo-crew--unreadable brief)))
+                 return (format "Crew kind %s has no readable brief%s"
+                                kind
+                                (if (stringp brief) (format " file at %s" brief) ""))))
+       ((cl-loop for n from 1 to size
+                 for dir = (format directory n)
+                 for top = (ordo-crew--git-out dir "rev-parse" "--show-toplevel")
+                 unless (and top (file-equal-p top dir))
+                 return (format "Crew slot w-%d: its directory %s is not a git worktree of \
+its own%s" n dir (if top (format ": it is inside the repository at %s" top) ""))
+                 when (file-equal-p dir root)
+                 return (format "Crew slot w-%d: its directory %s is the crew's root; give \
+each slot a worktree of its own" n dir)))))))
+
 (defun ordo-crew--gated-p (root)
   "Non-nil when any profile for ROOT has a non-nil :check."
   (seq-some (lambda (profile) (plist-get (cdr profile) :check))
             (ordo-crew--profiles-for-root root)))
 
+(declare-function ordo-session-backend-for "ordo-sessions")
 (declare-function ordo-crew-gate-config "ordo-crew-gate")
 (declare-function ordo-crew-gate-tick "ordo-crew-gate")
 (declare-function ordo-crew-gate--on-change "ordo-crew-gate")
@@ -198,12 +343,25 @@ entry stays, so the nudges it held go to the member's next session.")
 Nil for a session that is not a crew member's."
   (ordo-crew--get session :member))
 
+(defvar ordo-crew--leads (make-hash-table :test #'equal)
+  "Session id to crew root for each lead session; see `ordo-crew-lead'.
+A lead session is the human's own chat.  It has no entry in
+`ordo-crew--members', so the crew never counts, nudges, wakes, refreshes
+or ends it.  An `ended' event removes the session's entry.")
+
+(defun ordo-crew-lead-session-p (session)
+  "Return the crew root SESSION is a lead for, or nil."
+  (gethash (ordo-session-id session) ordo-crew--leads))
+
 (defun ordo-crew-session-identity (session)
   "Return (MEMBER . ROOT) for SESSION's crew member, or nil.
 They are what `ordo crew-mcp' gets as CREW_AGENT and CREW_PROJECT; a
-native member's crew tools act as them (see ordo-native-tools.el)."
-  (when-let* ((member (ordo-crew--get session :member)))
-    (cons member (ordo-crew--get session :root))))
+native member's crew tools act as them (see ordo-native-tools.el).  A
+lead session's MEMBER is `ordo-crew-lead-actor'."
+  (if-let* ((member (ordo-crew--get session :member)))
+      (cons member (ordo-crew--get session :root))
+    (when-let* ((root (ordo-crew-lead-session-p session)))
+      (cons ordo-crew-lead-actor root))))
 
 (defun ordo-crew--put (session key value)
   "Set KEY of the crew's state for SESSION to VALUE."
@@ -274,6 +432,13 @@ member whose agent cannot start would otherwise restart every minute.")
   "Alist of ((ROOT . MEMBER) . IDS): items a sleeping member is told about.
 They become its session's :expected when it wakes; see `ordo-crew--expect'.")
 
+(defvar ordo-crew--pools nil
+  "The roots whose pool takes work, as normal directory names.
+`ordo-crew-start-profile' adds a root that has a :pool and
+`ordo-crew-stop' removes it.  `ordo-crew--assign' starts a slot session
+only for a root listed here, so a stopped crew stays stopped.  In
+memory only, as `ordo-crew--sleepers' is.")
+
 (defun ordo-crew--asleep (member root)
   "Return MEMBER of ROOT's entry in `ordo-crew--sleepers', or nil."
   (let ((root (ordo-crew--normal-root root)))
@@ -292,13 +457,16 @@ They become its session's :expected when it wakes; see `ordo-crew--expect'.")
   "Return every name that may own items in ROOT's crew.
 A profiled crew's members come from every profile with that root -- a
 small profile is often a subset of a full one -- and any other crew's
-from `ordo-crew-roles'."
+from `ordo-crew-roles'.  The slots of a pool come after the named
+members; see `ordo-crew--slot-specs'."
   (cons "human"
         (if-let* ((profiles (ordo-crew--profiles-for-root root)))
             (delete-dups
              (mapcar (lambda (spec) (ordo-crew-member-name (ordo-crew--spec-name spec) root))
-                     (mapcan (lambda (profile) (copy-sequence (plist-get (cdr profile) :members)))
-                             profiles)))
+                     (append
+                      (mapcan (lambda (profile) (copy-sequence (plist-get (cdr profile) :members)))
+                              profiles)
+                      (ordo-crew--slot-specs root))))
           (mapcar (lambda (role) (ordo-crew-member-name (car role) root))
                   ordo-crew-roles))))
 
@@ -313,7 +481,8 @@ item can be checked against a member that has not started yet."
                             (and (equal (ordo-crew-member-name (ordo-crew--spec-name spec) root)
                                         member)
                                  (plist-get spec :directory)))
-                          (plist-get (cdr profile) :members)))
+                          (append (plist-get (cdr profile) :members)
+                                  (ordo-crew--slot-specs root))))
               (ordo-crew--profiles-for-root root))))
 
 (declare-function tabulated-list-print "tabulated-list")
@@ -398,6 +567,42 @@ A checker in a crew with a gate also gets `ordo-crew--gated-check-brief'."
               (concat "\n\n" (ordo-crew--text ordo-crew--gated-check-brief))
             "")))
 
+(defconst ordo-crew--gated-review-brief
+  (expand-file-name "crew/briefs/kinds/review-gated.md" ordo-crew--package-dir)
+  "The extra rule a pool reviewer gets in a crew with a gate.")
+
+(defconst ordo-crew--pool-protocol
+  (expand-file-name "crew/briefs/pool-protocol.md" ordo-crew--package-dir)
+  "The protocol a pool slot's session gets in place of `ordo-crew-protocol'.
+It tells a worker to hand work to `pool' with a kind, where the other
+tells a member to reach role@project.")
+
+(defconst ordo-crew--lead-protocol
+  (expand-file-name "crew/briefs/lead-protocol.md" ordo-crew--package-dir)
+  "The first message of a lead session; see `ordo-crew-lead'.")
+
+(defun ordo-crew--lead-intro (root)
+  "Return the first prompt of a lead session for ROOT's crew.
+One line names the project and the kinds its pool takes, and the text of
+`ordo-crew--lead-protocol' follows."
+  (concat (format "You are a lead for the crew of project %s.  Your crew_* tools act as \
+`%s`.  Its pool takes these kinds of job: %s.\n\n"
+                  (ordo-crew-project-name root) ordo-crew-lead-actor
+                  (string-join (ordo-crew-kind-names root) ", "))
+          (ordo-crew--text ordo-crew--lead-protocol)))
+
+(defun ordo-crew-kind-brief (root name)
+  "Return the brief text a worker of kind NAME gets in ROOT's crew.
+It is the text of the kind's :brief, a file name or the text itself.  A
+`review' worker in a crew with a gate also gets
+`ordo-crew--gated-review-brief', as a named checker gets
+`ordo-crew--gated-check-brief'; see `ordo-crew--role-brief'.  An
+undeclared kind fails as in `ordo-crew-kind'."
+  (concat (ordo-crew--text (or (plist-get (ordo-crew-kind root name) :brief) ""))
+          (if (and (equal name "review") (ordo-crew--gated-p root))
+              (concat "\n\n" (ordo-crew--text ordo-crew--gated-review-brief))
+            "")))
+
 (defun ordo-crew--unreadable (text)
   "Return TEXT when it is a file name that cannot be read, else nil.
 Plain text is not an absolute file name, so a brief written out in the
@@ -407,8 +612,10 @@ config is left alone."
              (not (file-readable-p (expand-file-name text))))
     text))
 
-(defun ordo-crew--start-refusal (member role brief)
+(defun ordo-crew--start-refusal (member role brief &optional slot)
   "Return why MEMBER with ROLE cannot start on BRIEF, or nil when it can.
+SLOT non-nil means MEMBER is a pool slot, whose protocol is
+`ordo-crew--pool-protocol' in place of `ordo-crew-protocol'.
 A brief or protocol written as an absolute file name that cannot be
 read would reach the member as the path itself, because
 `ordo-crew--text' hands back what it could not read: the member would
@@ -417,7 +624,8 @@ stop and guess or work with none.  So the start is refused, and nothing
 is started.  A brief that is plain text is not a path, and starts as it
 always did."
   (cl-loop for (what . text) in (list (cons "brief" brief)
-                                      (cons "protocol" ordo-crew-protocol))
+                                      (cons "protocol" (if slot ordo-crew--pool-protocol
+                                                         ordo-crew-protocol)))
            for path = (ordo-crew--unreadable text)
            when path
            return (format "Crew not started: %s (%s) has no readable %s file at %s"
@@ -450,10 +658,19 @@ owns, and an item created while the agent starts must be on it.  It
 goes ahead of any prompt queued while the agent started, unlike the
 crew's other nudges: the member needs its brief before anything else."
   (let ((spec (ordo-crew--get session :spec)))
-    (ordo-session-send session (ordo-crew--intro (plist-get spec :role)
-                                               (ordo-crew--get session :member)
-                                               (ordo-crew--get session :root)
-                                               (plist-get spec :brief)))))
+    (cond
+     ((not (plist-get spec :item))
+      (ordo-session-send session (ordo-crew--intro (plist-get spec :role)
+                                                 (ordo-crew--get session :member)
+                                                 (ordo-crew--get session :root)
+                                                 (plist-get spec :brief))))
+     ;; A slot's item can close while its agent starts.  The session
+     ;; then has nothing to work, so it ends unprompted.
+     ((ordo-crew--maybe-end-slot session))
+     (t (ordo-session-send session (ordo-crew--slot-intro
+                                    (ordo-crew--get session :member)
+                                    (ordo-crew--get session :root)
+                                    spec))))))
 
 ;;; Delivering nudges
 
@@ -530,13 +747,16 @@ and is `working' again now the prompt is answered."
 
 (defun ordo-crew--turn-ended (session)
   "Act on SESSION's member now its turn has ended.
-It sleeps when it has nothing to do (see `ordo-crew--maybe-sleep'), is
-refreshed when due, or is asked to checkpoint when its context is past
+A pool slot's session ends when its item is no longer its open work (see
+`ordo-crew--maybe-end-slot').  Any other member sleeps when it has
+nothing to do (see `ordo-crew--maybe-sleep'), is refreshed when due, or
+is asked to checkpoint when its context is past
 its limit (see `ordo-crew--context-check'); otherwise its held nudges are
 delivered.  A refresh carries the held nudges into the new session, so
 new work starts in a fresh context rather than at the end of the old one."
   (ordo-crew--count-turn session)
-  (unless (or (ordo-crew--maybe-sleep session)
+  (unless (or (ordo-crew--maybe-end-slot session)
+              (ordo-crew--maybe-sleep session)
               (ordo-crew--maybe-refresh session)
               (ordo-crew--context-check session))
     (ordo-crew--flush session)))
@@ -559,14 +779,20 @@ new work starts in a fresh context rather than at the end of the old one."
 
 (defun ordo-crew--expect (member root id)
   "Expect MEMBER of ROOT's crew to act on item ID it is about to be told about.
-A sleeping member's expectation waits for the session its wake starts."
-  (if-let* ((session (ordo-crew-member-session member root)))
+A sleeping member's expectation waits for the session its wake starts.
+Nothing is expected of a pool slot by name: its session is expected to
+act on the one item it was started for; see `ordo-crew--start-slot'."
+  (cond
+   ((ordo-crew--slot-p member root) nil)
+   ((ordo-crew-member-session member root)
+    (let ((session (ordo-crew-member-session member root)))
       (ordo-crew--put session :expected
-                     (cons (cons id nil) (assoc-delete-all id (ordo-crew--get session :expected))))
-    (when (ordo-crew--asleep member root)
-      (let ((key (cons (ordo-crew--normal-root root) member)))
-        (cl-pushnew id (alist-get key ordo-crew--wake-expected nil nil #'equal)
-                    :test #'equal)))))
+                      (cons (cons id nil)
+                            (assoc-delete-all id (ordo-crew--get session :expected))))))
+   ((ordo-crew--asleep member root)
+    (let ((key (cons (ordo-crew--normal-root root) member)))
+      (cl-pushnew id (alist-get key ordo-crew--wake-expected nil nil #'equal)
+                  :test #'equal)))))
 
 (defun ordo-crew--heard (actor root id)
   "Note a request from ACTOR of ROOT's crew, naming item ID or nil.
@@ -829,12 +1055,41 @@ file name with a readable HISTORY.md in its directory, else the generic
         own
       (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))))
 
+(defun ordo-crew--lead-member-p (root)
+  "Non-nil when a profile for ROOT has a member with role `lead'."
+  (seq-some (lambda (profile)
+              (seq-some (lambda (spec) (equal (plist-get spec :role) "lead"))
+                        (plist-get (cdr profile) :members)))
+            (ordo-crew--profiles-for-root root)))
+
 (defun ordo-crew--ensure-rule-review (root &optional time)
   "Give ROOT's lead its rule-review item for the ISO week of TIME (default now).
 Returns the item's id, or nil when no lead member of ROOT's crew is
 running or asleep.  The request id is the week, so a second call in the
 same week finds the item it made instead of creating another; see
-`ordo-crew-queue-find-request'."
+`ordo-crew-queue-find-request'.
+
+A crew with a pool and no member with role `lead' has nobody to give
+the item to.  There it is filed as a waiting pool item of kind `rules',
+and its brief names the HISTORY.md beside the kind's brief, else the
+generic one; see `ordo-crew--ledger'."
+  (if (and (ordo-crew--pool root) (not (ordo-crew--lead-member-p root)))
+      (let ((request (format-time-string "rule-review-%G-W%V" time)))
+        (or (ordo-crew-queue-find-request root "ordo" request)
+            (ordo-crew-queue-create
+             root "ordo"
+             :title (format-time-string "Weekly rule review %G-W%V" time)
+             :owner "pool" :kind "rules"
+             :request request
+             :brief (format "Review the rules in %s, as your WEEKLY rule says."
+                            (ordo-crew--ledger
+                             (list :brief (plist-get (ordo-crew-kind root "rules") :brief)))))))
+    (ordo-crew--ensure-lead-rule-review root time)))
+
+(defun ordo-crew--ensure-lead-rule-review (root time)
+  "Give the lead member of ROOT's crew its rule-review item for TIME's week.
+See `ordo-crew--ensure-rule-review', which calls this for a crew with a
+lead member or without a pool."
   (let* ((session (seq-find (lambda (session)
                               (equal (plist-get (ordo-crew--get session :spec) :role) "lead"))
                             (ordo-crew--member-sessions root)))
@@ -860,7 +1115,13 @@ same week finds the item it made instead of creating another; see
 (defun ordo-crew--watch ()
   "Warn once about each member that has become stuck, recovering it if allowed.
 First wakes each sleeping member that owns a PENDING or ACTIVE item, and
-delivers nudges held by an idle member whose turn end was missed."
+delivers nudges held by an idle member whose turn end was missed.  Ends
+an idle slot session whose item is no longer its open work, and gives
+each free slot of a started pool its next item; see `ordo-crew--assign'."
+  ;; The backstop for a slot's turn end the crew missed.
+  (dolist (session (ordo-crew--member-sessions))
+    (when (eq (ordo-session-status session) 'idle)
+      (condition-case nil (ordo-crew--maybe-end-slot session) (error nil))))
   (let ((sessions (ordo-crew--member-sessions)))
     (dolist (root (ordo-crew--running-roots))
       (condition-case err (ordo-crew--ensure-rule-review root)
@@ -875,7 +1136,8 @@ delivers nudges held by an idle member whose turn end was missed."
     ;; while its event was missed.
     (dolist (root (ordo-crew--running-roots))
       (condition-case err (ordo-crew--admit root)
-        (error (message "ordo-crew: waking %s: %s" root (error-message-string err)))))
+        (error (message "ordo-crew: waking %s: %s" root (error-message-string err))))
+      (ordo-crew--assign root))
     ;; The backstop wake: an item written into the queue by hand, or a
     ;; wake whose start failed.
     (dolist (entry (copy-sequence ordo-crew--sleepers))
@@ -923,10 +1185,14 @@ with a `:check' profile; see `ordo-crew-gate'."
 (defun ordo-crew--notify (member root text &optional urgent)
   "Tell crew MEMBER of the project at ROOT TEXT if its session is running.
 A sleeping member is woken, and gets TEXT after its brief; see
-`ordo-crew-wake'.  URGENT is as for `ordo-crew--deliver'."
-  (if-let* ((session (ordo-crew-member-session member root)))
-      (ordo-crew--deliver session text urgent)
-    (ordo-crew-wake member root (list text))))
+`ordo-crew-wake'.  URGENT is as for `ordo-crew--deliver'.  A pool slot
+is told nothing by name and is never woken: its session works one item,
+and what it has to know is written on that item and given to the session
+that works it; see `ordo-crew--slot-note' and `ordo-crew--slot-tell'."
+  (cond ((ordo-crew--slot-p member root) nil)
+        ((ordo-crew-member-session member root)
+         (ordo-crew--deliver (ordo-crew-member-session member root) text urgent))
+        (t (ordo-crew-wake member root (list text)))))
 
 ;;; Session events
 
@@ -935,6 +1201,21 @@ A sleeping member is woken, and gets TEXT after its brief; see
   (condition-case nil
       (run-hook-with-args 'ordo-crew-session-changed-hook root)
     (error nil)))
+
+(defun ordo-crew--on-lead-event (session event)
+  "Follow lead SESSION through EVENT; do nothing for any other session.
+The first `idle' ends startup and sends `ordo-crew--lead-intro', as a
+member gets its intro.  An `ended' session is forgotten.  Never signals."
+  (when-let* ((root (ordo-crew-lead-session-p session)))
+    (condition-case err
+        (pcase event
+          ('status-changed
+           (when (and (eq (ordo-session-status session) 'idle)
+                      (not (ordo-session-last-entry session 'user)))
+             (ordo-session-send session (ordo-crew--lead-intro root))))
+          ('ended (remhash (ordo-session-id session) ordo-crew--leads)))
+      (error (message "ordo-crew: %s: %s" (ordo-session-title session)
+                      (error-message-string err))))))
 
 (defvar ordo-crew--restarting nil
   "Non-nil while a member's session ends only to start again at once.
@@ -945,7 +1226,9 @@ Its place under :max-awake is its own, so no waiting wake is admitted.")
 The first `idle' ends startup and sends the intro; each later one ends a
 turn.  An urgent nudge held at a permission prompt is steered in once
 the turn runs again.  Every entry added or changed is activity, a user
-entry is input submitted, and an answered permission is logged."
+entry is input submitted, and an answered permission is logged.  A lead
+session gets only its first message; see `ordo-crew--on-lead-event'."
+  (ordo-crew--on-lead-event session event)
   (when (gethash (ordo-session-id session) ordo-crew--members)
     (let ((root (ordo-crew--get session :root)))
       (condition-case err
@@ -963,14 +1246,19 @@ entry is input submitted, and an answered permission is logged."
                         (ordo-crew--introduce session)))
                ('working (ordo-crew--steer-held session))
                ('failed (ordo-crew--failed session)
-                        (ordo-crew--admit root)))
+                        (ordo-crew--admit root)
+                        (when (plist-get (ordo-crew--get session :spec) :item)
+                          (ordo-crew--slot-ended (ordo-crew--get session :member) root))))
              (ordo-crew--session-changed root))
             ('ended
-             (remhash (ordo-session-id session) ordo-crew--members)
-             (setf (alist-get (ordo-session-id session) ordo-crew--limit-nudged
-                              nil 'remove #'equal)
-                   nil)
-             (unless ordo-crew--restarting (ordo-crew--admit root))
+             (let ((member (ordo-crew--get session :member))
+                   (slot (plist-get (ordo-crew--get session :spec) :item)))
+               (remhash (ordo-session-id session) ordo-crew--members)
+               (setf (alist-get (ordo-session-id session) ordo-crew--limit-nudged
+                                nil 'remove #'equal)
+                     nil)
+               (unless ordo-crew--restarting (ordo-crew--admit root))
+               (when slot (ordo-crew--slot-ended member root)))
              (ordo-crew--session-changed root)))
         (error (message "ordo-crew: %s: %s" (ordo-session-title session)
                         (error-message-string err)))))))
@@ -986,6 +1274,11 @@ the failed session and go to the next one; see
   (let ((spec (ordo-crew--get session :spec))
         (root (ordo-crew--get session :root))
         (member (ordo-crew--get session :member)))
+    ;; A slot is never recorded asleep: assignment starts it again.  The
+    ;; count stops that after two sessions that never finished a turn.
+    (when (and (plist-get spec :item)
+               (zerop (or (ordo-crew--get session :turns) 0)))
+      (cl-incf (alist-get (cons root member) ordo-crew--failed-starts 0 nil #'equal)))
     (when (and (plist-get spec :fresh)
                (not (ordo-crew-member-session member root)))
       (when (zerop (or (ordo-crew--get session :turns) 0))
@@ -995,10 +1288,12 @@ the failed session and go to the next one; see
 
 (defun ordo-crew--running-roots ()
   "Return the roots of every crew with a running member, most recent first.
-A crew whose members are all asleep still runs."
+A crew whose members are all asleep still runs, and so does a started
+pool with no session; see `ordo-crew--pools'."
   (delete-dups (append (mapcar (lambda (session) (ordo-crew--get session :root))
                                (ordo-crew--member-sessions))
-                       (mapcar #'car ordo-crew--sleepers))))
+                       (mapcar #'car ordo-crew--sleepers)
+                       (seq-filter #'ordo-crew--pool ordo-crew--pools))))
 
 (defun ordo-crew--read-root (prompt)
   "Return a crew root, asking with PROMPT only when it is not obvious.
@@ -1062,7 +1357,8 @@ See `ordo-crew--write-claude-settings' for the result."
       'written)))
 
 (cl-defun ordo-crew--start-member (root role &key name directory brief socket fresh
-                                        fresh-at-context claude-settings backend model)
+                                        fresh-at-context claude-settings backend model
+                                        item)
   "Start crew member NAME (default ROLE) of ROOT's crew and return its session.
 The session runs in DIRECTORY (default ROOT) but acts on ROOT's queue.
 BRIEF overrides ROLE's brief.  SOCKET is the Emacs server to reach.
@@ -1073,7 +1369,9 @@ asks the member to checkpoint once its context passes it; see
 and :model, choose the agent and its model.  CLAUDE-SETTINGS, else ROLE's
 :claude-settings, is merged into DIRECTORY's Claude settings when the
 member runs the \"claude\" backend; see
-`ordo-crew--write-claude-settings'.  Nudges a failed session of the member
+`ordo-crew--write-claude-settings'.  ITEM is the id of the one item a
+pool slot's session works; see `ordo-crew--start-slot'.  Nudges a failed
+session of the member
 was holding go to the new one.  Returns nil when the member is already
 running, and signals `user-error' when its brief or the protocol cannot
 be read; see `ordo-crew--start-refusal'."
@@ -1085,7 +1383,8 @@ be read; see `ordo-crew--start-refusal'."
       ;; its brief should be.  A member that is already running is left
       ;; alone: it was started when the brief could still be read.
       (when-let* ((refusal (ordo-crew--start-refusal
-                            member role (or brief (plist-get (ordo-crew--role role) :brief)))))
+                            member role (or brief (plist-get (ordo-crew--role role) :brief))
+                            item)))
         (user-error "%s" refusal))
       (let* ((plist (ordo-crew--role role))
              (backend-arg backend)
@@ -1109,7 +1408,8 @@ be read; see `ordo-crew--start-refusal'."
                                    :brief brief :socket socket :fresh fresh
                                    :fresh-at-context fresh-at-context
                                    :claude-settings claude-settings
-                                   :backend backend-arg :model model)
+                                   :backend backend-arg :model model
+                                   :item item)
                        :pending held :urgent nil :refresh nil :heard nil :turns 0
                        :expected nil :cost-baseline 0 :last-activity (current-time))
                  ordo-crew--members)
@@ -1139,9 +1439,11 @@ be read; see `ordo-crew--start-refusal'."
 It changes when either text changes, so a report can tell versions apart."
   (when spec
     (substring (sha1 (concat (ordo-crew--role-brief (plist-get spec :role) root (plist-get spec :brief))
-                             "\n" (if ordo-crew-protocol
-                                      (ordo-crew--text ordo-crew-protocol)
-                                    "")))
+                             "\n" (cond ((plist-get spec :item)
+                                         (ordo-crew--text ordo-crew--pool-protocol))
+                                        (ordo-crew-protocol
+                                         (ordo-crew--text ordo-crew-protocol))
+                                        (t ""))))
                0 8)))
 
 (defun ordo-crew--item-closed (member root id)
@@ -1211,9 +1513,12 @@ lose."
 The new session gets the brief and, through `ordo-crew--intro', the
 items the member still owns with their checkpoints.  Nudges SESSION was
 holding move to the new session.  When something blocks it, it stays
-due and the next turn end tries again.
+due and the next turn end tries again.  Never for a pool slot: its
+session ends and assignment starts the next one, with the spec of the
+next item's kind; see `ordo-crew--maybe-end-slot'.
 Returns the new session, or nil."
   (when-let* (((ordo-crew--get session :refresh))
+              ((not (plist-get (ordo-crew--get session :spec) :item)))
               ((ordo-crew--live-p session))
               ((not (ordo-crew--refresh-blocker session)))
               ;; A brief that can no longer be read would leave no session
@@ -1236,7 +1541,8 @@ See `ordo-crew--start-refusal'.  The reason is also said in the echo area."
          (role (plist-get spec :role))
          (why (ordo-crew--start-refusal
                (ordo-crew--get session :member) role
-               (or (plist-get spec :brief) (plist-get (ordo-crew--role role) :brief)))))
+               (or (plist-get spec :brief) (plist-get (ordo-crew--role role) :brief))
+               (plist-get spec :item))))
     (when why (message "ordo-crew: not refreshed: %s" why))
     why))
 
@@ -1342,8 +1648,10 @@ non-nil (the human's, or the queue's own), start at once and count
 towards the cap.  A wake whose start fails stays in the queue, in its
 place, with its TEXTS.  A member whose session failed twice before
 finishing a turn (see `ordo-crew--failed-starts') only queues its TEXTS,
-until NOW is `human', which also clears the count.  Returns the new
-session, or nil."
+until NOW is `human', which also clears the count.  A pool slot is
+never woken by name: only `ordo-crew--assign' starts its session, and a
+wake by the human runs that and returns the session the slot then has.
+Returns the new session, or nil."
   (let* ((root (ordo-crew--normal-root root))
          (entry (ordo-crew--asleep member root))
          (queued (ordo-crew--queued member root))
@@ -1352,6 +1660,10 @@ session, or nil."
     (when (eq now 'human)
       (setf (alist-get key ordo-crew--failed-starts nil t #'equal) nil))
     (cond
+     ((ordo-crew--slot-p member root)
+      (when (eq now 'human)
+        (ordo-crew--assign root)
+        (ordo-crew-member-session member root)))
      ;; Started some other way while its wake waited: it gets the texts.
      ((null entry)
       (when queued
@@ -1414,6 +1726,603 @@ MINUTES defaults to `ordo-crew-stall-minutes'."
         (when (and (equal (car e) root) (>= waited (or minutes ordo-crew-stall-minutes)))
           (push (cons (cadr e) (round waited)) waits))))
     (nreverse waits)))
+
+;;; The pool: assignment and the slot session
+
+(defvar ordo-crew--assigning nil
+  "Non-nil while `ordo-crew--assign' runs or a slot question is written.
+Assignment writes to the queue, and every write runs
+`ordo-crew-changed-hook', which calls assignment again.")
+
+(defun ordo-crew--slot-p (member root)
+  "Non-nil when MEMBER is a pool slot of ROOT's crew.
+It has a slot's name and ROOT has a pool.  Without a pool a member may
+have a name of that form, and is a member like any other."
+  (and (ordo-crew-slot-name-p member) (ordo-crew--pool root) t))
+
+(defun ordo-crew--slot-note (root id text)
+  "Write TEXT on item ID in ROOT's queue for the worker that has it next.
+This is what a message to a pool slot becomes.  The session that works
+ID, when one runs, is also given TEXT, by `ordo-crew--pool-on-change'.
+See `ordo-crew-queue-record-pool'.  Never signals."
+  (condition-case err
+      (ordo-crew-queue-record-pool root id nil text)
+    (error (message "ordo-crew: note on %s not written: %s" id (error-message-string err)))))
+
+(defun ordo-crew--slot-tell (root id text)
+  "Give TEXT to the running slot session of ROOT's crew that works item ID.
+A session that works another item gets nothing, and no session is
+started.  TEXT is steered into a running turn, because a slot's session
+ends with the turn in which its item closes, and a cancel or a lead's
+note has to arrive before that.  Never signals."
+  (when-let* ((session (seq-find (lambda (session)
+                                   (equal (plist-get (ordo-crew--get session :spec) :item) id))
+                                 (ordo-crew--member-sessions root))))
+    (condition-case err
+        (ordo-crew--deliver session text t)
+      (error (message "ordo-crew: %s not told about %s: %s"
+                      (ordo-crew--get session :member) id (error-message-string err))))))
+
+(defun ordo-crew--session-item (member root)
+  "Return the id of the one item MEMBER's running session in ROOT works, or nil.
+Only a pool slot's session has one.  The crew tools refuse such a
+session a write on any other item; see `ordo-crew-rpc-own-item-function'."
+  (when-let* ((session (ordo-crew-member-session member root)))
+    (plist-get (ordo-crew--get session :spec) :item)))
+
+(defun ordo-crew--slot-question (member items)
+  "Return the open item in ITEMS that keeps slot MEMBER out of assignment.
+It carries MEMBER in its POOL_SLOT property; see `ordo-crew--park-slot'.
+The mark is in the queue, so it survives a restart of Emacs."
+  (seq-find (lambda (item)
+              (and (equal (plist-get item :pool-slot) member)
+                   (member (plist-get item :state) ordo-crew--open-states)))
+            items))
+
+(defun ordo-crew--slot-git (directory &rest args)
+  "Run git ARGS in DIRECTORY; return nil when it worked, else why it did not."
+  (with-temp-buffer
+    (let ((code (condition-case err
+                    (let ((default-directory (file-name-as-directory directory)))
+                      (apply #'process-file "git" nil t nil args))
+                  (error (insert (error-message-string err)) nil))))
+      (unless (eql code 0)
+        (format "`git %s` failed: %s" (string-join args " ")
+                (ordo-crew--clean-line (buffer-string)))))))
+
+(defun ordo-crew--park-slot (root spec why &optional item)
+  "Take the slot SPEC describes out of ROOT's assignment, because of WHY.
+Creates an item from `pool', parked on the human, that names the slot
+and its directory.  Nothing in the directory is changed.  The slot is
+out while that item is open; see `ordo-crew--slot-question'.  ITEM,
+when non-nil, is the waiting item the directory could not be prepared
+for: its id is kept in POOL_ITEM, and no slot is given that item while
+the question is open, so one item that cannot be checked out takes one
+slot out and leaves the others working.  Does nothing when the slot is
+out already."
+  (let ((member (ordo-crew-member-name (plist-get spec :name) root))
+        (directory (abbreviate-file-name (plist-get spec :directory)))
+        (ordo-crew--assigning t))
+    (unless (ordo-crew--slot-question member (ordo-crew-queue-list root))
+      (let ((id (ordo-crew-queue-create
+                 root "pool" :owner "human"
+                 :title (format "Slot %s gets no work: check %s" (plist-get spec :name) directory)
+                 :brief (format "Slot %s works in %s.  %s." member directory why))))
+        (ordo-crew-queue-record-pool
+         root id `(("POOL_SLOT" . ,member)
+                   ("POOL_ITEM" . ,(and item (plist-get item :id)))))
+        (ordo-crew-queue-park root "human" id
+                              (ordo-crew--slot-question-text member why directory))
+        id))))
+
+(defun ordo-crew--slot-question-text (member why directory)
+  "The question that keeps slot MEMBER out of assignment because of WHY.
+DIRECTORY is the slot's."
+  (format "Slot %s gets no new item: %s. Its directory is %s, and ordo changed \
+nothing in it. Put it right, then answer here. Any answer makes ordo look at the \
+directory again: a clean one gets work, and anything else brings this question back. \
+\(1) It is put right, look again"
+          member why directory))
+
+(defun ordo-crew--slot-spec (member root)
+  "Return the spec of slot MEMBER of ROOT's pool, or nil."
+  (seq-find (lambda (spec)
+              (equal (ordo-crew-member-name (plist-get spec :name) root) member))
+            (ordo-crew--slot-specs root)))
+
+(defun ordo-crew--slot-dirt (directory)
+  "Return why the tree in DIRECTORY is not clean, or nil when it is clean.
+A tree is dirty when `git status --porcelain' prints anything, which
+includes an untracked file.  A status that fails is not clean either:
+nothing is checked out after a status ordo could not read."
+  (with-temp-buffer
+    (let ((code (ignore-errors
+                  (let ((default-directory (file-name-as-directory directory)))
+                    (process-file "git" nil t nil "status" "--porcelain")))))
+      (cond ((not (eql code 0))
+             "`git status` failed in its directory, so ordo cannot tell that it is clean")
+            ((> (buffer-size) 0) "its directory has uncommitted or untracked files")))))
+
+(defun ordo-crew--slot-branch (directory)
+  "Return the branch checked out in DIRECTORY, or nil on a detached HEAD."
+  (ordo-crew--git-out directory "symbolic-ref" "--short" "-q" "HEAD"))
+
+(defun ordo-crew--slot-open-item (member items)
+  "Return the first PENDING or ACTIVE item in ITEMS that slot MEMBER owns, or nil."
+  (seq-find (lambda (item)
+              (and (equal (plist-get item :owner) member)
+                   (member (plist-get item :state) '("PENDING" "ACTIVE"))))
+            items))
+
+(defun ordo-crew--free-slot-directory (spec &optional keep)
+  "Leave the directory of the slot SPEC describes on a detached HEAD.
+Only a clean one: a dirty tree is left as it is; see
+`ordo-crew--slot-dirt'.  Detached, the directory holds no branch, so
+another slot can check out the branch the last job was on.  KEEP
+non-nil skips the detach and only looks: the slot owns an open item,
+and `ordo-crew--assign-slot' puts the directory where that item needs
+it.  Returns nil when the directory is clean and, without KEEP,
+detached, else why it is not."
+  (let ((directory (plist-get spec :directory)))
+    (or (ordo-crew--slot-dirt directory)
+        (unless keep
+          (when-let* ((why (ordo-crew--slot-git directory "checkout" "--detach")))
+            (format "its directory could not be detached: %s" why))))))
+
+(defun ordo-crew--settle-slot (member root)
+  "Look at the directory of slot MEMBER of ROOT's pool now its session is gone.
+While the slot owns a PENDING or ACTIVE item the directory is left
+alone, because that item resumes there.  Otherwise a clean directory is
+detached, and a dirty one is left as it is and takes the slot out of
+assignment with a parked question; see `ordo-crew--free-slot-directory'
+and `ordo-crew--park-slot'.  Until this the package ran git in the gate
+and in the queue's base checks only."
+  (when-let* ((spec (ordo-crew--slot-spec member root))
+              ((not (ordo-crew-member-session member root))))
+    (let ((items (ordo-crew-queue-list root)))
+      (unless (or (ordo-crew--slot-open-item member items)
+                  (ordo-crew--slot-question member items))
+        (when-let* ((why (ordo-crew--free-slot-directory spec)))
+          (ordo-crew--park-slot root spec why))))))
+
+(defun ordo-crew--slot-answered (root id)
+  "Act on the human's answer to item ID in ROOT when it is a slot's question.
+The slot's directory is looked at again.  A clean one is detached and the
+question closes, which returns the slot to assignment.  Anything else
+parks the question again, with what is wrong now.  While the slot owns
+a PENDING or ACTIVE item the directory is not detached: it may be on
+that item's branch, and assignment prepares it for the item."
+  (when-let* ((item (ignore-errors (ordo-crew-queue-get root id)))
+              (member (plist-get item :pool-slot))
+              ((member (plist-get item :state) '("PENDING" "ACTIVE"))))
+    (let* ((spec (ordo-crew--slot-spec member root))
+           (why (and spec (ordo-crew--free-slot-directory
+                           spec (ordo-crew--slot-open-item
+                                 member (ordo-crew-queue-list root)))))
+           (ordo-crew--assigning t))
+      (if why
+          (ordo-crew-queue-park
+           root "human" id
+           (ordo-crew--slot-question-text
+            member why (abbreviate-file-name (plist-get spec :directory))))
+        (ordo-crew-queue-done root "human" id
+                              "the directory is clean, so the slot takes work again")))))
+
+(defun ordo-crew--prepare-slot (spec item &optional resume)
+  "Put the clean directory of the slot SPEC describes where ITEM needs it.
+A waiting `review' or `fix' item gets its branch checked out, which no
+other slot holds because an idle slot is detached.  A waiting item of
+any other kind gets a detached HEAD at the item's base.  A claim is
+refused when HEAD does not descend from the item's base, and the
+directory was left at the last job's commit.  RESUME non-nil means the
+slot already owns ITEM and goes on with it: whatever its kind, it gets
+its branch when it records one, else its base.  Returns nil when the
+directory is ready, else why it is not."
+  (let ((directory (plist-get spec :directory))
+        (id (plist-get item :id))
+        (kind (plist-get item :kind))
+        (branch (plist-get item :branch))
+        (base (plist-get item :base)))
+    (cond
+     ((if resume
+          (not (ordo-crew--blank-p branch))
+        (member kind '("review" "fix")))
+      (if (ordo-crew--blank-p branch)
+          (format "item %s (%s) records no branch to check out" id kind)
+        (when-let* ((why (ordo-crew--slot-git directory "checkout" branch "--")))
+          (format "the directory could not be prepared for item %s (%s): %s" id kind why))))
+     ((ordo-crew--blank-p base)
+      (format "item %s (%s) records no base to start from" id kind))
+     (t
+      (when-let* ((why (ordo-crew--slot-git directory "checkout" "--detach" base)))
+        (format "the directory could not be prepared for item %s (%s): %s" id kind why))))))
+
+(defun ordo-crew--held-branches (root member)
+  "Return the branches the slot directories of ROOT other than MEMBER's hold.
+A directory holds the branch it has checked out.  Every other slot
+counts, with or without a session: a builder hands its
+branch to the pool while its session still runs, and a slot that is out
+of assignment with a dirty tree keeps its branch too.  Git refuses to
+check a branch out in two worktrees, so an item for such a branch waits
+until that directory is detached; see `ordo-crew--assign-slot'."
+  (delq nil
+        (mapcar (lambda (spec)
+                  (and (not (equal (ordo-crew-member-name (plist-get spec :name) root) member))
+                       (ordo-crew--slot-branch (plist-get spec :directory))))
+                (ordo-crew--slot-specs root))))
+
+(defun ordo-crew--start-slot (root spec item)
+  "Start the session of the slot SPEC describes for ITEM in ROOT's crew.
+The backend, the model and the brief are those of ITEM's kind, and the
+directory and the Claude settings are the slot's.  The session works
+ITEM alone, and is expected to act on it, so the stuck warning covers a
+slot that leaves its item untouched; see `ordo-crew--maybe-end-slot'
+and `ordo-crew--unacted'.  Returns the session."
+  (let* ((name (plist-get item :kind))
+         (kind (ordo-crew-kind root name))
+         (backend (plist-get kind :backend))
+         (session
+          (ordo-crew--start-member
+           root name
+           :name (plist-get spec :name)
+           :directory (plist-get spec :directory)
+           :brief (ordo-crew-kind-brief root name)
+           :socket (unless (ordo-crew--provider-p backend) (ordo-crew--server-socket))
+           :fresh-at-context (seq-some (lambda (profile)
+                                         (and (plist-get (cdr profile) :pool)
+                                              (plist-get (cdr profile) :fresh-at-context)))
+                                       (ordo-crew--profiles-for-root root))
+           :claude-settings (plist-get spec :claude-settings)
+           :backend backend
+           :model (plist-get kind :model)
+           :item (plist-get item :id))))
+    (when session
+      (ordo-crew--put session :expected (list (list (plist-get item :id)))))
+    session))
+
+(defun ordo-crew--resume-slot (root spec member own)
+  "Start a session for slot MEMBER of ROOT, described by SPEC, to go on with OWN.
+OWN is an open item the slot owns.  The session starts at once when the
+directory is on OWN's recorded branch.  Otherwise a clean directory is
+prepared first: OWN's branch when it records one, else its base; see
+`ordo-crew--prepare-slot'.  While another slot's directory holds that
+branch, OWN waits and nothing is parked.  A tree that is dirty and not
+on OWN's branch is left as it is and takes the slot out of assignment
+with a parked question, and so does a directory that cannot be
+prepared.  Returns the session, or nil."
+  (let* ((directory (plist-get spec :directory))
+         (branch (plist-get own :branch))
+         (recorded (not (ordo-crew--blank-p branch)))
+         (on-branch (and recorded (equal (ordo-crew--slot-branch directory) branch)))
+         (dirt (and (not on-branch) (ordo-crew--slot-dirt directory))))
+    (cond
+     (on-branch (ordo-crew--start-slot root spec own))
+     (dirt
+      (ordo-crew--park-slot
+       root spec (format "%s, and it is not on the branch of item %s, which the slot \
+owns and has to go on with" dirt (plist-get own :id)))
+      nil)
+     ((and recorded (member branch (ordo-crew--held-branches root member))) nil)
+     (t (if-let* ((why (ordo-crew--prepare-slot spec own t)))
+            (progn (ordo-crew--park-slot root spec why) nil)
+          (ordo-crew--start-slot root spec own))))))
+
+(defun ordo-crew--assign-slot (root spec)
+  "Start a session for the slot SPEC describes in ROOT's crew, if it is due one.
+See `ordo-crew--assign' for the order.  Returns the session, or nil."
+  (let ((member (ordo-crew-member-name (plist-get spec :name) root)))
+    (when (and (not (ordo-crew-member-session member root))
+               (ordo-crew--room-p root)
+               ;; Two sessions that never finished a turn: only the
+               ;; human starts it again; see `ordo-crew-wake'.
+               (< (alist-get (cons root member) ordo-crew--failed-starts 0 nil #'equal) 2))
+      (let* ((items (ordo-crew-queue-list root))
+             (kinds (ordo-crew-kind-names root))
+             (questions (seq-filter (lambda (item)
+                                      (and (plist-get item :pool-slot)
+                                           (member (plist-get item :state)
+                                                   ordo-crew--open-states)))
+                                    items)))
+        (unless (ordo-crew--slot-question member items)
+          ;; An item of a kind the crew dropped is never started: it is
+          ;; parked on the human by `ordo-crew--park-undeclared'.
+          (if-let* ((own (seq-find (lambda (item)
+                                     (and (equal (plist-get item :owner) member)
+                                          (member (plist-get item :state) '("PENDING" "ACTIVE"))
+                                          (member (plist-get item :kind) kinds)))
+                                   items)))
+              (ordo-crew--resume-slot root spec member own)
+            (let* ((held (ordo-crew--held-branches root member))
+                   (next (seq-find
+                          (lambda (item)
+                            (and (ordo-crew-waiting-pool-item-p item)
+                                 (member (plist-get item :kind) kinds)
+                                 (not (and (member (plist-get item :kind) '("review" "fix"))
+                                           (member (plist-get item :branch) held)))
+                                 (not (seq-find (lambda (q)
+                                                  (equal (plist-get q :pool-item)
+                                                         (plist-get item :id)))
+                                                questions))))
+                          items)))
+              (when next
+                (let ((dirt (ordo-crew--slot-dirt (plist-get spec :directory))))
+                  (if-let* ((why (or dirt (ordo-crew--prepare-slot spec next))))
+                      (progn
+                        ;; A dirty tree is the slot's own trouble, so
+                        ;; another slot may take the item.
+                        (ordo-crew--park-slot root spec why (and (not dirt) next))
+                        nil)
+                    (ordo-crew-queue-assign root (plist-get next :id) member)
+                    (ordo-crew--start-slot root spec next)))))))))))
+
+(defun ordo-crew--assign (root)
+  "Give each free slot of ROOT's started pool an item and a session.
+A slot is free when it has no session and no open question keeps it out
+of assignment.  It first gets a session for the oldest PENDING or ACTIVE
+pool item it already owns: one the human decided, or one whose session
+died.  Otherwise it takes the oldest waiting pool item: its directory is
+prepared for the item's kind (see `ordo-crew--prepare-slot'), the item
+becomes the slot's, and a session starts for it.  When the directory is
+dirty or cannot be prepared, the item stays waiting and the slot leaves
+assignment with a parked question; see `ordo-crew--park-slot'.  A
+`review' or `fix' item whose branch another slot's directory still has
+checked out is passed over until that directory is detached.  An item
+the slot resumes has its directory prepared by `ordo-crew--resume-slot'.
+Before any of this, a pool item whose kind the crew no longer declares
+is parked on the human; see `ordo-crew--park-undeclared'.  The
+profile's :max-awake holds, by `ordo-crew--room-p'.  Called at the watch
+tick, after a queue change and when a slot's session ends.  Returns the
+sessions started.  Never signals."
+  (let ((root (ordo-crew--normal-root root)) started)
+    (when (and (member root ordo-crew--pools) (not ordo-crew--assigning))
+      (let ((ordo-crew--assigning t))
+        (ordo-crew--park-undeclared root)
+        (dolist (spec (ordo-crew--slot-specs root))
+          (condition-case err
+              (when-let* ((session (ordo-crew--assign-slot root spec)))
+                (push session started))
+            (error (message "ordo-crew: no work given to %s: %s"
+                            (plist-get spec :name) (error-message-string err)))))))
+    (when started (ordo-crew--session-changed root))
+    (nreverse started)))
+
+(defun ordo-crew--slot-item-open-p (session)
+  "Non-nil while the item of slot SESSION is still its open work.
+The item is PENDING or ACTIVE and the slot owns it.  An item it closed,
+handed off or parked is not, and neither is one somebody cancelled."
+  (let* ((root (ordo-crew--get session :root))
+         (id (plist-get (ordo-crew--get session :spec) :item))
+         (item (ignore-errors (ordo-crew-queue-get root id))))
+    (and item
+         (equal (plist-get item :owner) (ordo-crew--get session :member))
+         (member (plist-get item :state) '("PENDING" "ACTIVE")))))
+
+(defun ordo-crew--maybe-end-slot (session)
+  "End SESSION when it is a pool slot's and its one item is no longer its work.
+Also when its context passed the limit and it was asked to checkpoint
+\(see `ordo-crew--context-check'): the session ends in the middle of the
+item, and assignment resumes the item in a new one.  A slot's session
+therefore works exactly one item and starts it with an empty context.
+Not while something blocks the end; see `ordo-crew--refresh-blocker'.
+Returns non-nil when it ended."
+  (when-let* ((id (plist-get (ordo-crew--get session :spec) :item))
+              ((ordo-crew--live-p session))
+              ((or (ordo-crew--get session :refresh)
+                   (not (ordo-crew--slot-item-open-p session))))
+              ((not (ordo-crew--refresh-blocker session))))
+    (ordo-crew--record-usage session id)
+    (ordo-session-end session)
+    t))
+
+(defun ordo-crew--slot-intro (member root spec)
+  "Return the first prompt for slot MEMBER of ROOT's crew, started from SPEC.
+It carries the identity, the brief of the item's kind, the pool protocol
+and the one item with its brief, its checkpoint and its log.  The log
+holds the notes, and what ordo wrote for the worker; see
+`ordo-crew--slot-note'."
+  (let* ((id (plist-get spec :item))
+         (item (ordo-crew-queue-get root id))
+         (active (equal (plist-get item :state) "ACTIVE"))
+         (field (lambda (label key)
+                  (if (ordo-crew--blank-p (plist-get item key)) ""
+                    (format "\n%s: %s" label (plist-get item key)))))
+         ;; What a session spent and what it was allowed are not for the
+         ;; next worker.
+         (log (seq-remove (lambda (line)
+                            (string-match-p
+                             "\\`\\[[^]]+\\] \\(?:usage: \\|permission for \\)" line))
+                          (plist-get item :log))))
+    (concat
+     (format "You are %s, a pool worker in this project's crew.  Your crew identity is %s; \
+the crew_* tools act as you.  This session works one item, %s, a %s job.\n\n"
+             member member id (plist-get spec :role))
+     (ordo-crew--text (or (plist-get spec :brief) ""))
+     "\n\n" (ordo-crew--text ordo-crew--pool-protocol)
+     (format "\n\nYour item is %s: %s.  It is %s: %s"
+             id (plist-get item :title) (plist-get item :state)
+             (if active
+                 "it is already yours, so continue it without crew_claim."
+               "claim it with crew_claim before you work on it."))
+     (funcall field "Ref" :ref)
+     (funcall field "Branch" :branch)
+     (funcall field "Base" :base)
+     (ordo-crew--nudge-body id (plist-get item :brief))
+     (if (ordo-crew--blank-p (plist-get item :checkpoint)) ""
+       (concat "\n\nCheckpoint: " (plist-get item :checkpoint)))
+     (if log
+         (concat "\n\nIts log, oldest first:\n" (mapconcat (lambda (line) (concat "- " line)) log "\n"))
+       ""))))
+
+(defun ordo-crew--slot-ended (member root)
+  "Slot MEMBER of ROOT's crew has no session any more.
+Its directory is settled first (see `ordo-crew--settle-slot'), then
+assignment gives it its next item.  Called when its session ends or
+fails.  Never signals."
+  (condition-case err
+      (ordo-crew--settle-slot member root)
+    (error (message "ordo-crew: directory of %s not checked: %s"
+                    member (error-message-string err))))
+  (ordo-crew--assign root))
+
+;;; Items whose owner left the crew
+
+(defun ordo-crew--dropped-p (root item)
+  "Non-nil when ITEM's owner is nobody in ROOT's crew any more.
+The owner is neither `human', `pool' nor a member or slot of any profile
+for ROOT.  The gate's own items, owned by `gate', are left to the gate."
+  (not (member (plist-get item :owner)
+               (append '("pool" "gate") (ordo-crew-members root)))))
+
+(defun ordo-crew--dropped-answers (root)
+  "The answers to a dropped item's question: ROOT's kinds, then `cancel'."
+  (append (ordo-crew-kind-names root) '("cancel")))
+
+(defun ordo-crew--undeclared-p (root item)
+  "Non-nil when ITEM is a pool item of a kind ROOT's crew no longer declares.
+Only an item that waits for the pool or that a slot owns: any other
+owner's item is not the pool's to start."
+  (and (ordo-crew-pool-item-p item)
+       (or (equal (plist-get item :owner) "pool")
+           (ordo-crew--slot-p (plist-get item :owner) root))
+       (not (member (plist-get item :kind) (ordo-crew-kind-names root)))))
+
+(defun ordo-crew--park-dropped (root item)
+  "Park ITEM of ROOT's queue on the human, who chooses its kind or cancels it.
+ITEM is open, and either its owner left the crew or its kind is no
+longer one of the crew's; see `ordo-crew--dropped-p' and
+`ordo-crew--undeclared-p'.  ordo does not guess a kind.  The numbered
+answers are `ordo-crew--dropped-answers', and
+`ordo-crew--dropped-answered' acts on the one chosen."
+  (ordo-crew-queue-park-dropped
+   root (plist-get item :id)
+   (format "%s Choose the kind of job it becomes for the pool, or cancel it. %s"
+           (if (ordo-crew--dropped-p root item)
+               (format "%s owns this item and is no longer a member of this crew, which \
+now has a pool."
+                       (plist-get item :owner))
+             (format "This item's kind is %s, which is no longer a kind of this crew."
+                     (plist-get item :kind)))
+           (string-join (seq-map-indexed (lambda (answer n) (format "(%d) %s" (1+ n) answer))
+                                         (ordo-crew--dropped-answers root))
+                        "; "))))
+
+(defun ordo-crew--park-items (root items)
+  "Park each of ITEMS of ROOT on the human with `ordo-crew--park-dropped'.
+Returns the ids parked.  Never signals."
+  (let (parked)
+    (dolist (item items)
+      (condition-case err
+          (progn (ordo-crew--park-dropped root item)
+                 (push (plist-get item :id) parked))
+        (error (message "ordo-crew: %s not parked on you: %s"
+                        (plist-get item :id) (error-message-string err)))))
+    (nreverse parked)))
+
+(defun ordo-crew--park-dropped-items (root)
+  "Park on the human each PENDING or ACTIVE item of ROOT whose owner left the crew.
+A PARKED item already waits on the human, so it is left alone, which
+also means a second call parks nothing again.  Its answer is handled by
+`ordo-crew--dropped-answered'.  A root without a pool parks nothing: its
+answers are kinds, and it has none.  Returns the ids parked.  Never
+signals."
+  (ordo-crew--park-items
+   root (seq-filter (lambda (item)
+                      (and (member (plist-get item :state) '("PENDING" "ACTIVE"))
+                           (ordo-crew--dropped-p root item)))
+                    (and (ordo-crew--pool root) (ordo-crew-queue-list root)))))
+
+(defun ordo-crew--park-undeclared (root)
+  "Park on the human each open pool item of ROOT whose kind the crew dropped.
+A waiting item, and a PENDING or ACTIVE one a slot owns; see
+`ordo-crew--undeclared-p'.  No session can be started for such an item,
+because its kind names the brief, the backend and the model.  An item a
+running session still works is left until that session ends.  A PARKED
+item is left alone, so a second call parks nothing again.  The answer
+is handled by `ordo-crew--dropped-answered'.  Returns the ids parked.
+Never signals."
+  (ordo-crew--park-items
+   root (seq-filter (lambda (item)
+                      (and (member (plist-get item :state) '("PENDING" "ACTIVE"))
+                           (ordo-crew--undeclared-p root item)
+                           (not (equal (ordo-crew--session-item (plist-get item :owner) root)
+                                       (plist-get item :id)))))
+                    (ordo-crew-queue-list root))))
+
+(defun ordo-crew--dropped-answer (root question decision)
+  "Return the answer DECISION names for a dropped item of ROOT, or nil.
+The answers are `ordo-crew--dropped-answers'.  DECISION is an answer's
+name, or one of the options of QUESTION as the decision prompt offers
+them (`ordo-crew--options'), such as \"2 — review\".  Anything else is
+no answer."
+  (let ((text (string-trim (or decision "")))
+        (options (ordo-crew--options (or question ""))))
+    (seq-find (lambda (answer)
+                (or (equal text answer)
+                    (and (member text options)
+                         (string-suffix-p (concat " — " answer) text))))
+              (ordo-crew--dropped-answers root))))
+
+(defun ordo-crew--dropped-answered (root id)
+  "Act on the human's decision on item ID in ROOT when the pool parked it.
+The item's owner left the crew, or its kind is no longer one of the
+crew's.  A kind makes it a waiting pool item of that kind, and `cancel'
+cancels it.  Any other answer parks the question again.  So does a
+decision on a question its owner had parked: the item would otherwise
+go back to an owner that no session serves, or to a kind that no
+session can be started for."
+  (when-let* ((item (ignore-errors (ordo-crew-queue-get root id)))
+              ((member (plist-get item :state) '("PENDING" "ACTIVE")))
+              (why (cond ((ordo-crew--dropped-p root item) 'owner)
+                         ((ordo-crew--undeclared-p root item) 'kind))))
+    (let ((answer (and (plist-get item :dropped-owner)
+                       (ordo-crew--dropped-answer root (plist-get item :question)
+                                                  (plist-get item :decision)))))
+      (cond
+       ((equal answer "cancel")
+        ;; The owners of the items the cancel cascaded to are told, as the
+        ;; `done' verb tells them.  ID's own owner has no session to tell.
+        (pcase-dolist (`(,child . ,owner)
+                       (ordo-crew-queue-done
+                        root "human" id
+                        (if (eq why 'owner)
+                            (format "%s is no longer a member, and the human canceled the item"
+                                    (plist-get item :owner))
+                          (format "%s is no longer a kind of this crew, and the human \
+canceled the item"
+                                  (plist-get item :kind)))
+                        t))
+          (let ((text (format "Crew item %s was canceled by human. Stop work on it." child)))
+            (cond ((ordo-crew--slot-p owner root) (ordo-crew--slot-note root child text))
+                  ((member owner (remove "human" (ordo-crew-members root)))
+                   (ordo-crew--notify owner root text t))))))
+       (answer (ordo-crew-queue-to-pool root id answer))
+       (t (ordo-crew--park-dropped root item))))))
+
+(defun ordo-crew--pool-on-change (root id verb)
+  "Run assignment in ROOT after VERB on item ID gave a slot something to start.
+A created item may wait for the pool, and a decision returns an item to
+the slot that parked it.  A decision on a slot's own question is acted
+on first, and so is one on an item the pool parked for its owner or its
+kind; see `ordo-crew--slot-answered' and `ordo-crew--dropped-answered'.
+
+A line ordo wrote on ID for its worker (verb `pool': a decision, a
+cancel, a landing) and a note somebody else added to it (verb `note')
+are also given to the slot session that works ID, when one runs; see
+`ordo-crew--slot-tell' and `ordo-crew--said'.  A slot's note on its own
+item is not sent back to it."
+  (when (and (memq verb '(pool note)) ordo-crew--said (ordo-crew--pool root))
+    (pcase-let ((`(,actor . ,text) ordo-crew--said))
+      (cond ((null actor) (ordo-crew--slot-tell root id text))
+            ((not (ordo-crew--slot-p actor root))
+             (ordo-crew--slot-tell
+              root id (format "Note on your crew item %s by %s: %s" id actor text))))))
+  (when (and (memq verb '(create decide)) (ordo-crew--pool root))
+    (when (eq verb 'decide)
+      (ordo-crew--slot-answered root id)
+      (ordo-crew--dropped-answered root id))
+    (ordo-crew--assign root)))
+
+(add-hook 'ordo-crew-changed-hook #'ordo-crew--pool-on-change t)
 
 ;;;###autoload
 (defun ordo-crew-start (root roles)
@@ -1499,7 +2408,8 @@ session that was doing it."
 Refuses while stopping would lose work -- a member working, at a prompt or
 holding messages, or an item still ACTIVE -- and says which.  FORCE, the
 prefix argument, stops anyway.  Its sleeping members and waiting wakes
-are forgotten.  The queue is untouched: a restarted crew
+are forgotten, and its pool takes no more work.  The queue is
+untouched: a restarted crew
 picks up where its items say.  The ended sessions stay listed, and
 searchable, like any past session."
   (interactive (list (ordo-crew--read-root "Stop crew: ") current-prefix-arg))
@@ -1510,7 +2420,8 @@ searchable, like any past session."
     ;; Forgotten first, so no nudge wakes a stopped crew and no ending
     ;; session admits a waiting wake.
     (let ((root (ordo-crew--normal-root root)))
-      (setq ordo-crew--sleepers (seq-remove (lambda (e) (equal (car e) root)) ordo-crew--sleepers)
+      (setq ordo-crew--pools (remove root ordo-crew--pools)
+            ordo-crew--sleepers (seq-remove (lambda (e) (equal (car e) root)) ordo-crew--sleepers)
             ordo-crew--wake-queue (seq-remove (lambda (e) (equal (car e) root))
                                               ordo-crew--wake-queue)
             ordo-crew--wake-expected (seq-remove (lambda (e) (equal (caar e) root))
@@ -1565,6 +2476,70 @@ unless FORCE (the prefix argument)."
     (ordo-crew-start-profile name)))
 
 ;;;###autoload
+(defun ordo-crew-lead (name)
+  "Start a lead session for crew profile NAME and show its chat buffer.
+A lead session is your own chat with the crew's tools.  It turns what
+you ask for into items for the pool, and reports what became of them.
+Its first message is `crew/briefs/lead-protocol.md'.  It runs in the
+profile's :root on the backend that project's sessions use, and reaches
+the crew as the actor `lead' (`ordo-crew-lead-actor'), with the tools of
+`ordo-crew-lead-tools' only.
+
+The session is no member of the crew: it is not counted against the
+pool's size or :max-awake, and the crew never nudges, wakes, refreshes
+or ends it.  Several lead sessions may run for one profile.  A profile
+whose root has no pool is refused, and so is a pool that cannot be used;
+see `ordo-crew--pool-refusal'.  Crew tools are attached when a session
+is created, so a session that already runs cannot become a lead.
+Returns the session."
+  (interactive
+   (list (completing-read
+          "Lead for crew profile: "
+          (or (mapcar #'car (seq-filter
+                             (lambda (profile)
+                               (when-let* ((root (plist-get (cdr profile) :root)))
+                                 (ordo-crew--pool (ordo-crew--normal-root root))))
+                             ordo-crew-profiles))
+              (user-error "No crew profile has a pool"))
+          nil t)))
+  (let* ((profile (or (assoc name ordo-crew-profiles)
+                      (user-error "No crew profile named %s" name)))
+         (root (ordo-crew--normal-root
+                (or (plist-get (cdr profile) :root)
+                    (user-error "Crew profile %s has no :root" name)))))
+    (unless (ordo-crew--pool root)
+      (user-error "Crew profile %s has no pool, so it takes no lead session: a lead \
+files work for a pool.  Add :pool to the profile, or give work to its members with \
+`ordo-crew-new'" name))
+    (when-let* ((refusal (ordo-crew--pool-refusal root)))
+      (user-error "%s" refusal))
+    (when (ordo-crew--unreadable ordo-crew--lead-protocol)
+      (user-error "Lead not started: no readable protocol file at %s" ordo-crew--lead-protocol))
+    (let* ((backend (if (fboundp 'ordo-session-backend-for)
+                        (ordo-session-backend-for root)
+                      ordo-session-default-backend))
+           (session (ordo-session-create (ordo-session-make-backend backend) root
+                                         (format "lead: %s" name))))
+      (puthash (ordo-session-id session) root ordo-crew--leads)
+      ;; A session that never started is no lead, whether the socket or the
+      ;; backend refused it.
+      (condition-case err
+          (progn
+            ;; A native session's crew tools run in this Emacs
+            ;; (ordo-native-tools.el).
+            (setf (ordo-session-mcp-servers session)
+                  (if (ordo-crew--provider-p backend)
+                      ordo-session-mcp-servers
+                    (append ordo-session-mcp-servers
+                            (list (ordo-crew--mcp-server ordo-crew-lead-actor root
+                                                         (ordo-crew--server-socket))))))
+            (ordo-backend-start (ordo-session-backend session) session))
+        (error (remhash (ordo-session-id session) ordo-crew--leads)
+               (signal (car err) (cdr err))))
+      (pop-to-buffer (ordo-chat-open session))
+      session)))
+
+;;;###autoload
 (defun ordo-crew-start-profile (name)
   "Start every member of crew profile NAME that is not already running.
 See `ordo-crew-profiles'.  The whole profile is checked first:
@@ -1573,8 +2548,14 @@ member name used twice starts nothing.  A :fresh-per-item member that
 owns no PENDING or ACTIVE item is recorded asleep instead of started: it
 would only sleep at its first turn end.  The lead starts first, and at
 once.  Any other member that owns such an item starts through a wake,
-so :max-awake holds (see `ordo-crew-wake').  Returns the sessions
-started."
+so :max-awake holds (see `ordo-crew-wake').  A :pool that cannot be
+used also starts nothing; see `ordo-crew--pool-refusal'.  In a root
+with a pool, each PENDING or ACTIVE item whose owner is no longer a
+member is parked on the human, who chooses the kind of pool item it
+becomes or cancels it; see `ordo-crew--park-dropped-items'.  A pool starts
+taking work: each slot gets a session for an item it owns or for the
+oldest waiting pool item, and a slot with neither starts nothing; see
+`ordo-crew--assign'.  Returns the sessions started."
   (interactive
    (list (completing-read "Crew profile: " (mapcar #'car ordo-crew-profiles) nil t)))
   (let* ((profile (or (assoc name ordo-crew-profiles)
@@ -1602,6 +2583,8 @@ started."
           (when-let* ((refusal (ordo-crew--start-refusal
                                 member (plist-get spec :role) brief)))
             (user-error "%s" refusal)))))
+    (when-let* ((refusal (ordo-crew--pool-refusal root)))
+      (user-error "%s" refusal))
     (when (ordo-crew--gated-p root)
       (require 'ordo-crew-gate)
       (ordo-crew-gate-config root))
@@ -1614,7 +2597,8 @@ started."
                     (if (plist-member spec key) (plist-get spec key)
                       (plist-get (cdr profile) key)))))
       (prog1
-          (delq nil (mapcar
+          (append
+           (delq nil (mapcar
                      (lambda (spec)
                        (let ((member (ordo-crew-member-name (ordo-crew--spec-name spec) root))
                              (start (list :role (plist-get spec :role)
@@ -1644,15 +2628,27 @@ started."
                      ;; The lead first: it starts at once and counts.
                      (append (seq-filter (lambda (spec) (equal (plist-get spec :role) "lead")) specs)
                              (seq-remove (lambda (spec) (equal (plist-get spec :role) "lead")) specs))))
+           ;; The pool last: the named members have their places under
+           ;; :max-awake before a slot takes one.
+           (when (ordo-crew--pool root)
+             ;; First the items of members the profile has dropped: the
+             ;; human chooses what the pool does with each.
+             (ordo-crew--park-dropped-items root)
+             (cl-pushnew root ordo-crew--pools :test #'equal)
+             (ordo-crew--assign root)))
         (ordo-crew--session-changed root)))))
 
 (defun ordo-crew--owner-candidates (root)
   "Return the members of ROOT's crew who can own an item, running ones first.
 The first is the default, so pressing RET never picks a member with no
-session."
-  (let* ((members (remove "human" (ordo-crew-members root)))
+session.  A crew with a pool offers `pool' after its running members and
+offers no slot: only `ordo-crew--assign' gives an item to a slot."
+  (let* ((pool (ordo-crew--pool root))
+         (members (seq-remove (lambda (m) (or (equal m "human")
+                                              (and pool (ordo-crew-slot-name-p m))))
+                              (ordo-crew-members root)))
          (running (seq-filter (lambda (m) (ordo-crew-member-session m root)) members)))
-    (append running (seq-difference members running))))
+    (append running (and pool '("pool")) (seq-difference members running))))
 
 (defconst ordo-crew--type-own "Type my own decision…"
   "The choice that opens a free-text prompt in place of a listed option.
@@ -1701,9 +2697,10 @@ is prose, and reading it as an option recorded the wrong answer once."
     (nreverse options)))
 
 ;;;###autoload
-(defun ordo-crew-new (root owner title brief &optional evidence)
+(defun ordo-crew-new (root owner title brief &optional evidence kind)
   "Create an item in ROOT's crew for OWNER with TITLE, BRIEF and EVIDENCE.
-Returns the new item's id."
+KIND is the job kind of an item for `pool', which is asked for after the
+owner.  Returns the new item's id."
   (interactive
    ;; The crew's root, asked for only when it is not obvious: picking a
    ;; directory by hand invites a member's worktree, which is a queue
@@ -1713,13 +2710,20 @@ Returns the new item's id."
           (candidates (ordo-crew--owner-candidates root))
           (owner (completing-read (format "For (default %s): " (car candidates))
                                   candidates nil t nil nil (car candidates)))
+          (kind (and (equal owner "pool")
+                     (completing-read "Kind: " (ordo-crew-kind-names root) nil t)))
           (title (read-string "Title: "))
           (brief (read-string "Brief: "))
           (evidence (read-string "Evidence file (optional): ")))
-     (list root owner title brief (unless (string-empty-p evidence) evidence))))
+     (list root owner title brief (unless (string-empty-p evidence) evidence) kind)))
+  ;; An undeclared kind is refused before anything is written.
+  (when (equal owner "pool") (ordo-crew-kind root kind))
   (let ((id (ordo-crew-queue-create root "human" :title title :brief brief
-                                           :owner owner :evidence evidence)))
-    (ordo-crew--notify owner root (ordo-crew--nudge-text root id))
+                                           :owner owner :evidence evidence :kind kind)))
+    ;; Nobody is told about a waiting pool item: the create itself runs
+    ;; `ordo-crew--assign'.
+    (unless (equal owner "pool")
+      (ordo-crew--notify owner root (ordo-crew--nudge-text root id)))
     (message "Created %s for %s" id owner)
     id))
 
@@ -1746,7 +2750,10 @@ Pick among every parked item in every project; see
 (defun ordo-crew-decide-item (root id)
   "Answer crew item ID of the project at ROOT, which is parked on you.
 Opens the item's evidence alongside, offers its numbered options, and
-tells the owner."
+tells the owner.  An owner that is a pool slot is told by a note on the
+item.  Nobody is told when the decision did not return the item to its
+owner: the pool acts on an answer to its own question, and an owner that
+left the crew would only be left expected to act."
   (let* ((item (ordo-crew-queue-get root id))
          (question (or (plist-get item :question) ""))
          (evidence (plist-get item :evidence))
@@ -1778,10 +2785,20 @@ tells the owner."
                           (read-string (concat shown "Your decision: "))
                         picked))))
       (when (string-empty-p decision) (user-error "No decision given; nothing recorded"))
-      (let ((owner (ordo-crew-queue-decide root id decision)))
-        (ordo-crew--expect owner root id)
-        (ordo-crew--notify
-         owner root (ordo-crew--decision-text root id decision))
+      (let* ((owner (ordo-crew-queue-decide root id decision))
+             (now (ordo-crew-queue-get root id)))
+        (cond
+         ;; The hook already acted on it: a slot's question, or an item
+         ;; the pool parked, which is closed, parked again or the pool's.
+         ((not (and (equal (plist-get now :owner) owner)
+                    (member (plist-get now :state) '("PENDING" "ACTIVE")))))
+         ;; A slot is not told by name.  The session that works the item
+         ;; reads the decision in its log.
+         ((ordo-crew--slot-p owner root)
+          (ordo-crew--slot-note root id (ordo-crew--decision-text root id decision)))
+         (t (ordo-crew--expect owner root id)
+            (ordo-crew--notify
+             owner root (ordo-crew--decision-text root id decision))))
         (message "Decided %s" id)))))
 
 ;;;###autoload
@@ -1830,6 +2847,8 @@ The dot needs `ordo-crew-list' loaded; see `ordo-crew-health'."
 
 (setq ordo-crew-queue-workdir-function #'ordo-crew--member-directory
       ordo-crew-rpc-members-function #'ordo-crew-members
+      ordo-crew-rpc-kinds-function #'ordo-crew-kind-names
+      ordo-crew-rpc-own-item-function #'ordo-crew--session-item
       ordo-crew-rpc-notify-function #'ordo-crew--notify
       ordo-crew-rpc-closed-function #'ordo-crew--item-closed
       ordo-crew-rpc-heard-function #'ordo-crew--heard

@@ -27,6 +27,7 @@ Every member gets an `ordo-test-backend', kept in `crew-test--backends'."
             (ordo-session-directory (make-temp-file "crew-sessions" t))
             (ordo-crew--members (make-hash-table :test #'equal))
             (ordo-crew--sleepers nil)
+            (ordo-crew--pools nil)
             (ordo-crew--wake-queue nil)
             (ordo-crew--wake-expected nil)
             (ordo-crew--failed-starts nil)
@@ -1389,10 +1390,11 @@ ANSWER `cancelled' ends the turn with the request unanswered."
 
 ;;;; The rule ledger
 
-(defun crew-test--brief-rule-labels ()
-  "Every rule label in the generic briefs: all-caps words before a colon or stop."
+(defun crew-test--brief-rule-labels (&optional briefs)
+  "Every rule label in the generic briefs: all-caps words before a colon or stop.
+BRIEFS, when non-nil, names the briefs to read instead, without \".md\"."
   (let ((case-fold-search nil) labels)
-    (dolist (role '("owner" "check" "check-gated" "lead" "protocol"))
+    (dolist (role (or briefs '("owner" "check" "check-gated" "lead" "protocol")))
       (with-temp-buffer
         (insert-file-contents
          (expand-file-name (format "crew/briefs/%s.md" role) ordo-crew--package-dir))
@@ -1433,6 +1435,256 @@ ANSWER `cancelled' ends the turn with the request unanswered."
                    (crew-test--brief-rule-labels))))
     (should (crew-test--brief-rule-labels))
     (should-not missing)))
+
+(ert-deftest crew-every-kind-brief-rule-has-a-ledger-row ()
+  "A kind brief's rule needs a row that names that brief, as (kinds/NAME)."
+  (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))
+         (ledger (with-temp-buffer (insert-file-contents file) (buffer-string))))
+    (dolist (kind '("build" "review" "review-gated" "fix" "rules"))
+      (let ((labels (crew-test--brief-rule-labels (list (concat "kinds/" kind)))))
+        (should labels)
+        (dolist (label labels)
+          (should (string-match-p
+                   (format "^| %s (\\(?:kinds/[a-z]+, \\)*kinds/%s[,)]"
+                           (regexp-quote label) kind)
+                   ledger)))))))
+
+(ert-deftest crew-kind-briefs-carry-the-pool-rules ()
+  (dolist (kind ordo-crew-shipped-kinds)
+    (let ((brief (ordo-crew--text (plist-get (cdr kind) :brief))))
+      (should (string-match-p "^- NOTES FIRST: call crew_show" brief))
+      (should (string-match-p "^- COMMIT BEFORE YOU LEAVE:" brief))
+      (should-not (string-match-p "git checkout" brief))
+      (should (eq (and (string-match-p "^- YOUR DIRECTORY:" brief) t)
+                  (not (equal (car kind) "rules"))))
+      (pcase (car kind)
+        ("build" (should (string-match-p "detached HEAD at the[ \n]+item's base" brief)))
+        ((or "review" "fix")
+         (should (string-match-p "already on the item's branch" brief))))
+      ;; An item that is already ACTIVE is continued without a claim.
+      (should (string-match-p "claim it (crew_claim) if it is PENDING" brief))
+      (should-not (string-match-p "Claim the item (crew_claim) before" brief))
+      (should-not (string-match-p "READ, DON'T RE-RUN" brief))
+      (unless (equal (car kind) "rules")
+        (should (string-match-p "`to: pool`[ \n]+and `kind: \\(?:review\\|fix\\)`" brief)))
+      ;; A kind brief never tells a worker to name a member.
+      (should-not (string-match-p "member name from the crew's profile" brief)))))
+
+;;;; The pool in a profile
+
+(ert-deftest crew-a-pool-of-three-yields-three-slots ()
+  (crew-main-test--with root
+    (let* ((base (file-name-as-directory (make-temp-file "crew-pool" t)))
+           (format-string (concat base "wt-%d/"))
+           (ordo-crew-profiles
+            `(("p" :root ,root
+               :pool (:size 3 :directory ,format-string
+                            :claude-settings (:autoMemoryEnabled :false))))))
+      (dotimes (n 3)
+        (make-directory (format format-string (1+ n)))
+        (crew-test--git (format format-string (1+ n)) "init" "-q"))
+      (should (equal (mapcar (lambda (spec) (plist-get spec :name))
+                             (ordo-crew--slot-specs root))
+                     '("w-1" "w-2" "w-3")))
+      (should (equal (mapcar (lambda (spec) (plist-get spec :directory))
+                             (ordo-crew--slot-specs root))
+                     (list (concat base "wt-1/") (concat base "wt-2/") (concat base "wt-3/"))))
+      (should (equal (plist-get (car (ordo-crew--slot-specs root)) :claude-settings)
+                     '(:autoMemoryEnabled :false)))
+      (should (equal (ordo-crew-members root)
+                     (list "human" (ordo-crew-member-name "w-1" root)
+                           (ordo-crew-member-name "w-2" root)
+                           (ordo-crew-member-name "w-3" root))))
+      (should (equal (ordo-crew--member-directory (ordo-crew-member-name "w-2" root) root)
+                     (concat base "wt-2/")))
+      ;; Starting the profile starts no slot: assignment does that.
+      (should-not (ordo-crew-start-profile "p"))
+      (should (= (crew-test--starts) 0)))))
+
+(ert-deftest crew-named-members-and-a-pool-share-a-profile ()
+  (crew-main-test--with root
+    (let* ((base (file-name-as-directory (make-temp-file "crew-pool" t)))
+           (ordo-crew-roles '(("owner" :brief "b" :backend "claude")))
+           (ordo-crew-profiles
+            `(("p" :root ,root :members ((:role "owner"))
+               :pool (:size 1 :directory ,(concat base "wt-%d/"))))))
+      (make-directory (concat base "wt-1/"))
+      (crew-test--git (concat base "wt-1/") "init" "-q")
+      (should (equal (ordo-crew-members root)
+                     (list "human" (ordo-crew-member-name "owner" root)
+                           (ordo-crew-member-name "w-1" root))))
+      (should (= (length (ordo-crew-start-profile "p")) 1)))))
+
+(ert-deftest crew-a-pool-profile-is-checked-before-anything-starts ()
+  (crew-main-test--with root
+    (let* ((base (file-name-as-directory (make-temp-file "crew-pool" t)))
+           (dirs (concat base "wt-%d/"))
+           (ordo-crew-roles '(("owner" :brief "b" :backend "claude")))
+           ;; One root per profile: a pool belongs to its root.
+           (cases
+            `(("slot-name" "member w-2 cannot have a slot's name"
+               :members ((:role "owner" :name "w-2"))
+               :pool (:size 2 :directory ,dirs))
+              ("no-size" ":pool needs a :size of 1 or more"
+               :members ((:role "owner"))
+               :pool (:directory ,dirs))
+              ("no-format" ":pool needs a :directory format string"
+               :members ((:role "owner"))
+               :pool (:size 2))
+              ("one-directory" "must take the slot number"
+               :members ((:role "owner"))
+               :pool (:size 2 :directory ,base))
+              ("no-directory" ,(concat "Crew slot w-3: no directory "
+                                       (regexp-quote (format dirs 3)))
+               :members ((:role "owner"))
+               :pool (:size 3 :directory ,dirs))
+              ("bad-brief" "Crew kind docs has no readable brief file at /nonexistent/docs.md"
+               :members ((:role "owner"))
+               :pool (:size 2 :directory ,dirs)
+               :kinds (("docs" :brief "/nonexistent/docs.md")))
+              ("kind-role" "Crew kind owner has the name of a member role (lead, owner)"
+               :members ((:role "owner"))
+               :pool (:size 2 :directory ,dirs)
+               :kinds (("owner" :brief "b")))
+              ("kind-lead" "Crew kind lead has the name of a member role (lead, owner)"
+               :members ((:role "owner"))
+               :pool (:size 2 :directory ,dirs)
+               :kinds (("lead" :brief "b")))
+              ;; wt-1 exists and is a plain directory.
+              ("plain" ,(format "Crew slot w-1: its directory %s is not a git worktree of its own\\'"
+                                (regexp-quote (format dirs 1)))
+               :members ((:role "owner"))
+               :pool (:size 2 :directory ,dirs))))
+           (ordo-crew-profiles
+            (mapcar (lambda (case)
+                      `(,(car case)
+                        :root ,(file-name-as-directory
+                                (expand-file-name (car case) root))
+                        ,@(cddr case)))
+                    cases)))
+      (make-directory (format dirs 1))
+      (make-directory (format dirs 2))
+      (dolist (case cases)
+        (make-directory (expand-file-name (car case) root))
+        (let ((err (should-error (ordo-crew-start-profile (car case)) :type 'user-error)))
+          (should (string-match-p (cadr case) (cadr err))))
+        ;; A pool that cannot be used never signals from the member list.
+        (should (ordo-crew-members (expand-file-name (car case) root))))
+      (should-not (ordo-crew--slot-specs (expand-file-name "no-size" root)))
+      (should-not (ordo-crew--slot-specs (expand-file-name "no-format" root)))
+      (should (= (crew-test--starts) 0)))))
+
+(ert-deftest crew-a-pool-root-is-checked-across-its-profiles ()
+  "The pool belongs to the root, so every profile for the root is checked."
+  (crew-main-test--with root
+    (let* ((base (file-name-as-directory (make-temp-file "crew-pool" t)))
+           (dirs (concat base "wt-%d/"))
+           (ordo-crew-roles '(("owner" :brief "b" :backend "claude")))
+           (ordo-crew-profiles
+            `(("pool" :root ,root :pool (:size 1 :directory ,dirs))
+              ("lanes" :root ,root :members ((:role "owner" :name "w-1"))))))
+      (make-directory (format dirs 1))
+      (dolist (name '("pool" "lanes"))
+        (let ((err (should-error (ordo-crew-start-profile name) :type 'user-error)))
+          (should (string-match-p "Crew profile lanes: .* member w-1 cannot have a slot's name"
+                                  (cadr err)))))
+      ;; A kind brief that cannot be read in the other profile refuses both.
+      (setq ordo-crew-profiles
+            `(("pool" :root ,root :pool (:size 1 :directory ,dirs))
+              ("lanes" :root ,root :members ((:role "owner"))
+               :kinds (("docs" :brief "/nonexistent/docs.md")))))
+      (dolist (name '("pool" "lanes"))
+        (let ((err (should-error (ordo-crew-start-profile name) :type 'user-error)))
+          (should (string-match-p "Crew kind docs has no readable brief" (cadr err)))))
+      (should (= (crew-test--starts) 0)))))
+
+(ert-deftest crew-a-gated-pool-reviewer-reads-and-does-not-re-run ()
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles
+           `(("p" :root ,root :check ("sh" "check.sh")
+              :pool (:size 1 :directory "/tmp/wt-%d/")))))
+      (should (string-match-p "READ, DON'T RE-RUN" (ordo-crew-kind-brief root "review")))
+      (should-not (string-match-p "READ, DON'T RE-RUN" (ordo-crew-kind-brief root "build")))
+      (should-not (string-match-p "READ, DON'T RE-RUN" (ordo-crew-kind-brief root "fix"))))
+    (let ((ordo-crew-profiles
+           `(("p" :root ,root :pool (:size 1 :directory "/tmp/wt-%d/")
+              :kinds (("docs" :brief "Write the docs."))))))
+      (should-not (string-match-p "READ, DON'T RE-RUN" (ordo-crew-kind-brief root "review")))
+      (should (string-match-p "Run the tests yourself" (ordo-crew-kind-brief root "review")))
+      ;; A brief given as text is returned as it is.
+      (should (equal (ordo-crew-kind-brief root "docs") "Write the docs."))
+      (should-error (ordo-crew-kind-brief root "deploy") :type 'ordo-crew-error))))
+
+(ert-deftest crew-a-profile-kind-overrides-a-shipped-one ()
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles
+           `(("p" :root ,root :pool (:size 1 :directory "/tmp/wt-%d/")
+              :kinds (("review" :model "opus")
+                      ("docs" :brief "Write the docs." :backend "claude" :model "haiku"))))))
+      (should (equal (ordo-crew-kind-names root) '("build" "review" "fix" "rules" "docs")))
+      (should (equal (plist-get (ordo-crew-kind root "review") :model) "opus"))
+      ;; The keys the entry does not set stay the shipped ones.
+      (should (equal (plist-get (ordo-crew-kind root "review") :backend) "claude"))
+      (should (string-suffix-p "crew/briefs/kinds/review.md"
+                               (plist-get (ordo-crew-kind root "review") :brief)))
+      (should (equal (plist-get (ordo-crew-kind root "docs") :model) "haiku"))
+      ;; The shipped data is not changed by a profile.
+      (should (equal (plist-get (cdr (assoc "review" ordo-crew-shipped-kinds)) :model)
+                     "sonnet")))))
+
+(ert-deftest crew-the-shipped-kinds-have-their-models-and-briefs ()
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles `(("p" :root ,root :pool (:size 1 :directory "/tmp/wt-%d/")))))
+      (should (equal (mapcar (lambda (kind) (list (car kind) (plist-get (cdr kind) :backend)
+                                                  (plist-get (cdr kind) :model)))
+                             (ordo-crew-kinds root))
+                     '(("build" "claude" "opus") ("review" "claude" "sonnet")
+                       ("fix" "claude" "opus") ("rules" "claude" "sonnet"))))
+      (dolist (kind (ordo-crew-kinds root))
+        (should (file-readable-p (plist-get (cdr kind) :brief)))))))
+
+(ert-deftest crew-an-undeclared-kind-fails-with-the-declared-list ()
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles `(("p" :root ,root :pool (:size 1 :directory "/tmp/wt-%d/")))))
+      (let ((err (should-error (ordo-crew-kind root "deploy") :type 'ordo-crew-error)))
+        (should (string-match-p "deploy is not a kind of this crew" (cadr err)))
+        (should (string-match-p "kinds: build, review, fix, rules" (cadr err)))))))
+
+(ert-deftest crew-the-tools-read-the-kinds-of-the-profile ()
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles
+           `(("p" :root ,root :pool (:size 2 :directory "/tmp/wt-%d/")
+              :kinds (("docs" :brief "Write the docs."))))))
+      (should (eq ordo-crew-rpc-kinds-function #'ordo-crew-kind-names))
+      (let ((id (alist-get 'id (ordo-crew--rpc-dispatch
+                                "lead" root "create"
+                                '((title . "T") (brief . "b") (owner . "pool")
+                                  (kind . "docs"))))))
+        (should (ordo-crew-waiting-pool-item-p (ordo-crew-queue-get root id))))
+      (let ((err (should-error (ordo-crew--rpc-dispatch
+                                "lead" root "create"
+                                `((title . "T") (brief . "b")
+                                  (owner . ,(ordo-crew-member-name "w-2" root))))
+                               :type 'ordo-crew-error)))
+        (should (string-match-p "use pool with a kind" (cadr err))))
+      (should (= (length (ordo-crew-queue-list root)) 1)))))
+
+(ert-deftest crew-a-profile-without-a-pool-parses-as-it-did ()
+  (crew-main-test--with root
+    (let* ((ordo-crew-roles '(("owner" :brief "b" :backend "claude")
+                              ("check" :brief "b" :backend "claude")))
+           (ordo-crew-profiles
+            `(("p" :root ,root :kinds (("review" :model "opus"))
+               :members ((:role "owner" :name "w-1") (:role "check"))))))
+      (should-not (ordo-crew--pool root))
+      (should-not (ordo-crew--slot-specs root))
+      (should-not (ordo-crew-kinds root))
+      (should-not (ordo-crew--pool-refusal root))
+      (should (equal (ordo-crew-members root)
+                     (list "human" (ordo-crew-member-name "w-1" root)
+                           (ordo-crew-member-name "check" root))))
+      ;; Without a pool a member may have a name of a slot's form.
+      (should (= (length (ordo-crew-start-profile "p")) 2)))))
 
 ;;;; Lean Claude settings for members
 
@@ -2075,5 +2327,1572 @@ a head whose start fails stays at the head."
       (setf (alist-get id ordo-crew--limit-nudged nil nil #'equal) (current-time))
       (ordo-crew-end-member "owner@my-app" root)
       (should-not ordo-crew--limit-nudged))))
+
+;;; The pool: assignment and the slot session (2026-12-29)
+
+(require 'ordo-crew-test-git)
+
+(defmacro crew-pool-test--with (spec &rest body)
+  "Run BODY with a started pool.  SPEC is (ROOT SIZE . PROFILE-KEYS).
+ROOT is a repository on main, and slot N works in its own worktree
+wt-N beside it, detached at main's commit.  PROFILE-KEYS are added to
+the profile \"p\"."
+  (declare (indent 1))
+  (let ((root (car spec)) (size (cadr spec)) (keys (cddr spec)))
+    `(crew-main-test--with ,root
+       (let* ((parent (file-name-directory (directory-file-name ,root)))
+              (ordo-crew-profiles
+               (list (append (list "p" :root ,root
+                                   :pool (list :size ,size
+                                               :directory (concat parent "wt-%d/")))
+                             (list ,@keys)))))
+         (crew-test--repo ,root)
+         (dotimes (n ,size)
+           (crew-test--git ,root "worktree" "add" "-q" "--detach"
+                           (format "%swt-%d" parent (1+ n))))
+         (ordo-crew-start-profile "p")
+         ,@body))))
+
+(defun crew-pool-test--dir (root n)
+  "The directory of slot N of ROOT's pool."
+  (format "%swt-%d/" (file-name-directory (directory-file-name root)) n))
+
+(defun crew-pool-test--name (n)
+  "The member name of slot N."
+  (format "w-%d@my-app" n))
+
+(defun crew-pool-test--session (root n)
+  "The running session of slot N of ROOT's pool, or nil."
+  (ordo-crew-member-session (crew-pool-test--name n) root))
+
+(defun crew-pool-test--item (session)
+  "The id of the item SESSION was started for."
+  (plist-get (ordo-crew--get session :spec) :item))
+
+(defun crew-pool-test--create (root kind title &rest keys)
+  "File a waiting pool item of KIND with TITLE in ROOT, as a lead would."
+  (apply #'ordo-crew-queue-create root "lead" :title title :owner "pool" :kind kind keys))
+
+(defun crew-pool-test--owner (root id)
+  (plist-get (ordo-crew-queue-get root id) :owner))
+
+(defun crew-pool-test--state (root id)
+  (plist-get (ordo-crew-queue-get root id) :state))
+
+(defun crew-pool-test--head (dir)
+  "DIR's checked-out branch, or \"HEAD\" when it is detached."
+  (crew-test--git-out dir "rev-parse" "--abbrev-ref" "HEAD"))
+
+(defun crew-pool-test--commit (dir branch file)
+  "In DIR, create BRANCH, commit FILE on it and return the sha."
+  (crew-test--git dir "checkout" "-q" "-b" branch)
+  (with-temp-file (expand-file-name file dir) (insert file "\n"))
+  (crew-test--git dir "add" file)
+  (crew-test--git dir "commit" "-q" "-m" file)
+  (crew-test--git-out dir "rev-parse" "HEAD"))
+
+(defun crew-pool-test--questions (root)
+  "The open items that keep a slot of ROOT's pool out of assignment."
+  (seq-filter (lambda (item) (and (plist-get item :pool-slot)
+                                  (member (plist-get item :state) ordo-crew--open-states)))
+              (ordo-crew-queue-list root)))
+
+(ert-deftest crew-pool-runs-one-session-per-slot ()
+  "R1: size 3 and five waiting items: three sessions run and two items wait."
+  (crew-pool-test--with (root 3)
+    (should-not (ordo-crew--member-sessions root))
+    (let ((ids (cl-loop for n from 1 to 5
+                        collect (crew-pool-test--create root "build" (format "Job %d" n)))))
+      (should (= (length (ordo-crew--member-sessions root)) 3))
+      (should (= (crew-test--starts) 3))
+      (should (equal (mapcar (lambda (id) (crew-pool-test--owner root id)) ids)
+                     '("w-1@my-app" "w-2@my-app" "w-3@my-app" "pool" "pool")))
+      (should (equal (mapcar (lambda (id) (crew-pool-test--state root id)) ids)
+                     '("PENDING" "PENDING" "PENDING" "PENDING" "PENDING")))
+      (dotimes (n 3)
+        (should (equal (crew-pool-test--item (crew-pool-test--session root (1+ n)))
+                       (nth n ids))))
+      ;; Another pass starts nothing: every slot has its session.
+      (should-not (ordo-crew--assign root))
+      (ordo-crew--watch)
+      (should (= (crew-test--starts) 3)))))
+
+(ert-deftest crew-pool-of-two-starts-one-session-for-one-item ()
+  (crew-pool-test--with (root 2)
+    (let ((id (crew-pool-test--create root "build" "Only job")))
+      (should (= (crew-test--starts) 1))
+      (should (equal (crew-pool-test--owner root id) "w-1@my-app"))
+      (should-not (crew-pool-test--session root 2)))))
+
+(ert-deftest crew-pool-waiting-items-start-with-the-profile ()
+  "Items filed before the profile starts are taken when it does."
+  (crew-pool-test--with (root 2)
+    (ordo-crew-stop root)
+    (should-not (member root ordo-crew--pools))
+    (let ((a (crew-pool-test--create root "build" "A")))
+      ;; A stopped pool takes nothing.
+      (should (equal (crew-pool-test--owner root a) "pool"))
+      (should-not (ordo-crew--assign root))
+      (let ((started (ordo-crew-start-profile "p")))
+        (should (= (length started) 1))
+        (should (eq (car started) (crew-pool-test--session root 1)))
+        (should (equal (crew-pool-test--owner root a) "w-1@my-app"))))))
+
+(ert-deftest crew-pool-keeps-to-max-awake ()
+  (crew-pool-test--with (root 3 :max-awake 2)
+    (let ((ids (cl-loop for n from 1 to 3
+                        collect (crew-pool-test--create root "build" (format "Job %d" n)))))
+      (should (= (length (ordo-crew--member-sessions root)) 2))
+      (should (equal (crew-pool-test--owner root (nth 2 ids)) "pool")))))
+
+(ert-deftest crew-pool-session-works-exactly-one-item ()
+  "R2: a slot closes A while B waits: A's session ends and B gets a new one."
+  (crew-pool-test--with (root 1)
+    (let* ((a (crew-pool-test--create root "build" "Job A"))
+           (b (crew-pool-test--create root "build" "Job B"))
+           (first (crew-pool-test--session root 1)))
+      (should (equal (crew-pool-test--item first) a))
+      (should (equal (crew-pool-test--owner root b) "pool"))
+      (crew-test--ready first)
+      ;; Its item is still its open work, so a turn end leaves it running.
+      (should (eq first (crew-pool-test--session root 1)))
+      (ordo-crew-queue-claim root (crew-pool-test--name 1) a)
+      (crew-test--turn first)
+      (should (eq first (crew-pool-test--session root 1)))
+      (ordo-crew-queue-done root (crew-pool-test--name 1) a "ITEM a | DONE | sha none")
+      ;; Closing does not end the turn: the session ends when the turn does.
+      (should (eq first (crew-pool-test--session root 1)))
+      (crew-test--turn first)
+      (should (eq (ordo-session-status first) 'done))
+      (let ((second (crew-pool-test--session root 1)))
+        (should second)
+        (should-not (eq second first))
+        (should (equal (crew-pool-test--item second) b))
+        (should (equal (crew-pool-test--owner root b) "w-1@my-app"))
+        (should (= (crew-test--starts) 2))
+        (crew-test--turn second)
+        (let ((intro (car (crew-test--prompts second))))
+          (should (string-match-p "Job B" intro))
+          (should-not (string-match-p "Job A" intro)))))))
+
+(ert-deftest crew-pool-session-ends-when-its-item-is-parked ()
+  (crew-pool-test--with (root 1)
+    (let* ((a (crew-pool-test--create root "build" "Job A"))
+           (first (crew-pool-test--session root 1)))
+      (crew-test--ready first)
+      (ordo-crew-queue-claim root (crew-pool-test--name 1) a)
+      (ordo-crew-queue-park root (crew-pool-test--name 1) a "Which one? (1) this; (2) that")
+      (crew-test--turn first)
+      (should (eq (ordo-session-status first) 'done))
+      ;; A parked item is not open work, so nothing starts for it.
+      (should-not (crew-pool-test--session root 1))
+      (should (= (crew-test--starts) 1)))))
+
+(ert-deftest crew-pool-review-runs-in-a-new-session-on-the-kinds-model ()
+  "R3 and R5: in a pool of one, the review of a build starts in a new session,
+with the review kind's model, backend and brief."
+  (crew-pool-test--with (root 1 :kinds '(("build" :model "big" :backend "claude")
+                                          ("review" :model "small" :backend "pi")))
+    (let ((backends nil)
+          (make (symbol-function 'ordo-session-make-backend)))
+      (cl-letf (((symbol-function 'ordo-session-make-backend)
+                 (lambda (name) (push name backends) (funcall make name))))
+        (let* ((id (crew-pool-test--create root "build" "Feature"))
+               (builder (crew-pool-test--session root 1))
+               (me (crew-pool-test--name 1))
+               (dir (crew-pool-test--dir root 1)))
+          (should (equal (ordo-session-model builder) "big"))
+          (should (equal (plist-get (ordo-crew--get builder :spec) :role) "build"))
+          (crew-test--ready builder)
+          (should (string-match-p "\\`You are w-1@my-app, a pool worker" (car (crew-test--prompts builder))))
+          (should (string-match-p "You build\\." (car (crew-test--prompts builder))))
+          (ordo-crew-queue-claim root me id)
+          (let* ((sha (crew-pool-test--commit dir "feat" "f.txt"))
+                 (review (ordo-crew-queue-handoff
+                          root me id "pool"
+                          (format "ITEM %s | HANDED | branch feat | sha %s | tests 1p/0f | next: review" id sha)
+                          nil nil "feat" nil "review")))
+            (should (equal (crew-pool-test--owner root review) "pool"))
+            (crew-test--turn builder)
+            (should (eq (ordo-session-status builder) 'done))
+            (let ((reviewer (crew-pool-test--session root 1)))
+              (should reviewer)
+              (should-not (eq reviewer builder))
+              (should (equal (crew-pool-test--item reviewer) review))
+              (should (equal (crew-pool-test--owner root review) me))
+              (should (equal (ordo-session-model reviewer) "small"))
+              (should (equal (plist-get (ordo-crew--get reviewer :spec) :role) "review"))
+              (should (equal (reverse backends) '("claude" "pi")))
+              (should (equal (crew-pool-test--head dir) "feat"))
+              (crew-test--turn reviewer)
+              (let ((intro (car (crew-test--prompts reviewer))))
+                (should (string-match-p "You review\\." intro))
+                (should-not (string-match-p "You build\\." intro))
+                (should (string-match-p "Branch: feat" intro))
+                ;; The builder's hand-off is in the item the reviewer gets.
+                (should (string-match-p (regexp-quote sha) intro))))))))))
+
+(ert-deftest crew-pool-intro-carries-the-pool-protocol-and-the-item ()
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--create root "build" "Feature" :brief "Add the thing." :ref "PRL-1"))
+           (session (crew-pool-test--session root 1)))
+      (ordo-crew-queue-note root "human" id "use the new helper")
+      (crew-test--turn session)
+      (let ((intro (car (crew-test--prompts session))))
+        (should (= (length (crew-test--prompts session)) 1))
+        (should (string-match-p "REACH OTHERS THROUGH THE POOL" intro))
+        (should (string-match-p "AN ACTIVE ITEM IS YOURS" intro))
+        (should-not (string-match-p "role@project" intro))
+        (should-not (string-match-p "REACH OTHER MEMBERS ONLY THROUGH CREW ITEMS" intro))
+        (should (string-match-p (format "Your item is %s: Feature\\.  It is PENDING: claim it" id) intro))
+        (should (string-match-p "Ref: PRL-1" intro))
+        (should (string-match-p "Add the thing\\." intro))
+        (should (string-match-p "note by human: use the new helper" intro))))))
+
+(ert-deftest crew-pool-protocol-rules-have-ledger-rows ()
+  (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))
+         (ledger (with-temp-buffer (insert-file-contents file) (buffer-string)))
+         (labels (crew-test--brief-rule-labels '("pool-protocol"))))
+    (should (member "REACH OTHERS THROUGH THE POOL" labels))
+    (dolist (label labels)
+      (should (string-match-p (format "^| %s (pool-protocol)" (regexp-quote label)) ledger)))
+    ;; The kind briefs leave the wording of the protocol to the protocol.
+    (dolist (kind ordo-crew-shipped-kinds)
+      (should-not (string-match-p "Where[ \n]+the protocol says"
+                                  (ordo-crew--text (plist-get (cdr kind) :brief)))))))
+
+(ert-deftest crew-pool-context-limit-ends-the-session-and-resumes-the-item ()
+  "A :fresh-at-context end in the middle of an item is a session end:
+the same item starts again in a new session, with no same-spec restart."
+  (crew-pool-test--with (root 1 :fresh-at-context 100000)
+    (let* ((id (crew-pool-test--create root "build" "Long job"))
+           (first (crew-pool-test--session root 1)))
+      (should (= (plist-get (ordo-crew--get first :spec) :fresh-at-context) 100000))
+      (crew-test--ready first)
+      (ordo-crew-queue-claim root (crew-pool-test--name 1) id)
+      (crew-sleep-test--usage first 150000 1.0)
+      (crew-test--turn first)
+      (should (= (length (crew-sleep-test--asks first)) 1))
+      (should (eq first (crew-pool-test--session root 1)))
+      (ordo-crew-queue-checkpoint root (crew-pool-test--name 1) id "half | the rest")
+      (crew-test--turn first)
+      (should (eq (ordo-session-status first) 'done))
+      (let ((second (crew-pool-test--session root 1)))
+        (should-not (eq second first))
+        (should (equal (crew-pool-test--item second) id))
+        (should (equal (crew-pool-test--state root id) "ACTIVE"))
+        (crew-test--turn second)
+        (let ((intro (car (crew-test--prompts second))))
+          (should (string-match-p "It is ACTIVE: it is already yours, so continue it without crew_claim" intro))
+          (should (string-match-p "Checkpoint: half | the rest" intro)))))))
+
+(ert-deftest crew-pool-never-refreshes-a-slot-with-its-own-spec ()
+  (crew-pool-test--with (root 1)
+    (crew-pool-test--create root "build" "Job")
+    (let ((session (crew-pool-test--session root 1)))
+      (crew-test--ready session)
+      (ordo-crew--put session :refresh t)
+      (should-not (ordo-crew--maybe-refresh session))
+      (should (eq session (crew-pool-test--session root 1)))
+      (should (= (crew-test--starts) 1)))))
+
+(ert-deftest crew-pool-slot-resumes-its-own-item-before-a-waiting-one ()
+  "R9: w-2 parked C and its session ended.  The human decides C while D is
+waiting and older.  w-2 starts C, and D waits for another slot."
+  (crew-pool-test--with (root 2)
+    (let ((x (crew-pool-test--create root "build" "Job X"))
+          (w2 (crew-pool-test--name 2))
+          c d)
+      (should (equal (crew-pool-test--owner root x) "w-1@my-app"))
+      ;; Assignment is held while the case is laid out, as it is between
+      ;; two ticks: D is filed first, and C is w-2's and parked.
+      (let ((ordo-crew--assigning t))
+        (setq d (crew-pool-test--create root "build" "Job D")
+              c (crew-pool-test--create root "build" "Job C"))
+        (ordo-crew-queue-assign root c w2)
+        (ordo-crew-queue-claim root w2 c)
+        (ordo-crew-queue-park root w2 c "Which way? (1) left; (2) right"))
+      (should-not (crew-pool-test--session root 2))
+      (cl-letf (((symbol-function 'completing-read) (lambda (_p coll &rest _) (car coll))))
+        (ordo-crew-decide-item root c))
+      (let ((session (crew-pool-test--session root 2)))
+        (should session)
+        (should (equal (crew-pool-test--item session) c))
+        (should (equal (crew-pool-test--state root c) "ACTIVE"))
+        ;; D is older and still waits: w-1 works X.
+        (should (equal (crew-pool-test--owner root d) "pool"))
+        (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) x))
+        ;; The decision is a note on the item, and the new session reads it.
+        (should (seq-find (lambda (line) (string-match-p "pool: Decision on crew item .*: 1 — left" line))
+                          (plist-get (ordo-crew-queue-get root c) :log)))
+        (crew-test--turn session)
+        (should (= (length (crew-test--prompts session)) 1))
+        (should (string-match-p "pool: Decision on crew item" (car (crew-test--prompts session))))))))
+
+(ert-deftest crew-pool-slot-is-told-nothing-by-name-and-never-woken ()
+  "R4b: a slot gets no nudge and no wake by its name.  A cancel is a note
+on its item, and reaches the session that works that item."
+  (crew-pool-test--with (root 2)
+    (let* ((a (crew-pool-test--create root "build" "Job A"))
+           (session (crew-pool-test--session root 1))
+           (me (crew-pool-test--name 1))
+           (other (crew-pool-test--name 2)))
+      (crew-test--ready session)
+      (let ((before (length (crew-test--prompts session)))
+            (expected (copy-tree (ordo-crew--get session :expected))))
+        (ordo-crew--notify me root "hello worker" t)
+        (ordo-crew--expect me root "some-other-item")
+        (should-not (ordo-crew--get session :pending))
+        (should (equal (ordo-crew--get session :expected) expected))
+        (should (= (length (crew-test--prompts session)) before))
+        ;; No session, and still nothing starts by name.
+        (ordo-crew--notify other root "hello")
+        (should-not (ordo-crew-wake other root '("hello")))
+        (should-not (crew-pool-test--session root 2))
+        (should-not ordo-crew--wake-queue)
+        (should (= (crew-test--starts) 1))
+        ;; Not even when w-2 owns a PENDING item: between two ticks only
+        ;; assignment starts its session.
+        (let ((ordo-crew--assigning t))
+          (ordo-crew-queue-assign root (crew-pool-test--create root "build" "Job C") other)
+          (ordo-crew--notify other root "your item waits")
+          (should-not (ordo-crew-wake other root '("your item waits")))
+          (should-not (ordo-crew-wake other root nil t))
+          (should-not (crew-pool-test--session root 2))
+          (should-not ordo-crew--wake-queue)
+          (should-not ordo-crew--wake-expected)
+          (should (= (crew-test--starts) 1)))
+        ;; The lead cancels the item w-1 works: the cancel is a note on the
+        ;; item, and the session that works the item is given it.
+        (ordo-crew--rpc-dispatch "lead" root "done" `((id . ,a) (reason . "not needed") (canceled . t)))
+        (let ((text (format "Crew item %s was canceled by lead. Stop work on it." a)))
+          (should (seq-find (lambda (line) (string-suffix-p (concat "pool: " text) line))
+                            (plist-get (ordo-crew-queue-get root a) :log)))
+          (should (equal (car (last (crew-test--prompts session))) text))
+          (should (= (length (crew-test--prompts session)) (1+ before))))
+        ;; Its item is gone, so the session ends with its turn.
+        (crew-test--turn session)
+        (should (eq (ordo-session-status session) 'done))))))
+
+(ert-deftest crew-pool-landing-sends-a-working-slot-no-message ()
+  "R4b: the gate lands a bundle whose review item came from w-1 while w-1
+works another item.  That session receives no message."
+  (require 'ordo-crew-gate)
+  (crew-pool-test--with (root 1 :check '("true"))
+    (let* ((me (crew-pool-test--name 1))
+           (head (crew-test--git-out root "rev-parse" "HEAD"))
+           review bundle)
+      ;; The review item w-1's build handed off, closed, as the gate finds it.
+      (let ((ordo-crew--assigning t))
+        (setq review (ordo-crew-queue-create root me :title "Feature" :owner "human" :branch "feat"))
+        (ordo-crew-queue-done root "human" review "ITEM r | DONE | sha none")
+        (setq bundle (ordo-crew-queue-create root "gate" :title "Bundle" :owner "human"))
+        (ordo-crew-queue-record-gate root bundle `(("GATE_ITEMS" . ,review) ("GATE_HEAD" . ,head))))
+      (let* ((other (crew-pool-test--create root "build" "Another job"))
+             (session (crew-pool-test--session root 1)))
+        (should (equal (crew-pool-test--item session) other))
+        (crew-test--ready session)
+        (let ((before (crew-test--prompts session)))
+          (ordo-crew-gate--landed root bundle)
+          (should (equal (crew-test--prompts session) before))
+          (should-not (ordo-crew--get session :pending))
+          (should (eq session (crew-pool-test--session root 1)))
+          (should (= (crew-test--starts) 1))
+          (should (equal (crew-pool-test--state root bundle) "DONE"))
+          ;; The landing is on the item it concerns.
+          (should (seq-find (lambda (line) (string-match-p (format "gate: landed in %s" bundle) line))
+                            (plist-get (ordo-crew-queue-get root review) :log))))))))
+
+(ert-deftest crew-pool-prepares-the-directory-for-the-kind ()
+  "A build starts detached at the item's base; a review and a fix start on
+the item's branch."
+  (crew-pool-test--with (root 3)
+    (let ((base (crew-test--git-out root "rev-parse" "HEAD"))
+          (dir-1 (crew-pool-test--dir root 1)))
+      ;; Slot 1 was left at an earlier job's commit.
+      (crew-pool-test--commit dir-1 "old-job" "old.txt")
+      (crew-test--git dir-1 "checkout" "-q" "--detach")
+      (should-not (equal (crew-test--git-out dir-1 "rev-parse" "HEAD") base))
+      (crew-test--git root "branch" "feat-r")
+      (crew-test--git root "branch" "feat-f")
+      (let ((build (crew-pool-test--create root "build" "Build"))
+            (review (crew-pool-test--create root "review" "Review" :branch "feat-r"))
+            (fix (crew-pool-test--create root "fix" "Fix" :branch "feat-f")))
+        (should (equal (crew-pool-test--owner root build) "w-1@my-app"))
+        (should (equal (crew-pool-test--head dir-1) "HEAD"))
+        (should (equal (crew-test--git-out dir-1 "rev-parse" "HEAD") base))
+        (should (equal (crew-pool-test--owner root review) "w-2@my-app"))
+        (should (equal (crew-pool-test--head (crew-pool-test--dir root 2)) "feat-r"))
+        (should (equal (crew-pool-test--owner root fix) "w-3@my-app"))
+        (should (equal (crew-pool-test--head (crew-pool-test--dir root 3)) "feat-f"))
+        ;; Each claim finds its directory on the item's base.
+        (ordo-crew-queue-claim root "w-1@my-app" build)
+        (ordo-crew-queue-claim root "w-2@my-app" review)
+        (should (equal (crew-pool-test--state root review) "ACTIVE"))))))
+
+(ert-deftest crew-pool-review-waits-for-the-builders-session-to-end ()
+  "A builder hands off while its session still has the branch checked out.
+A free slot does not try that branch, and takes no question for it."
+  (crew-pool-test--with (root 2)
+    (let* ((id (crew-pool-test--create root "build" "Feature"))
+           (builder (crew-pool-test--session root 1))
+           (me (crew-pool-test--name 1)))
+      (crew-test--ready builder)
+      (ordo-crew-queue-claim root me id)
+      (let* ((sha (crew-pool-test--commit (crew-pool-test--dir root 1) "feat" "f.txt"))
+             (review (ordo-crew-queue-handoff
+                      root me id "pool"
+                      (format "ITEM %s | HANDED | branch feat | sha %s | next: review" id sha)
+                      nil nil "feat" nil "review")))
+        (should (equal (crew-pool-test--owner root review) "pool"))
+        (should-not (crew-pool-test--session root 2))
+        (should-not (crew-pool-test--questions root))
+        ;; Work for another branch is not held back.
+        (let ((other (crew-pool-test--create root "build" "Other")))
+          (should (equal (crew-pool-test--owner root other) "w-2@my-app")))
+        (crew-test--turn builder)
+        (should (equal (crew-pool-test--owner root review) me))
+        (should (equal (crew-pool-test--head (crew-pool-test--dir root 1)) "feat"))
+        (should-not (crew-pool-test--questions root))))))
+
+(ert-deftest crew-pool-failed-preparation-leaves-the-item-waiting ()
+  "A branch that cannot be checked out: the item waits, the slot leaves
+assignment with a parked question, and the next slot is not given it."
+  (crew-pool-test--with (root 2)
+    (let* ((bad (crew-pool-test--create root "review" "Review" :branch "no-such-branch"))
+           (question (car (crew-pool-test--questions root))))
+      (should (equal (crew-pool-test--owner root bad) "pool"))
+      (should (equal (crew-pool-test--state root bad) "PENDING"))
+      (should-not (ordo-crew--member-sessions root))
+      (should (= (length (crew-pool-test--questions root)) 1))
+      (should (equal (plist-get question :pool-slot) "w-1@my-app"))
+      (should (equal (plist-get question :pool-item) bad))
+      (should (equal (plist-get question :state) "PARKED"))
+      (should (equal (plist-get question :owner) "human"))
+      (should (equal (plist-get question :from) "pool"))
+      (should (string-match-p "no-such-branch" (plist-get question :question)))
+      (should (string-match-p (regexp-quote (abbreviate-file-name (crew-pool-test--dir root 1)))
+                              (plist-get question :question)))
+      ;; More passes take no second slot out for the same item.
+      (ordo-crew--assign root)
+      ;; The watch would also file the weekly rule review, which is a
+      ;; pool item and would take w-2.
+      (cl-letf (((symbol-function 'ordo-crew--ensure-rule-review) #'ignore))
+        (ordo-crew--watch))
+      (should (= (length (crew-pool-test--questions root)) 1))
+      (should (equal (crew-pool-test--owner root bad) "pool"))
+      ;; w-1 is out, so the next good item goes to w-2.
+      (let ((good (crew-pool-test--create root "build" "Build")))
+        (should (equal (crew-pool-test--owner root good) "w-2@my-app"))
+        (should-not (crew-pool-test--session root 1))))))
+
+(ert-deftest crew-pool-item-without-a-branch-or-base-is-not-assigned ()
+  (crew-pool-test--with (root 2)
+    (let ((review (crew-pool-test--create root "review" "No branch")))
+      (should (equal (crew-pool-test--owner root review) "pool"))
+      (should (string-match-p "records no branch"
+                              (plist-get (car (crew-pool-test--questions root)) :question)))
+      (should-not (ordo-crew--member-sessions root)))))
+
+(ert-deftest crew-pool-dirty-directory-gets-no-item ()
+  "A slot whose tree is dirty is passed over, and its files are not touched."
+  (crew-pool-test--with (root 2)
+    (let ((dir (crew-pool-test--dir root 1)))
+      (with-temp-file (expand-file-name "left.txt" dir) (insert "left behind\n"))
+      (let* ((before (crew-test--git-out dir "status" "--porcelain"))
+             (id (crew-pool-test--create root "build" "Build"))
+             (question (car (crew-pool-test--questions root))))
+        (should (equal (crew-pool-test--owner root id) "w-2@my-app"))
+        (should (equal (plist-get question :pool-slot) "w-1@my-app"))
+        ;; The item is not held back by a slot's own dirt.
+        (should-not (plist-get question :pool-item))
+        (should (string-match-p "uncommitted or untracked" (plist-get question :question)))
+        (should (equal (crew-test--git-out dir "status" "--porcelain") before))
+        (should (equal before "?? left.txt"))))))
+
+(ert-deftest crew-pool-two-failed-starts-wait-for-the-human ()
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-pool-test--create root "build" "Build")))
+      (ordo-session-set-status (crew-pool-test--session root 1) 'failed)
+      ;; The slot still owns the item, so it starts again at once.
+      (should (= (crew-test--starts) 2))
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id))
+      (ordo-session-set-status (crew-pool-test--session root 1) 'failed)
+      (should-not (crew-pool-test--session root 1))
+      (ordo-crew--watch)
+      (should (= (crew-test--starts) 2))
+      ;; The human's wake returns the session assignment started, so the
+      ;; crew list does not report that nothing is running.
+      (let ((woken (ordo-crew-wake (crew-pool-test--name 1) root nil 'human)))
+        (should woken)
+        (should (eq woken (crew-pool-test--session root 1))))
+      (should (= (crew-test--starts) 3))
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id)))))
+
+(ert-deftest crew-pool-stop-ends-the-slots-and-starts-none ()
+  (crew-pool-test--with (root 2)
+    (crew-pool-test--create root "build" "A")
+    (crew-pool-test--create root "build" "B")
+    (crew-pool-test--create root "build" "C")
+    (should (= (crew-test--starts) 2))
+    (should (member (ordo-crew--normal-root root) (ordo-crew--running-roots)))
+    (should (= (ordo-crew-stop root t) 2))
+    (should-not (ordo-crew--member-sessions root))
+    (ordo-crew--watch)
+    (should (= (crew-test--starts) 2))))
+
+(ert-deftest crew-pool-started-with-no-work-still-runs ()
+  "A started pool with no session is a running crew: the tick reaches it."
+  (crew-pool-test--with (root 1)
+    (should (equal (ordo-crew--running-roots) (list (ordo-crew--normal-root root))))
+    (let ((id (let ((ordo-crew--assigning t)) (crew-pool-test--create root "build" "Late"))))
+      (should (equal (crew-pool-test--owner root id) "pool"))
+      (ordo-crew--watch)
+      (should (equal (crew-pool-test--owner root id) "w-1@my-app")))))
+
+(ert-deftest crew-new-offers-the-pool-and-asks-for-a-kind ()
+  (crew-pool-test--with (root 2 :members '((:role "owner" :name "owner-1")))
+    (should (equal (ordo-crew--owner-candidates root)
+                   '("owner-1@my-app" "pool")))
+    (let (prompts)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt coll &rest _)
+                   (push (cons prompt coll) prompts)
+                   (cond ((string-prefix-p "For" prompt) "pool")
+                         ((string-prefix-p "Kind" prompt) "review")
+                         (t (car coll)))))
+                ((symbol-function 'read-string)
+                 (lambda (p &rest _) (if (string-prefix-p "Title" p) "By hand" ""))))
+        ;; No branch, so it stays waiting where a test can look at it.
+        (let ((ordo-crew--assigning t))
+          (call-interactively #'ordo-crew-new)))
+      (should (equal (cdr (assoc "Kind: " prompts)) '("build" "review" "fix" "rules")))
+      (let ((item (car (last (ordo-crew-queue-list root)))))
+        (should (equal (plist-get item :title) "By hand"))
+        (should (equal (plist-get item :kind) "review"))
+        (should (equal (plist-get item :from) "human"))
+        (should (ordo-crew-waiting-pool-item-p item))))
+    (should-error (ordo-crew-new root "pool" "T" "b" nil "no-such-kind") :type 'ordo-crew-error)
+    (should-error (ordo-crew-new root "pool" "T" "b") :type 'ordo-crew-error)))
+
+(ert-deftest crew-without-a-pool-assigns-nothing ()
+  "A profile without :pool: no slot, no assignment, and a w-N member is a member."
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles `(("p" :root ,root :members ((:role "owner" :name "w-1"))))))
+      (ordo-crew-start-profile "p")
+      (should-not ordo-crew--pools)
+      (should-not (ordo-crew--assign root))
+      (should-not (ordo-crew--slot-p "w-1@my-app" root))
+      (should (equal (ordo-crew--owner-candidates root) '("w-1@my-app")))
+      (let ((session (ordo-crew-member-session "w-1@my-app" root)))
+        (crew-test--ready session)
+        (ordo-crew--notify "w-1@my-app" root "a nudge")
+        (should (member "a nudge" (crew-test--prompts session)))))))
+
+;;; The pool: slot directories (2026-12-29)
+
+(defun crew-pool-test--status (dir)
+  "What `git status --porcelain' prints in DIR."
+  (crew-test--git-out dir "status" "--porcelain"))
+
+(defun crew-pool-test--working (root n title)
+  "File a build item TITLE, which slot N of ROOT takes; claim it on a branch.
+The branch is named after TITLE, has one commit and is recorded on the
+item.  Returns the item's id."
+  (let ((id (crew-pool-test--create root "build" title)))
+    (should (equal (crew-pool-test--owner root id) (crew-pool-test--name n)))
+    (crew-test--ready (crew-pool-test--session root n))
+    (ordo-crew-queue-claim root (crew-pool-test--name n) id)
+    (crew-pool-test--commit (crew-pool-test--dir root n) title (concat title ".txt"))
+    ;; The build brief tells a builder to record its branch when it makes it.
+    (ordo-crew-queue-checkpoint root (crew-pool-test--name n) id "branch made | next: build" title)
+    id))
+
+(defun crew-pool-test--answer (root id)
+  "Answer parked item ID of ROOT with its first option, as the human does."
+  (cl-letf (((symbol-function 'completing-read) (lambda (_p coll &rest _) (car coll))))
+    (ordo-crew-decide-item root id)))
+
+(ert-deftest crew-pool-dead-session-leaves-its-directory-and-resumes ()
+  "R10: a build session dies with uncommitted files while its item is ACTIVE.
+No file changes, and w-1 starts a new session for the same item."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--working root 1 "feat"))
+           (dir (crew-pool-test--dir root 1))
+           (first (crew-pool-test--session root 1)))
+      (with-temp-file (expand-file-name "feat.txt" dir) (insert "half an edit\n"))
+      (with-temp-file (expand-file-name "new.txt" dir) (insert "not added\n"))
+      (let ((before (crew-pool-test--status dir))
+            (head (crew-test--git-out dir "rev-parse" "HEAD")))
+        (should (equal before "M feat.txt\n?? new.txt"))
+        (ordo-session-set-status first 'failed)
+        (should (equal (crew-pool-test--status dir) before))
+        (should (equal (crew-pool-test--head dir) "feat"))
+        (should (equal (crew-test--git-out dir "rev-parse" "HEAD") head))
+        (let ((second (crew-pool-test--session root 1)))
+          (should second)
+          (should-not (eq second first))
+          (should (equal (crew-pool-test--item second) id))
+          (should (equal (crew-pool-test--state root id) "ACTIVE"))
+          (should-not (crew-pool-test--questions root))
+          ;; The human ends that one too: still the same item, same files.
+          (ordo-crew-end-member (crew-pool-test--name 1) root)
+          (should (equal (crew-pool-test--status dir) before))
+          (should (equal (crew-pool-test--head dir) "feat"))
+          (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id)))))))
+
+(ert-deftest crew-pool-dirty-directory-parks-a-question-on-the-human ()
+  "R10: a worker closes its item and leaves an untracked file.  No file
+changes, w-1 gets no new item, and the human has a parked question naming
+the directory."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--working root 1 "feat"))
+           (dir (crew-pool-test--dir root 1))
+           (session (crew-pool-test--session root 1))
+           (next (crew-pool-test--create root "build" "Next")))
+      (with-temp-file (expand-file-name "scratch.txt" dir) (insert "left behind\n"))
+      (let ((before (crew-pool-test--status dir)))
+        (should (equal before "?? scratch.txt"))
+        (ordo-crew-queue-done root (crew-pool-test--name 1) id "ITEM x | DONE | sha none")
+        (crew-test--turn session)
+        (should (eq (ordo-session-status session) 'done))
+        (should (equal (crew-pool-test--status dir) before))
+        ;; Not detached either: nothing in the directory was changed.
+        (should (equal (crew-pool-test--head dir) "feat"))
+        (should-not (crew-pool-test--session root 1))
+        (should (equal (crew-pool-test--owner root next) "pool"))
+        (should (= (crew-test--starts) 1))
+        (let ((question (car (crew-pool-test--questions root))))
+          (should (= (length (crew-pool-test--questions root)) 1))
+          (should (equal (plist-get question :state) "PARKED"))
+          (should (equal (plist-get question :owner) "human"))
+          (should (equal (plist-get question :from) "pool"))
+          (should (equal (plist-get question :pool-slot) "w-1@my-app"))
+          (should (string-match-p (regexp-quote (abbreviate-file-name dir))
+                                  (plist-get question :question)))
+          (should (string-match-p (regexp-quote (abbreviate-file-name dir))
+                                  (plist-get question :title)))
+          (should (string-match-p "w-1" (plist-get question :title)))
+          (should (assoc (ordo-crew--normal-root root) (ordo-crew-parked))))
+        ;; The mark is in the queue: a restart of the crew keeps the slot out.
+        (ordo-crew-stop root)
+        (ordo-crew-start-profile "p")
+        (ordo-crew--watch)
+        (should-not (crew-pool-test--session root 1))
+        (should (equal (crew-pool-test--owner root next) "pool"))
+        (should (= (length (crew-pool-test--questions root)) 1))
+        (should (equal (crew-pool-test--status dir) before))))))
+
+(ert-deftest crew-pool-clean-directory-is-detached-when-the-session-ends ()
+  "The clean case: HEAD is detached at the job's commit, and the branch can
+then be checked out in a second worktree."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--working root 1 "feat"))
+           (dir (crew-pool-test--dir root 1))
+           (sha (crew-test--git-out dir "rev-parse" "HEAD"))
+           (session (crew-pool-test--session root 1)))
+      (should (equal (crew-pool-test--head dir) "feat"))
+      (ordo-crew-queue-done root (crew-pool-test--name 1) id
+                            (format "ITEM x | DONE | branch feat | sha %s" sha))
+      (crew-test--turn session)
+      (should (eq (ordo-session-status session) 'done))
+      (should (equal (crew-pool-test--head dir) "HEAD"))
+      (should (equal (crew-test--git-out dir "rev-parse" "HEAD") sha))
+      (should (equal (crew-pool-test--status dir) ""))
+      (should-not (crew-pool-test--questions root))
+      (let ((second (concat (file-name-directory (directory-file-name root)) "second")))
+        (crew-test--git root "worktree" "add" "-q" second "feat")
+        (should (equal (crew-pool-test--head second) "feat"))))))
+
+(ert-deftest crew-pool-parked-item-frees-a-clean-directory ()
+  "A parked item is not open work: the clean directory is detached, and the
+slot takes the next waiting item."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--working root 1 "feat"))
+           (dir (crew-pool-test--dir root 1))
+           (session (crew-pool-test--session root 1))
+           (base (crew-test--git-out root "rev-parse" "HEAD")))
+      (ordo-crew-queue-park root (crew-pool-test--name 1) id "Which? (1) a; (2) b")
+      (let ((ordo-crew--assigning t))
+        (crew-test--turn session))
+      (should (equal (crew-pool-test--head dir) "HEAD"))
+      (let ((next (crew-pool-test--create root "build" "Next")))
+        (should (equal (crew-pool-test--owner root next) "w-1@my-app"))
+        (should (equal (crew-test--git-out dir "rev-parse" "HEAD") base))))))
+
+(ert-deftest crew-pool-answer-with-a-dirty-tree-parks-the-question-again ()
+  "The human answers while the tree is still dirty: the question is parked
+again and the slot stays out.  Answered with a clean tree, the directory
+is detached and the slot takes work."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-pool-test--working root 1 "feat"))
+           (dir (crew-pool-test--dir root 1))
+           (session (crew-pool-test--session root 1))
+           (next (crew-pool-test--create root "build" "Next")))
+      (with-temp-file (expand-file-name "scratch.txt" dir) (insert "left behind\n"))
+      (ordo-crew-queue-done root (crew-pool-test--name 1) id "ITEM x | DONE | sha none")
+      (crew-test--turn session)
+      (let* ((question (plist-get (car (crew-pool-test--questions root)) :id))
+             (before (crew-pool-test--status dir)))
+        (crew-pool-test--answer root question)
+        (should (equal (crew-pool-test--state root question) "PARKED"))
+        (should (equal (plist-get (car (crew-pool-test--questions root)) :id) question))
+        (should (= (length (seq-filter (lambda (line) (string-match-p "parked on human by human" line))
+                                       (plist-get (ordo-crew-queue-get root question) :log)))
+                   2))
+        (should (string-match-p "uncommitted or untracked"
+                                (plist-get (ordo-crew-queue-get root question) :question)))
+        (should (equal (crew-pool-test--status dir) before))
+        (should (equal (crew-pool-test--head dir) "feat"))
+        (should-not (crew-pool-test--session root 1))
+        (should (equal (crew-pool-test--owner root next) "pool"))
+        ;; The human removes the file and answers again.
+        (delete-file (expand-file-name "scratch.txt" dir))
+        (crew-pool-test--answer root question)
+        (should (equal (crew-pool-test--state root question) "DONE"))
+        (should-not (crew-pool-test--questions root))
+        (should (equal (crew-pool-test--owner root next) "w-1@my-app"))
+        (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) next))
+        ;; Detached, then prepared for the build at its base.
+        (should (equal (crew-pool-test--head dir) "HEAD"))
+        (should (equal (crew-test--git-out dir "rev-parse" "HEAD")
+                       (crew-test--git-out root "rev-parse" "HEAD")))))))
+
+(ert-deftest crew-pool-answer-after-a-failed-preparation-tries-again ()
+  (crew-pool-test--with (root 1)
+    (let* ((review (crew-pool-test--create root "review" "Review" :branch "late-branch"))
+           (question (plist-get (car (crew-pool-test--questions root)) :id)))
+      (should (equal (crew-pool-test--owner root review) "pool"))
+      ;; The branch now exists, and the human answers.
+      (crew-test--git root "branch" "late-branch")
+      (crew-pool-test--answer root question)
+      (should (equal (crew-pool-test--state root question) "DONE"))
+      (should (equal (crew-pool-test--owner root review) "w-1@my-app"))
+      (should (equal (crew-pool-test--head (crew-pool-test--dir root 1)) "late-branch")))))
+
+;;; The lead session (2026-12-29, R11 and R12)
+
+(defmacro crew-lead-test--with (spec &rest body)
+  "Run BODY as `crew-pool-test--with' does with SPEC, with no lead session known.
+Lead sessions BODY starts are ended afterwards."
+  (declare (indent 1))
+  `(let ((ordo-crew--leads (make-hash-table :test #'equal)))
+     (crew-pool-test--with ,spec
+       (unwind-protect (progn ,@body)
+         (dolist (id (hash-table-keys ordo-crew--leads))
+           (when-let* ((session (ordo-session-get id)))
+             (ordo-session-end session)))))))
+
+(ert-deftest crew-lead-is-refused-for-a-profile-without-a-pool ()
+  (crew-main-test--with root
+    (let ((ordo-crew--leads (make-hash-table :test #'equal))
+          (ordo-crew-profiles `(("named" :root ,root :members ((:role "owner"))))))
+      (should (string-match-p
+               "Crew profile named has no pool, so it takes no lead session"
+               (cadr (should-error (ordo-crew-lead "named") :type 'user-error))))
+      (should-error (ordo-crew-lead "nobody") :type 'user-error)
+      (should-not crew-test--backends)
+      (should (= (hash-table-count ordo-crew--leads) 0)))))
+
+(ert-deftest crew-lead-that-fails-to-start-is-no-lead ()
+  ;; The socket and the backend start can each refuse the session.
+  (dolist (failing '(ordo-crew--server-socket ordo-backend-start))
+    (crew-lead-test--with (root 1)
+      (cl-letf (((symbol-function failing) (lambda (&rest _) (user-error "refused"))))
+        (should-error (ordo-crew-lead "p") :type 'user-error))
+      (should (= (hash-table-count ordo-crew--leads) 0)))))
+
+(ert-deftest crew-lead-starts-a-session-that-acts-as-lead ()
+  (crew-lead-test--with (root 1)
+    (let* ((ordo-session-mcp-servers '((:name "user-server" :command "x")))
+           (s (ordo-crew-lead "p")))
+      (should (equal (ordo-session-project s) root))
+      (should (equal (ordo-session-title s) "lead: p"))
+      (should (equal (plist-get (car (ordo-session-mcp-servers s)) :name) "user-server"))
+      (should (equal (crew-test--env s "CREW_AGENT") "lead"))
+      (should (equal (crew-test--env s "CREW_PROJECT") root))
+      (should (equal (crew-test--env s "CREW_EMACS_SOCKET") "/tmp/test-socket"))
+      (should (equal (ordo-crew-session-identity s) (cons "lead" root)))
+      ;; It is the human's chat and no member.
+      (should-not (ordo-session-crew s))
+      (should-not (ordo-crew-session-member s))
+      (should-not (ordo-crew--member-sessions root))
+      (should-not (crew-test--prompts s))
+      ;; Its first message is the lead protocol, sent once.
+      (crew-test--turn s)
+      (let ((first (car (crew-test--prompts s))))
+        (should (string-prefix-p "You are a lead for the crew of project my-app." first))
+        (should (string-match-p "kinds of job: build, review, fix, rules\\." first))
+        (should (string-suffix-p (ordo-crew--text ordo-crew--lead-protocol) first)))
+      (crew-test--turn s)
+      (should (= (length (crew-test--prompts s)) 1))
+      ;; The crew's own bookkeeping leaves it alone.
+      (ordo-crew--heard "lead" root nil)
+      (ordo-crew--notify "lead" root "hello")
+      ;; The weekly rule review would give the pool an item to start.
+      (cl-letf (((symbol-function 'ordo-crew--ensure-rule-review) #'ignore))
+        (ordo-crew--watch))
+      (should (= (length (crew-test--prompts s)) 1))
+      (should (eq (ordo-session-status s) 'idle))
+      (should (= (ordo-crew-stop root) 0))
+      (should (eq (ordo-session-status s) 'idle))
+      (ordo-session-end s)
+      (should-not (ordo-crew-session-identity s)))))
+
+(ert-deftest crew-lead-sessions-take-no-place-in-the-pool ()
+  "R12: a pool of three with two lead sessions still runs three workers."
+  (crew-lead-test--with (root 3 :max-awake 3)
+    (let ((leads (list (ordo-crew-lead "p") (ordo-crew-lead "p"))))
+      (mapc #'crew-test--ready leads)
+      (should-not (eq (car leads) (cadr leads)))
+      (dotimes (n 3) (crew-pool-test--create root "build" (format "Job %d" n)))
+      (should (crew-pool-test--session root 1))
+      (should (crew-pool-test--session root 2))
+      (should (crew-pool-test--session root 3))
+      (should (= (length (ordo-crew--member-sessions root)) 3))
+      (should-not (seq-intersection leads (ordo-crew--member-sessions root)))
+      (should (equal (ordo-crew-members root)
+                     '("human" "w-1@my-app" "w-2@my-app" "w-3@my-app")))
+      ;; Five sessions run: the three workers and the two leads.
+      (should (= (crew-test--starts) 5))
+      (should-not (seq-filter #'ordo-crew-waiting-pool-item-p (ordo-crew-queue-list root))))))
+
+(ert-deftest crew-rule-review-is-a-rules-item-in-a-pool-without-a-lead-member ()
+  (crew-lead-test--with (root 1)
+    (let* ((id (let ((ordo-crew--pools nil))
+                 (ordo-crew--ensure-rule-review root crew-test--week-50)))
+           (item (ordo-crew-queue-get root id)))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get item :kind) "rules"))
+      (should (equal (plist-get item :from) "ordo"))
+      (should (equal (plist-get item :title) "Weekly rule review 2026-W50"))
+      (should (equal (plist-get item :brief)
+                     (format "Review the rules in %s, as your WEEKLY rule says."
+                             (expand-file-name "crew/briefs/HISTORY.md"
+                                               ordo-crew--package-dir))))
+      ;; Once a week, and a lead session is nobody to give it to.
+      (ordo-crew-lead "p")
+      (should (equal (ordo-crew--ensure-rule-review root crew-test--week-50) id))
+      (should (= (length (ordo-crew-queue-list root)) 1))
+      ;; Assignment gives it to a worker like any pool item.
+      (ordo-crew--assign root)
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id)))))
+
+(ert-deftest crew-rule-review-goes-to-a-lead-member-in-a-pool-root ()
+  (crew-lead-test--with (root 1 :members '((:role "lead")))
+    (should-not (ordo-crew--pool-refusal root))
+    (should (ordo-crew-member-session "lead@my-app" root))
+    (let ((item (ordo-crew-queue-get
+                 root (ordo-crew--ensure-rule-review root crew-test--week-50))))
+      (should (equal (plist-get item :owner) "lead@my-app"))
+      (should-not (plist-get item :kind))
+      (should (string-match-p "HISTORY\\.md, as your WEEKLY rule says" (plist-get item :brief))))
+    (should-not (seq-find #'ordo-crew-pool-item-p (ordo-crew-queue-list root)))))
+
+(ert-deftest crew-lead-protocol-rules-have-ledger-rows ()
+  (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))
+         (ledger (with-temp-buffer (insert-file-contents file) (buffer-string)))
+         (labels (crew-test--brief-rule-labels '("lead-protocol")))
+         (text (ordo-crew--text ordo-crew--lead-protocol)))
+    (dolist (label '("ONE ITEM PER UNIT" "SPLIT ONLY INDEPENDENT PARTS" "LIST BEFORE YOU FILE"
+                     "ASK IN THE CHAT" "FILING" "OUTCOMES" "STEERING"))
+      (should (member label labels)))
+    (dolist (label labels)
+      (should (string-match-p (format "^| %s (lead-protocol)" (regexp-quote label)) ledger)))
+    ;; The examples of the design's criteria, and the tool arguments.
+    (dolist (part '("adds an API endpoint and separately fixes an unrelated report query"
+                    "adds a column and the screen that shows it"
+                    "allow_duplicate_ref"
+                    "Order entry save takes 4 seconds, bring it under 1"
+                    "`owner` is `pool`, `kind` is `build`"
+                    "call crew_list with its ref"))
+      (should (string-match-p (regexp-quote part) text)))))
+
+;;; Items of a member the profile dropped (2026-12-29, R18)
+
+(defun crew-dropped-test--item (root &rest keys)
+  "An item in ROOT owned by owner-1, whom no profile names; return its id."
+  (apply #'ordo-crew-queue-create root "human" :title "Left behind"
+         :owner "owner-1@my-app" :brief "Finish the report." keys))
+
+(defun crew-dropped-test--parkings (root id)
+  "How often the pool parked item ID of ROOT on the human."
+  (seq-count (lambda (line) (string-match-p "\\] parked on human by pool: " line))
+             (plist-get (ordo-crew-queue-get root id) :log)))
+
+(ert-deftest crew-dropped-a-kind-answer-makes-a-waiting-pool-item ()
+  "R18."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-dropped-test--item root :ref "PRL-3" :branch "crew/3-report"))
+           (before (ordo-crew-queue-get root id))
+           (mine (ordo-crew-queue-create root "w-1@my-app" :title "Ask" :owner "human"))
+           (gates (ordo-crew-queue-create root "gate" :title "Gate" :owner "gate")))
+      (ordo-crew-start-profile "p")
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :state) "PARKED"))
+        (should (equal (plist-get item :owner) "owner-1@my-app"))
+        (should (equal (plist-get item :dropped-owner) "owner-1@my-app"))
+        (should (string-match-p "owner-1@my-app owns this item and is no longer a member"
+                                (plist-get item :question)))
+        (should (equal (ordo-crew--options (plist-get item :question))
+                       '("1 — build" "2 — review" "3 — fix" "4 — rules" "5 — cancel")))
+        (should (member id (mapcar (lambda (pair) (plist-get (cdr pair) :id))
+                                   (ordo-crew-parked)))))
+      ;; The human's and the gate's own items are nobody's leftovers.
+      (should (equal (crew-pool-test--state root mine) "PENDING"))
+      (should (equal (crew-pool-test--state root gates) "PENDING"))
+      ;; Starting again parks nothing a second time.
+      (ordo-crew-start-profile "p")
+      (should (= (crew-dropped-test--parkings root id) 1))
+      (should-not (ordo-crew--member-sessions root))
+      ;; The answer, as the decision prompt writes it.
+      (let ((ordo-crew--pools nil))
+        (ordo-crew-queue-decide root id "1 — build"))
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (ordo-crew-waiting-pool-item-p item))
+        (should (equal (plist-get item :kind) "build"))
+        (should-not (plist-get item :dropped-owner))
+        (dolist (key '(:ref :branch :base :brief :title))
+          (should (plist-get before key))
+          (should (equal (plist-get item key) (plist-get before key))))
+        (should (equal (car (plist-get item :log)) (car (plist-get before :log))))
+        (should (string-match-p
+                 "pool: owner-1@my-app is no longer a member, so this is now a pool item of kind build"
+                 (car (last (plist-get item :log))))))
+      ;; It is then assigned like any pool item.
+      (ordo-crew--assign root)
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id))
+      (should (= (crew-dropped-test--parkings root id) 1)))))
+
+(ert-deftest crew-dropped-an-active-item-waits-again-as-the-kind-chosen ()
+  "R18: a kind's name alone answers too, and a claimed item goes back to PENDING."
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-dropped-test--item root)))
+      (ordo-crew-queue-claim root "owner-1@my-app" id)
+      (should (equal (crew-pool-test--state root id) "ACTIVE"))
+      (ordo-crew-start-profile "p")
+      (should (equal (crew-pool-test--state root id) "PARKED"))
+      (let ((ordo-crew--pools nil))
+        (ordo-crew-queue-decide root id "fix"))
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (ordo-crew-waiting-pool-item-p item))
+        (should (equal (plist-get item :kind) "fix"))))))
+
+(ert-deftest crew-dropped-cancel-cancels-the-item ()
+  "R18."
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-dropped-test--item root)))
+      (ordo-crew-start-profile "p")
+      (ordo-crew-queue-decide root id "5 — cancel")
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :state) "CANCELED"))
+        (should (equal (plist-get item :owner) "owner-1@my-app"))
+        (should-not (plist-get item :kind)))
+      (should-not (ordo-crew--member-sessions root))
+      (ordo-crew-start-profile "p")
+      (should (equal (crew-pool-test--state root id) "CANCELED")))))
+
+(ert-deftest crew-dropped-an-unrecognised-answer-parks-the-question-again ()
+  "R18."
+  (crew-pool-test--with (root 1)
+    (let* ((id (crew-dropped-test--item root))
+           (question (progn (ordo-crew-start-profile "p")
+                            (plist-get (ordo-crew-queue-get root id) :question))))
+      ;; Only an option as the prompt offers it, or an answer's name, decides.
+      (dolist (answer '("later" "9" "0" "deploy" "2" "(2) Review" "2 — fix" "6 — review"))
+        (ordo-crew-queue-decide root id answer)
+        (let ((item (ordo-crew-queue-get root id)))
+          (should (equal (plist-get item :state) "PARKED"))
+          (should (equal (plist-get item :owner) "owner-1@my-app"))
+          (should-not (plist-get item :kind))
+          (should (equal (plist-get item :question) question))))
+      (should (= (crew-dropped-test--parkings root id) 9))
+      (should-not (ordo-crew--member-sessions root))
+      (let ((ordo-crew--pools nil))
+        (ordo-crew-queue-decide root id "review"))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :kind) "review")))))
+
+(ert-deftest crew-dropped-an-answer-to-the-old-owners-question-parks-the-item ()
+  "The old owner's own question is on the human already.  Its answer
+cannot go back to an owner no session serves, so the kind is asked then."
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-dropped-test--item root)))
+      (ordo-crew-queue-park root "owner-1@my-app" id "Which report? (1) sales; (2) stock")
+      (ordo-crew-start-profile "p")
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :question) "Which report? (1) sales; (2) stock"))
+        (should-not (plist-get item :dropped-owner)))
+      (should (= (crew-dropped-test--parkings root id) 0))
+      ;; "1" answers the old question.  It does not choose `build'.
+      (ordo-crew-queue-decide root id "1 — sales")
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (equal (plist-get item :state) "PARKED"))
+        (should (equal (plist-get item :dropped-owner) "owner-1@my-app"))
+        (should-not (plist-get item :kind))
+        (should (string-match-p "(5) cancel" (plist-get item :question)))))))
+
+;;; The pool: review findings of 2026-12-29 (resume, held branches, R4b, R4c)
+
+(defun crew-pool-test--finish (root n id)
+  "Slot N of ROOT closes item ID, and its session ends with the turn."
+  (let ((session (crew-pool-test--session root n)))
+    (ordo-crew-queue-done root (crew-pool-test--name n) id "ITEM x | DONE | sha none")
+    (crew-test--turn session)
+    (should (eq (ordo-session-status session) 'done))))
+
+(defun crew-pool-test--parked-build (root title &optional record)
+  "Slot 1 of ROOT builds TITLE on a branch of that name, then parks it.
+With RECORD the builder records the branch through crew_checkpoint, as
+its brief says.  The session ends.  Returns the item's id."
+  (let* ((me (crew-pool-test--name 1))
+         (id (crew-pool-test--create root "build" title))
+         (session (crew-pool-test--session root 1)))
+    (should (equal (crew-pool-test--item session) id))
+    (crew-test--ready session)
+    (ordo-crew-queue-claim root me id)
+    (crew-pool-test--commit (crew-pool-test--dir root 1) title (concat title ".txt"))
+    (when record
+      (ordo-crew--rpc-dispatch me root "checkpoint"
+                               `((id . ,id) (text . "branch made | next: ask") (branch . ,title))))
+    (ordo-crew-queue-park root me id "Which way? (1) left; (2) right")
+    (crew-test--turn session)
+    (should (eq (ordo-session-status session) 'done))
+    id))
+
+(ert-deftest crew-pool-decided-item-resumes-on-its-recorded-branch ()
+  "A parked build does not hold the directory.  The slot works and closes
+another item, and the decided item then starts on its recorded branch."
+  (crew-pool-test--with (root 1)
+    (let* ((dir (crew-pool-test--dir root 1))
+           (a (crew-pool-test--parked-build root "feat-a" t))
+           (b (crew-pool-test--working root 1 "feat-b")))
+      (should (equal (plist-get (ordo-crew-queue-get root a) :branch) "feat-a"))
+      (should (equal (crew-pool-test--head dir) "feat-b"))
+      (crew-pool-test--finish root 1 b)
+      (should (equal (crew-pool-test--head dir) "HEAD"))
+      (crew-pool-test--answer root a)
+      (let ((session (crew-pool-test--session root 1)))
+        (should session)
+        (should (equal (crew-pool-test--item session) a))
+        (should (equal (crew-pool-test--head dir) "feat-a"))
+        (should-not (crew-pool-test--questions root))))))
+
+(ert-deftest crew-pool-decided-item-without-a-branch-resumes-at-its-base ()
+  "The same with no recorded branch: the directory is detached at the base."
+  (crew-pool-test--with (root 1)
+    (let* ((dir (crew-pool-test--dir root 1))
+           (base (crew-test--git-out root "rev-parse" "HEAD"))
+           (a (crew-pool-test--parked-build root "feat-a"))
+           (b (crew-pool-test--working root 1 "feat-b")))
+      ;; Decided while the slot still works B, whose directory is left
+      ;; at B's commit when its session ends.
+      (crew-pool-test--answer root a)
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) b))
+      (crew-pool-test--finish root 1 b)
+      (let ((session (crew-pool-test--session root 1)))
+        (should session)
+        (should (equal (crew-pool-test--item session) a))
+        (should (equal (crew-pool-test--head dir) "HEAD"))
+        (should (equal (crew-test--git-out dir "rev-parse" "HEAD") base))
+        (should-not (crew-pool-test--questions root))))))
+
+(ert-deftest crew-pool-dirty-tree-off-the-items-branch-parks-the-slot ()
+  "A slot that has to resume an item finds a dirty tree that is not on the
+item's branch: no file changes, no session starts and a question is parked."
+  (crew-pool-test--with (root 1)
+    (let* ((dir (crew-pool-test--dir root 1))
+           (a (crew-pool-test--parked-build root "feat-a" t))
+           (b (crew-pool-test--working root 1 "feat-b")))
+      (crew-pool-test--answer root a)
+      (with-temp-file (expand-file-name "scratch.txt" dir) (insert "left behind\n"))
+      (let ((before (crew-pool-test--status dir))
+            (head (crew-test--git-out dir "rev-parse" "HEAD")))
+        (crew-pool-test--finish root 1 b)
+        (should-not (crew-pool-test--session root 1))
+        (should (equal (crew-pool-test--status dir) before))
+        (should (equal (crew-pool-test--head dir) "feat-b"))
+        (should (equal (crew-test--git-out dir "rev-parse" "HEAD") head))
+        (should (equal (crew-pool-test--state root a) "ACTIVE"))
+        (let ((question (car (crew-pool-test--questions root))))
+          (should (= (length (crew-pool-test--questions root)) 1))
+          (should (equal (plist-get question :pool-slot) "w-1@my-app"))
+          (should (string-match-p
+                   (format "uncommitted or untracked files, and it is not on the branch of item %s" a)
+                   (plist-get question :question)))
+          ;; Item 4: answered with a clean tree, the directory is not
+          ;; detached first, and the slot goes on with its item.
+          (delete-file (expand-file-name "scratch.txt" dir))
+          (cl-letf* ((real (symbol-function 'ordo-crew--slot-git))
+                     (calls nil)
+                     ((symbol-function 'ordo-crew--slot-git)
+                      (lambda (directory &rest args)
+                        (push args calls)
+                        (apply real directory args))))
+            (crew-pool-test--answer root (plist-get question :id))
+            (should (equal calls '(("checkout" "feat-a" "--")))))
+          (should (equal (crew-pool-test--state root (plist-get question :id)) "DONE"))
+          (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) a))
+          (should (equal (crew-pool-test--head dir) "feat-a")))))))
+
+(ert-deftest crew-pool-answer-with-an-open-item-keeps-the-dirty-test ()
+  "Item 4: a slot that owns an open item and answers with a dirty tree is
+parked again, and nothing is checked out."
+  (crew-pool-test--with (root 1)
+    (let* ((dir (crew-pool-test--dir root 1))
+           (a (crew-pool-test--parked-build root "feat-a" t))
+           (b (crew-pool-test--working root 1 "feat-b")))
+      (crew-pool-test--answer root a)
+      (with-temp-file (expand-file-name "scratch.txt" dir) (insert "left behind\n"))
+      (crew-pool-test--finish root 1 b)
+      (let ((question (plist-get (car (crew-pool-test--questions root)) :id))
+            (before (crew-pool-test--status dir)))
+        (crew-pool-test--answer root question)
+        (should (equal (crew-pool-test--state root question) "PARKED"))
+        (should (equal (crew-pool-test--status dir) before))
+        (should (equal (crew-pool-test--head dir) "feat-b"))
+        (should-not (crew-pool-test--session root 1))
+        (should (equal (crew-pool-test--owner root a) "w-1@my-app"))))))
+
+(ert-deftest crew-pool-a-branch-in-an-idle-slots-directory-is-held ()
+  "A slot with no session whose directory is on branch B holds B: a waiting
+review for B is not given to a free slot, no question is parked and the
+free slot stays in assignment."
+  (crew-pool-test--with (root 2)
+    (let ((dir-1 (crew-pool-test--dir root 1))
+          review)
+      (crew-pool-test--commit dir-1 "feat" "f.txt")
+      ;; w-1 is out of assignment and has no session.
+      (with-temp-file (expand-file-name "scratch.txt" dir-1) (insert "left behind\n"))
+      (ordo-crew--park-slot root (ordo-crew--slot-spec "w-1@my-app" root) "its directory is dirty")
+      (should (equal (ordo-crew--held-branches root "w-2@my-app") '("feat")))
+      (should-not (ordo-crew--held-branches root "w-1@my-app"))
+      (setq review (crew-pool-test--create root "review" "Review" :branch "feat"))
+      (ordo-crew--assign root)
+      (should (equal (crew-pool-test--owner root review) "pool"))
+      (should-not (ordo-crew--member-sessions root))
+      (should (= (length (crew-pool-test--questions root)) 1))
+      (should (equal (crew-pool-test--head (crew-pool-test--dir root 2)) "HEAD"))
+      ;; w-2 is still in assignment.
+      (let ((build (crew-pool-test--create root "build" "Build")))
+        (should (equal (crew-pool-test--owner root build) "w-2@my-app"))
+        (should (equal (crew-pool-test--owner root review) "pool"))))))
+
+(ert-deftest crew-pool-a-failing-status-is-not-clean ()
+  "A directory where `git status' fails gets no checkout and no item."
+  (crew-pool-test--with (root 2)
+    (let ((dir (crew-pool-test--dir root 1))
+          (calls nil))
+      (delete-file (expand-file-name ".git" dir))
+      (should (string-match-p "`git status` failed" (ordo-crew--slot-dirt dir)))
+      (should-not (ordo-crew--slot-dirt (crew-pool-test--dir root 2)))
+      (cl-letf* ((real (symbol-function 'ordo-crew--slot-git))
+                 ((symbol-function 'ordo-crew--slot-git)
+                  (lambda (directory &rest args)
+                    (push directory calls)
+                    (apply real directory args))))
+        (let ((id (crew-pool-test--create root "build" "Build")))
+          (should (equal (crew-pool-test--owner root id) "w-2@my-app"))
+          (should-not (member dir calls))
+          (should-not (crew-pool-test--session root 1))
+          (let ((question (car (crew-pool-test--questions root))))
+            (should (equal (plist-get question :pool-slot) "w-1@my-app"))
+            (should (string-match-p "`git status` failed" (plist-get question :question)))))))))
+
+(ert-deftest crew-a-pool-refuses-a-directory-that-is-no-worktree-of-its-own ()
+  (crew-main-test--with root
+    (let* ((base (file-name-as-directory (make-temp-file "crew-pool" t)))
+           (ordo-crew-roles '(("owner" :brief "b" :backend "claude")))
+           (inside (file-name-as-directory (expand-file-name "repo" base)))
+           (ordo-crew-profiles
+            `(("inside" :root ,(concat base "inside-root/")
+               :pool (:size 1 :directory ,(concat inside "sub-%d/")))
+              ("is-root" :root ,(concat base "app-1/")
+               :pool (:size 1 :directory ,(concat base "app-%d/"))))))
+      (dolist (dir (list (concat base "inside-root/") (concat inside "sub-1/") (concat base "app-1/")))
+        (make-directory dir t))
+      (crew-test--git inside "init" "-q")
+      (crew-test--git (concat base "app-1/") "init" "-q")
+      (let ((err (should-error (ordo-crew-start-profile "inside") :type 'user-error)))
+        (should (string-match-p
+                 (format "Crew slot w-1: its directory %s is not a git worktree of its own: \
+it is inside the repository at "
+                         (regexp-quote (concat inside "sub-1/")))
+                 (cadr err))))
+      (let ((err (should-error (ordo-crew-start-profile "is-root") :type 'user-error)))
+        (should (string-match-p
+                 (format "Crew slot w-1: its directory %s is the crew's root; give each slot \
+a worktree of its own"
+                         (regexp-quote (concat base "app-1/")))
+                 (cadr err))))
+      (should (= (crew-test--starts) 0)))))
+
+(ert-deftest crew-a-slot-start-checks-the-pool-protocol ()
+  "Item 9: a slot gets the pool protocol, so that is the file checked."
+  (let ((ordo-crew-protocol "/nonexistent/protocol.md"))
+    (should-not (ordo-crew--start-refusal "w-1@my-app" "build" "b" "c-1"))
+    (should (string-match-p "no readable protocol file at /nonexistent/protocol.md"
+                            (ordo-crew--start-refusal "owner@my-app" "owner" "b"))))
+  (let ((ordo-crew--pool-protocol "/nonexistent/pool-protocol.md"))
+    (should-not (ordo-crew--start-refusal "owner@my-app" "owner" "b"))
+    (should (string-match-p
+             "w-1@my-app (build) has no readable protocol file at /nonexistent/pool-protocol.md"
+             (ordo-crew--start-refusal "w-1@my-app" "build" "b" "c-1")))))
+
+(ert-deftest crew-pool-an-undeclared-kind-is-parked-on-the-human ()
+  "A waiting item and a slot's open item whose kind the crew dropped are
+parked once, with the crew's kinds and `cancel' as answers, and no tick
+signals for them."
+  (crew-pool-test--with (root 1 :kinds '(("docs" :brief "Write the docs.")))
+    (let (waiting own messages)
+      (let ((ordo-crew--assigning t))
+        (setq waiting (crew-pool-test--create root "docs" "Waiting")
+              own (crew-pool-test--create root "docs" "Mine"))
+        (ordo-crew-queue-assign root own "w-1@my-app")
+        (ordo-crew-queue-claim root "w-1@my-app" own))
+      ;; The profile no longer declares `docs'.
+      (setq ordo-crew-profiles
+            (list (cl-list* "p" (org-plist-delete (copy-sequence (cdar ordo-crew-profiles)) :kinds))))
+      (should-not (member "docs" (ordo-crew-kind-names root)))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (when format-string
+                     (push (apply #'format format-string args) messages)))))
+        (should-not (ordo-crew--assign root))
+        (should-not (ordo-crew--assign root)))
+      (should-not (seq-find (lambda (text) (string-match-p "no work given\\|not parked" text))
+                            messages))
+      (should-not (ordo-crew--member-sessions root))
+      (dolist (id (list waiting own))
+        (let ((item (ordo-crew-queue-get root id)))
+          (should (equal (plist-get item :state) "PARKED"))
+          (should (= (crew-dropped-test--parkings root id) 1))
+          (should (string-match-p "This item's kind is docs, which is no longer a kind of this crew"
+                                  (plist-get item :question)))
+          (should (equal (ordo-crew--options (plist-get item :question))
+                         '("1 — build" "2 — review" "3 — fix" "4 — rules" "5 — cancel")))))
+      (should (equal (crew-pool-test--owner root own) "w-1@my-app"))
+      ;; A kind makes it a waiting pool item, which is then assigned.
+      (ordo-crew-queue-decide root own "1 — build")
+      (let ((item (ordo-crew-queue-get root own)))
+        (should (equal (plist-get item :kind) "build"))
+        (should (seq-find (lambda (line)
+                            (string-match-p "pool: docs is no longer a kind of this crew, so this \
+is now a pool item of kind build" line))
+                          (plist-get item :log))))
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) own))
+      ;; `cancel' cancels the other.
+      (ordo-crew-queue-decide root waiting "cancel")
+      (should (equal (crew-pool-test--state root waiting) "CANCELED")))))
+
+(defun crew-pool-test--tool (actor root name &rest arguments)
+  "Call crew tool NAME as ACTOR in ROOT through the MCP path.
+ARGUMENTS is a plist of argument names and values.  Returns
+\(ERROR . TEXT), where ERROR is non-nil for a refusal."
+  (let ((result (ordo-crew--mcp-call
+                 actor root
+                 `((name . ,name)
+                   (arguments . ,(cl-loop for (key value) on arguments by #'cddr
+                                          collect (cons key value)))))))
+    (cons (eq (plist-get result :isError) t)
+          (plist-get (aref (plist-get result :content) 0) :text))))
+
+(ert-deftest crew-pool-session-tools-refuse-a-write-on-another-item ()
+  "R4c: w-1 works A and also owns C, which the human has just decided.  A
+crew_claim or crew_done on C from that session is refused."
+  (crew-pool-test--with (root 1)
+    (let* ((me (crew-pool-test--name 1))
+           (a (crew-pool-test--create root "build" "Job A"))
+           (session (crew-pool-test--session root 1))
+           c)
+      (crew-test--ready session)
+      (let ((ordo-crew--assigning t))
+        (setq c (crew-pool-test--create root "build" "Job C"))
+        (ordo-crew-queue-assign root c me)
+        (ordo-crew-queue-park root me c "Which way? (1) left; (2) right")
+        (ordo-crew-queue-decide root c "1"))
+      (should (equal (ordo-crew--session-item me root) a))
+      (let ((before (plist-get (ordo-crew-queue-get root c) :log)))
+        (dolist (call `(("crew_claim") ("crew_done" reason "ITEM c | DONE | sha none")
+                        ("crew_note" text "a note") ("crew_checkpoint" text "half | rest")
+                        ("crew_park" question "Which? (1) a; (2) b")
+                        ("crew_handoff" to "pool" kind "review"
+                         summary ,(format "ITEM %s | HANDED | sha none | next: review" c))))
+          (let ((outcome (apply #'crew-pool-test--tool me root (car call) 'id c (cdr call))))
+            (should (car outcome))
+            (should (string-match-p
+                     (format "%s on %s is refused: this session works item %s and no other"
+                             (car call) c a)
+                     (cdr outcome)))))
+        (should (equal (crew-pool-test--state root c) "PENDING"))
+        (should (equal (plist-get (ordo-crew-queue-get root c) :log) before)))
+      ;; Reads are as they were, and so are writes on its own item.
+      (should-not (car (crew-pool-test--tool me root "crew_show" 'id c)))
+      (should-not (car (crew-pool-test--tool me root "crew_mine")))
+      (should-not (car (crew-pool-test--tool me root "crew_list")))
+      (should-not (car (crew-pool-test--tool me root "crew_claim" 'id a)))
+      (should-not (car (crew-pool-test--tool me root "crew_note" 'id a 'text "mine")))
+      ;; Anybody who is not held to one item is not refused.
+      (should-not (car (crew-pool-test--tool "lead" root "crew_note" 'id c 'text "from the lead"))))))
+
+(ert-deftest crew-pool-another-owned-item-starts-in-a-new-session ()
+  "R4c, second half: C starts in a new session when A's ends."
+  (crew-pool-test--with (root 1)
+    (let* ((me (crew-pool-test--name 1))
+           (a (crew-pool-test--create root "build" "Job A"))
+           (first (crew-pool-test--session root 1))
+           c)
+      (crew-test--ready first)
+      (let ((ordo-crew--assigning t))
+        (setq c (crew-pool-test--create root "build" "Job C"))
+        (ordo-crew-queue-assign root c me)
+        (ordo-crew-queue-park root me c "Which way? (1) left; (2) right")
+        (ordo-crew-queue-decide root c "1"))
+      (should-not (car (crew-pool-test--tool me root "crew_claim" 'id a)))
+      (should-not (car (crew-pool-test--tool me root "crew_done" 'id a
+                                             'reason "ITEM a | DONE | sha none")))
+      (should (eq first (crew-pool-test--session root 1)))
+      (crew-test--turn first)
+      (should (eq (ordo-session-status first) 'done))
+      (let ((second (crew-pool-test--session root 1)))
+        (should second)
+        (should-not (eq second first))
+        (should (equal (crew-pool-test--item second) c))
+        (should (equal (ordo-crew--session-item me root) c))
+        (should-not (car (crew-pool-test--tool me root "crew_claim" 'id c)))))))
+
+(ert-deftest crew-pool-a-leads-note-reaches-the-session-that-works-the-item ()
+  "R4b: a lead notes item A while a slot works A.  That session receives
+the note, a session that works another item receives nothing, and a note
+on an item nobody works starts no session."
+  (crew-pool-test--with (root 2)
+    (let* ((a (crew-pool-test--create root "build" "Job A"))
+           (b (crew-pool-test--create root "build" "Job B"))
+           (on-a (crew-pool-test--session root 1))
+           (on-b (crew-pool-test--session root 2))
+           (c (crew-pool-test--create root "build" "Job C")))
+      (should (equal (crew-pool-test--item on-a) a))
+      (should (equal (crew-pool-test--item on-b) b))
+      (crew-test--ready on-a)
+      (crew-test--ready on-b)
+      (let ((before-a (crew-test--prompts on-a))
+            (before-b (crew-test--prompts on-b)))
+        (should-not (car (crew-pool-test--tool "lead" root "crew_note" 'id a 'text "go left")))
+        (should (equal (crew-test--prompts on-a)
+                       (append before-a
+                               (list (format "Note on your crew item %s by lead: go left" a)))))
+        (should (equal (crew-test--prompts on-b) before-b))
+        (should-not (ordo-crew--get on-b :pending))
+        (should (seq-find (lambda (line) (string-suffix-p "note by lead: go left" line))
+                          (plist-get (ordo-crew-queue-get root a) :log)))
+        ;; The human's note is delivered the same way.
+        (ordo-crew-queue-note root "human" b "go right")
+        (should (equal (car (last (crew-test--prompts on-b)))
+                       (format "Note on your crew item %s by human: go right" b)))
+        ;; A worker's note on its own item is not sent back to it.
+        (let ((count (length (crew-test--prompts on-a))))
+          (should-not (car (crew-pool-test--tool (crew-pool-test--name 1) root
+                                                 "crew_note" 'id a 'text "UNDERSTOOD")))
+          (should (= (length (crew-test--prompts on-a)) count)))
+        ;; C waits: its note stays on the item and starts nothing.
+        (let ((prompts (crew-test--all-prompts)))
+          (should-not (car (crew-pool-test--tool "lead" root "crew_note" 'id c 'text "later")))
+          (should (equal (crew-test--all-prompts) prompts))
+          (should (equal (crew-pool-test--owner root c) "pool"))
+          (should (= (crew-test--starts) 2)))))))
+
+(ert-deftest crew-pool-a-slot-that-leaves-its-item-untouched-is-stuck ()
+  "Item 8: a slot's session is expected to act on its item."
+  (crew-pool-test--with (root 1)
+    (let* ((me (crew-pool-test--name 1))
+           (id (crew-pool-test--create root "build" "Job"))
+           (session (crew-pool-test--session root 1)))
+      (should (equal (ordo-crew--get session :expected) (list (list id))))
+      (crew-test--ready session)
+      (ordo-crew--heard me root nil)
+      (should-not (ordo-crew--member-stuck session))
+      (crew-test--turn session)
+      (should (string-match-p (format "has not touched item %s in 2 turns" (regexp-quote id))
+                              (ordo-crew--member-stuck session)))
+      (ordo-crew--heard me root id)
+      (should-not (ordo-crew--member-stuck session)))))
+
+(ert-deftest crew-dropped-a-decision-expects-nothing-of-the-old-owner ()
+  "Item 13: the old owner may still be recorded asleep.  A decision on its
+item tells it nothing and leaves no expectation behind."
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-dropped-test--item root)))
+      (ordo-crew-start-profile "p")
+      (should (equal (crew-pool-test--state root id) "PARKED"))
+      (ordo-crew--record-asleep root "owner-1@my-app" '(:role "owner" :name "owner-1"))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "1 — build")))
+        (ordo-crew-decide-item root id))
+      (should-not ordo-crew--wake-expected)
+      (should-not ordo-crew--wake-queue)
+      (should-not (ordo-crew-member-session "owner-1@my-app" root))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :kind) "build"))
+      (should (equal (crew-pool-test--item (crew-pool-test--session root 1)) id)))))
+
+(ert-deftest crew-dropped-the-humans-answer-wakes-nobody-and-the-item-waits ()
+  "R18, by the human's own path: `ordo-crew-decide-item' answers the
+question while the dropped owner is still recorded asleep.  No session
+starts for that owner, and the item waits for the pool."
+  (crew-pool-test--with (root 1)
+    (let ((id (crew-dropped-test--item root)))
+      (ordo-crew-start-profile "p")
+      (ordo-crew--record-asleep root "owner-1@my-app" '(:role "owner" :name "owner-1"))
+      (should (ordo-crew--asleep "owner-1@my-app" root))
+      ;; Assignment is held, so the item is seen as the decision leaves it.
+      (let ((ordo-crew--pools nil))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt options &rest _)
+                     (should (equal options
+                                    (list "1 — build" "2 — review" "3 — fix" "4 — rules"
+                                          "5 — cancel" ordo-crew--type-own)))
+                     "2 — review")))
+          (ordo-crew-decide-item root id)))
+      (should (= (crew-test--starts) 0))
+      (should-not (ordo-crew-member-session "owner-1@my-app" root))
+      (should-not ordo-crew--wake-expected)
+      (should-not ordo-crew--wake-queue)
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (ordo-crew-waiting-pool-item-p item))
+        (should (equal (plist-get item :kind) "review"))
+        (should-not (plist-get item :dropped-owner))))))
+
+(ert-deftest crew-dropped-cancel-tells-the-owners-of-the-items-below ()
+  "R18: a cancel cascades, and each owner that loses an item is told as
+the `done' verb tells it.  A slot is told by a line on its item."
+  (crew-pool-test--with (root 1 :members '((:role "check")))
+    (let* ((id (crew-dropped-test--item root))
+           (slots (ordo-crew-queue-create root "human" :title "Part" :owner "pool"
+                                          :kind "build" :parent id))
+           (checks (ordo-crew-queue-create root "human" :title "Look" :owner "check@my-app"
+                                           :parent id))
+           (gone (ordo-crew-queue-create root "human" :title "Also left"
+                                         :owner "owner-2@my-app" :parent id))
+           (told nil))
+      (should (equal (crew-pool-test--owner root slots) (crew-pool-test--name 1)))
+      (ordo-crew-start-profile "p")
+      (cl-letf (((symbol-function 'ordo-crew--notify)
+                 (lambda (member _root text &optional urgent)
+                   (push (list member text urgent) told))))
+        (ordo-crew-queue-decide root id "cancel"))
+      (dolist (item (list id slots checks gone))
+        (should (equal (crew-pool-test--state root item) "CANCELED")))
+      (should (equal told
+                     (list (list "check@my-app"
+                                 (format "Crew item %s was canceled by human. Stop work on it."
+                                         checks)
+                                 t))))
+      (should (seq-find (lambda (line)
+                          (string-match-p
+                           (format "pool: Crew item %s was canceled by human" slots) line))
+                        (plist-get (ordo-crew-queue-get root slots) :log))))))
+
+(ert-deftest crew-dropped-a-profile-without-a-pool-parks-nothing ()
+  "R18: only a root with a pool asks, and a member of any profile for the
+root still owns its items."
+  (crew-main-test--with root
+    (let ((ordo-crew-profiles `(("p" :root ,root :members ((:role "owner")))))
+          (id (crew-dropped-test--item root)))
+      (ordo-crew-start-profile "p")
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "PENDING"))
+      (should-not (ordo-crew--park-dropped-items root))
+      (should-not (ordo-crew-parked))))
+  (crew-pool-test--with (root 1)
+    (let* ((ordo-crew-profiles
+            (append ordo-crew-profiles
+                    `(("named" :root ,root :members ((:role "owner" :name "owner-1"))))))
+           (id (crew-dropped-test--item root)))
+      (ordo-crew-start-profile "p")
+      (should (equal (crew-pool-test--state root id) "PENDING"))
+      (should (equal (crew-pool-test--owner root id) "owner-1@my-app")))))
+
+;;; The design's acceptance: one item from build through review to a green bundle
+
+(defvar ordo-crew-gate-runner)
+(defvar ordo-crew-gate-directory)
+(defvar ordo-crew-gate-bundle-size)
+(defvar ordo-crew-gate-max-wait-minutes)
+(declare-function ordo-crew-gate--prop "ordo-crew-gate")
+
+(ert-deftest crew-pool-takes-an-item-from-build-through-review-to-a-passing-bundle ()
+  "A pool of 2 with a gate.  A lead files a build item with a ref.  One
+session builds it and hands it to review, a second session reviews it,
+and the gate cuts, checks and parks the bundle for approval.  The
+:after-check command is started with `pass' and the item's id and ref."
+  (require 'ordo-crew-gate)
+  (pcase-let ((`(,script . ,log) (gate-test--report-script)))
+    (let ((ordo-crew-gate-directory (file-name-as-directory (make-temp-file "gate-dir" t)))
+          (ordo-crew-gate-runner #'gate-test--sync-run)
+          ;; The defaults: the bundle is cut because the crew has stalled.
+          (ordo-crew-gate-bundle-size 4)
+          (ordo-crew-gate-max-wait-minutes 30))
+      (cl-letf (((symbol-function 'ordo-crew-gate--unit-state) (lambda (_) "active")))
+        (crew-pool-test--with (root 2 :check '("true") :after-check (list "sh" script))
+          (crew-test--git root "config" "user.name" "t")
+          (crew-test--git root "config" "user.email" "t@t")
+          (let (build review sha builder reviewer bundle)
+            ;; The lead files the work.
+            (should-not (car (crew-pool-test--tool
+                              "lead" root "crew_create" 'title "Stock report"
+                              'brief "Add the stock report." 'owner "pool" 'kind "build"
+                              'ref "PRL-9")))
+            (setq build (plist-get (car (ordo-crew-queue-list root)) :id)
+                  builder (crew-pool-test--session root 1))
+            (should (= (length (ordo-crew-queue-list root)) 1))
+            (should (equal (crew-pool-test--item builder) build))
+            (should (equal (plist-get (ordo-crew--get builder :spec) :role) "build"))
+            (should (= (crew-test--starts) 1))
+            ;; The build session's tool calls.
+            (crew-test--ready builder)
+            (should-not (car (crew-pool-test--tool (crew-pool-test--name 1) root "crew_claim"
+                                                   'id build)))
+            (setq sha (crew-pool-test--commit (crew-pool-test--dir root 1) "report" "report.txt"))
+            (should-not (car (crew-pool-test--tool
+                              (crew-pool-test--name 1) root "crew_checkpoint" 'id build
+                              'text "branch made | next: hand off" 'branch "report")))
+            (should-not (car (crew-pool-test--tool
+                              (crew-pool-test--name 1) root "crew_handoff" 'id build
+                              'to "pool" 'kind "review"
+                              'summary (format "ITEM %s | HANDED | branch report | sha %s | \
+tests 1p/0f | next: review" build sha))))
+            (crew-test--turn builder)
+            (should (eq (ordo-session-status builder) 'done))
+            (should (equal (crew-pool-test--state root build) "HANDED"))
+            ;; Assignment starts the review in a new session.
+            (setq review (plist-get (seq-find (lambda (item) (equal (plist-get item :kind) "review"))
+                                              (ordo-crew-queue-list root))
+                                    :id)
+                  reviewer (ordo-crew-member-session (crew-pool-test--owner root review) root))
+            (should reviewer)
+            (should-not (eq reviewer builder))
+            (should (equal (crew-pool-test--item reviewer) review))
+            (should (equal (plist-get (ordo-crew--get reviewer :spec) :role) "review"))
+            (should (= (crew-test--starts) 2))
+            (should (equal (plist-get (ordo-crew-queue-get root review) :ref) "PRL-9"))
+            (should (equal (crew-pool-test--head (plist-get (ordo-crew--get reviewer :spec) :directory)) "report"))
+            ;; The review session's tool calls.
+            (crew-test--ready reviewer)
+            (let ((me (crew-pool-test--owner root review)))
+              (should-not (car (crew-pool-test--tool me root "crew_claim" 'id review)))
+              (should-not (car (crew-pool-test--tool
+                                me root "crew_done" 'id review
+                                'reason (format "ITEM %s | DONE | branch report | sha %s | \
+tests 1p/0f" review sha)))))
+            (crew-test--turn reviewer)
+            (should (eq (ordo-session-status reviewer) 'done))
+            (should (equal (ordo-crew-gate--prop (ordo-crew-queue-get root review) "READY") sha))
+            ;; The gate cuts, checks and parks for approval.
+            (ordo-crew-gate-tick root)
+            (setq bundle (seq-find (lambda (item) (equal (plist-get item :from) "gate"))
+                                   (ordo-crew-queue-list root)))
+            (should (equal (ordo-crew-gate--prop bundle "STATE") "await"))
+            (should (equal (plist-get bundle :state) "PARKED"))
+            (should (equal (plist-get bundle :owner) "human"))
+            (should (equal (gate-test--reports log)
+                           (list (format "pass|run|%s|%s=PRL-9"
+                                         (plist-get bundle :id) review))))
+            (should (= (crew-test--starts) 2))))))))
 
 ;;; test-ordo-crew.el ends here

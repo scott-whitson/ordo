@@ -14,14 +14,6 @@
 
 (defvar gate-test--count nil "Absolute path the check script appends a line to per run.")
 
-(defun gate-test--sync-run (_unit dir argv run-dir)
-  "Run ARGV in DIR, waiting for it; return `process'.
-ARGV arrives already wrapped, as the systemd runner receives it, so a
-run that leaves no `exit' file fails here too."
-  (let ((default-directory dir))
-    (apply #'call-process (car argv) nil nil nil (cdr argv)))
-  'process)
-
 (defmacro gate-test--with-crew (root &rest body)
   "Run BODY with ROOT a repository on main that has a gated crew profile.
 The gate directory is a scratch one, and every systemd unit reads as
@@ -1459,34 +1451,14 @@ The item has REF when it is given."
 
 (defun gate-test--reporting (root &optional exit after-merge)
   "Give ROOT's profile an :after-check script; return the file it records in.
-Each call adds the line \"VERDICT|RUN|BUNDLE|ITEMS\".  RUN is \"run\" when
-the second argument is a directory and that argument in brackets
-otherwise.  ITEMS is `ORDO_GATE_ITEMS' with \"=\" for each tab and \",\"
-for each newline.  The script exits EXIT, or 0.  AFTER-MERGE, when
-non-nil, is the profile's :after-merge."
-  (let ((script (make-temp-file "gate-report" nil ".sh"))
-        (log (make-temp-file "gate-report-log")))
-    (with-temp-file script
-      (insert "[ -d \"$2\" ] && run=run || run=\"[$2]\"\n"
-              "printf '%s|%s|%s|%s\\n' \"$1\" \"$run\" \"$ORDO_GATE_BUNDLE\" "
-              "\"$(printf '%s' \"$ORDO_GATE_ITEMS\" | tr '\\t\\n' '=,')\" >> " log "\n"
-              (format "exit %d\n" (or exit 0))))
+The script is `gate-test--report-script', which exits EXIT, or 0.
+AFTER-MERGE, when non-nil, is the profile's :after-merge."
+  (pcase-let ((`(,script . ,log) (gate-test--report-script exit)))
     (setq ordo-crew-profiles
           `(("app" :root ,root :check ("sh" "check.sh") :after-check ("sh" ,script)
              ,@(when after-merge (list :after-merge after-merge))
              :members ((:role "owner") (:role "check")))))
     log))
-
-(defun gate-test--reports (log)
-  "The lines the :after-check script wrote to LOG, sorted, once every report ended.
-Reports started in one tick run side by side, so their order in LOG is
-not fixed."
-  (while (seq-some (lambda (p) (string-prefix-p "ordo-gate-report" (process-name p)))
-                   (process-list))
-    (accept-process-output nil 0.05))
-  (with-temp-buffer
-    (insert-file-contents log)
-    (sort (split-string (buffer-string) "\n" t) #'string<)))
 
 (ert-deftest gate-after-check-reports-the-culprit-then-the-pass ()
   (gate-test--with-crew root
@@ -1708,6 +1680,154 @@ not fixed."
                      "--working-directory" "/t/" "--setenv=PATH=/a"
                      "--setenv=ORDO_GATE_BUNDLE=b1" "--setenv=ORDO_GATE_ITEMS=i1\tr 1\ni2\t"
                      "--" "sh")))))
+
+;;; The gate in a crew with a pool (R4b, R6, R7, R8)
+
+(defmacro gate-test--with-pool (root &rest body)
+  "Run BODY as `gate-test--with-crew' does, in a gated crew with a pool of two.
+Slot N has its own worktree wt-N beside ROOT.  No session starts."
+  (declare (indent 1))
+  `(gate-test--with-crew ,root
+     (let ((parent (file-name-directory (directory-file-name ,root))))
+       (setq ordo-crew-profiles
+             `(("app" :root ,,root :check ("sh" "check.sh")
+                :pool (:size 2 :directory ,(concat parent "wt-%d/")))))
+       (dotimes (n 2)
+         (crew-test--git ,root "worktree" "add" "-q" "--detach"
+                         (format "%swt-%d" parent (1+ n))))
+       ,@body)))
+
+(defun gate-test--pool-item (root kind slot branch)
+  "A claimed pool item of KIND on BRANCH in ROOT that SLOT works; return its id."
+  (let ((id (ordo-crew-queue-create root "lead" :title "Work" :owner "pool" :kind kind
+                                    :branch branch :ref "PRL-7")))
+    (ordo-crew-queue-assign root id slot)
+    (ordo-crew-queue-claim root slot id)
+    id))
+
+(defun gate-test--pool-done (root kind slot branch file)
+  "Branch BRANCH adds FILE; SLOT closes a pool item of KIND for it.  Return its id."
+  (let* ((sha (gate-test--branch root branch file))
+         (id (gate-test--pool-item root kind slot branch)))
+    (ordo-crew-queue-done
+     root slot id (format "ITEM %s | DONE | branch %s | sha %s | tests 1p/0f" id branch sha))
+    id))
+
+(defmacro gate-test--telling (told &rest body)
+  "Run BODY with every `ordo-crew--notify' call pushed onto TOLD as (MEMBER . TEXT)."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'ordo-crew--notify)
+              (lambda (member _root text &optional _urgent) (push (cons member text) ,told))))
+     ,@body))
+
+(defun gate-test--waiting-fix (root)
+  "The waiting pool items of kind `fix' in ROOT."
+  (seq-filter (lambda (i) (and (ordo-crew-waiting-pool-item-p i)
+                               (equal (plist-get i :kind) "fix")))
+              (ordo-crew-queue-list root)))
+
+(ert-deftest gate-pool-only-a-review-item-is-ready ()
+  "R6."
+  (gate-test--with-pool root
+    (let ((build (gate-test--pool-done root "build" "w-1@my-app" "b1" "x"))
+          (fix (gate-test--pool-done root "fix" "w-2@my-app" "b2" "y"))
+          (review (gate-test--pool-done root "review" "w-1@my-app" "b3" "z")))
+      (should-not (ordo-crew-gate--prop (ordo-crew-queue-get root build) "READY"))
+      (should-not (ordo-crew-gate--prop (ordo-crew-queue-get root fix) "READY"))
+      (should (equal (ordo-crew-gate--prop (ordo-crew-queue-get root review) "READY")
+                     (crew-test--git-out root "rev-parse" "b3"))))))
+
+(ert-deftest gate-pool-a-failed-check-makes-a-waiting-fix-item ()
+  "R7."
+  (gate-test--with-pool root
+    (let* ((id (gate-test--pool-done root "review" "w-1@my-app" "b1" "FAIL"))
+           (item (ordo-crew-queue-get root id))
+           (told nil))
+      (gate-test--telling told
+        (should (equal (plist-get (gate-test--tick-bundle root) :state) "CANCELED")))
+      (let ((back (gate-test--waiting-fix root)))
+        (should (= (length back) 1))
+        (setq back (car back))
+        (should (equal (plist-get back :owner) "pool"))
+        (should (equal (plist-get back :state) "PENDING"))
+        (should (equal (plist-get back :from) "gate"))
+        (dolist (key '(:ref :branch :base))
+          (should (plist-get item key))
+          (should (equal (plist-get back key) (plist-get item key))))
+        (should (string-match-p "Last 40 lines" (plist-get back :brief)))
+        (should-not told)
+        (should-not (ordo-crew-gate--prop (ordo-crew-queue-get root id) "READY"))))))
+
+(ert-deftest gate-pool-a-conflict-makes-a-waiting-fix-item ()
+  "R7."
+  (gate-test--with-pool root
+    (let* ((id (gate-test--pool-done root "review" "w-1@my-app" "b1" "x"))
+           (item (ordo-crew-queue-get root id))
+           (told nil)
+           (back (gate-test--telling told
+                   (ordo-crew-queue-get root (ordo-crew-gate--hand-back root id "conflict" "")))))
+      (should (ordo-crew-waiting-pool-item-p back))
+      (should (equal (plist-get back :kind) "fix"))
+      (dolist (key '(:ref :branch :base))
+        (should (equal (plist-get back key) (plist-get item key))))
+      (should (string-match-p "could not merge branch b1 onto main" (plist-get back :brief)))
+      (should-not told))))
+
+(ert-deftest gate-pool-a-conflict-brief-hands-back-to-the-pool ()
+  "A fixer has no checker to hand to: the brief names the pool and the kind."
+  (gate-test--with-pool root
+    (let* ((id (gate-test--pool-done root "review" "w-1@my-app" "b1" "x"))
+           (brief (plist-get (ordo-crew-queue-get
+                              root (ordo-crew-gate--hand-back root id "conflict" ""))
+                             :brief)))
+      (should (string-match-p
+               "Rebase it onto main, then hand it to the pool with kind `review`\\.\\'" brief))
+      (should-not (string-match-p "checker" brief)))))
+
+(ert-deftest gate-pool-the-return-limit-counts-the-fix-items-of-the-branch ()
+  "R8: two slots each had one fix, so no owner is over the limit of one."
+  (gate-test--with-pool root
+    (let* ((ordo-crew-max-returns 1)
+           (id (gate-test--pool-done root "review" "w-1@my-app" "b1" "x"))
+           (told nil))
+      (gate-test--pool-item root "fix" "w-1@my-app" "b1")
+      (gate-test--pool-item root "fix" "w-2@my-app" "b1")
+      (should (= (ordo-crew--returns root "w-1@my-app" "b1") 2))
+      (should (= (ordo-crew--returns root "w-2@my-app" "b1") 1))
+      (should (= (ordo-crew--returns root "pool" "b1") 0))
+      (gate-test--telling told
+        (let ((back (ordo-crew-queue-get
+                     root (ordo-crew-gate--hand-back root id "rejected" "Fix the tests."))))
+          (should (equal (plist-get back :state) "PARKED"))
+          (should (equal (plist-get back :owner) "human"))
+          (should (string-match-p "Fix the tests" (or (plist-get back :question) "")))
+          (should-not (gate-test--waiting-fix root))
+          ;; The human's decision starts the count again.
+          (ordo-crew-queue-decide root (plist-get back :id) "go on")
+          (let ((next (ordo-crew-queue-get
+                       root (ordo-crew-gate--hand-back root id "rejected" "Fix the tests."))))
+            (should (ordo-crew-waiting-pool-item-p next))
+            (should (equal (plist-get next :kind) "fix"))
+            (should (equal (plist-get next :brief) "Fix the tests.")))))
+      (should-not told))))
+
+(ert-deftest gate-pool-a-landing-is-written-on-the-item ()
+  "R4b."
+  (gate-test--with-pool root
+    (gate-test--bare root)
+    (let* ((id (gate-test--pool-done root "review" "w-1@my-app" "b1" "x"))
+           (b (gate-test--tick-bundle root))
+           (told nil))
+      (should (equal (ordo-crew-gate--prop b "STATE") "await"))
+      (gate-test--telling told
+        (ordo-crew-queue-decide root (plist-get b :id) "1 — approve"))
+      (should-not (seq-filter (lambda (n) (string-prefix-p "Landed on" (cdr n))) told))
+      (should (seq-some (lambda (line)
+                          (string-match-p
+                           (format "pool: Landed on main at %s: b1\\."
+                                   (substring (ordo-crew-gate--prop b "HEAD") 0 7))
+                           line))
+                        (plist-get (ordo-crew-queue-get root id) :log))))))
 
 (provide 'test-ordo-crew-gate)
 ;;; test-ordo-crew-gate.el ends here

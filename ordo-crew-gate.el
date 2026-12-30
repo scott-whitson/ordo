@@ -118,12 +118,13 @@ different :check values are refused."
 
 (defun ordo-crew-gate--ready-sha (root item)
   "The full sha that makes ITEM ready for ROOT's gate, or nil.
-It is ready when the crew has a gate, ITEM is DONE, its owner is a
-checker, its last done names a commit that exists and is on ITEM's
-branch, and that commit has not reached the trunk yet."
+It is ready when the crew has a gate, ITEM is DONE, its kind is `review'
+or its owner is a checker, its last done names a commit that exists and
+is on ITEM's branch, and that commit has not reached the trunk yet."
   (when-let* ((cfg (ordo-crew-gate-config root))
               ((equal (plist-get item :state) "DONE"))
-              ((equal (ordo-crew-gate--owner-role root (plist-get item :owner)) "check"))
+              ((or (equal (plist-get item :kind) "review")
+                   (equal (ordo-crew-gate--owner-role root (plist-get item :owner)) "check")))
               (short (ordo-crew--reason-sha (ordo-crew-gate--done-reason item)))
               (sha (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
                                        (concat short "^{commit}")))
@@ -326,30 +327,42 @@ WHY is logged on ITEM-ID.  When WHY is \"conflict\" the brief says the
 branch does not merge; TAIL is added to it, and is the whole brief for any
 other WHY.  A branch that has gone back to its builder too often goes to
 the human instead; see `ordo-crew-max-returns'.  So does a branch the
-gate made itself: no member serves \"gate\"."
+gate made itself: no member serves \"gate\".
+
+A pool item has no builder to go back to: the new item waits for the
+pool with kind `fix', and nobody is nudged.  Its conflict brief says to
+hand the rebased branch to the pool with kind `review', where a named
+member's says to hand it to the checker."
   (let* ((item (ordo-crew-queue-get root item-id))
-         (owner (plist-get item :from))
+         (pool (ordo-crew-pool-item-p item))
+         (owner (if pool "pool" (plist-get item :from)))
+         (who (if pool "the pool for a fix" owner))
          (branch (plist-get item :branch))
          (trunk (plist-get (ordo-crew-gate-config root) :trunk))
          (loop (condition-case nil
-                   (progn (ordo-crew--rpc-check-returns root item-id owner branch) nil)
+                   (progn (ordo-crew--rpc-check-returns root item-id owner branch
+                                                        (and pool "fix"))
+                          nil)
                  (ordo-crew-error t)))
          (orphan (equal owner "gate"))
          (brief (string-join
                  (delq nil
                        (list (when loop
                                (format "Branch %s has gone back to %s too many times; the gate sends it to you instead."
-                                       branch owner))
+                                       branch who))
                              (when (equal why "conflict")
-                               (format "The gate could not merge branch %s onto %s: it conflicts. Rebase it onto %s, then hand it to the checker again."
-                                       branch trunk trunk))
+                               (format "The gate could not merge branch %s onto %s: it conflicts. Rebase it onto %s, then hand it to %s."
+                                       branch trunk trunk
+                                       (if pool "the pool with kind `review`"
+                                         "the checker again")))
                              (unless (string-empty-p (or tail "")) tail)))
                  "\n\n"))
          (id (ordo-crew-queue-create
               root "gate" :title (concat "Gate: " (plist-get item :title))
               :brief brief :owner (if (or loop orphan) "human" owner)
               :ref (or (plist-get item :ref) item-id) :branch branch
-              :base (plist-get item :base) :base-branch (plist-get item :base-branch))))
+              :base (plist-get item :base) :base-branch (plist-get item :base-branch)
+              :kind (and pool (not loop) "fix"))))
     (ordo-crew-queue-record-gate
      root item-id '(("GATE_READY" . nil) ("GATE_READY_AT" . nil))
      (format "returned by the gate: %s" why))
@@ -364,8 +377,9 @@ gate made itself: no member serves \"gate\"."
       (ordo-crew-queue-park
        root "human" id
        (format "Branch %s has gone back to %s too many times (%s). What should happen to it? %s"
-               branch owner why (or tail ""))
+               branch who why (or tail ""))
        (format "gate hand-back (%s): %s" why (or tail ""))))
+     (pool nil)
      (t (ordo-crew--notify owner root (ordo-crew--nudge-text root id))))
     id))
 
@@ -1164,9 +1178,15 @@ Emacs stopped after the state was written and before the park."
             (if (ordo-crew-gate--remote-p root remote) (concat remote "/") "")
             (plist-get config :trunk))))
 
+(defun ordo-crew-gate--landed-text (trunk head branches)
+  "What a builder is told when BRANCHES, a string, landed on TRUNK at HEAD."
+  (format "Landed on %s at %s: %s. Work that waited on it can go on: fetch first."
+          trunk (substring head 0 7) branches))
+
 (defun ordo-crew-gate--landed (root bundle-id)
   "Record BUNDLE-ID as landed in ROOT, then run :after-merge or close it.
-Each item's builder is told, since its next item may wait on this one."
+Each item's builder is told, since its next item may wait on this one.
+A pool item has no session to tell, so the same text is written on it."
   (let* ((bundle (ordo-crew-queue-get root bundle-id))
          (head (ordo-crew-gate--prop bundle "HEAD"))
          (trunk (plist-get (ordo-crew-gate-config root) :trunk))
@@ -1175,15 +1195,17 @@ Each item's builder is told, since its next item may wait on this one."
       (ordo-crew-queue-record-gate root id `(("GATE_LANDED" . ,head))
                                    (format "landed in %s" bundle-id))
       (let ((item (ordo-crew-queue-get root id)))
-        (push (plist-get item :branch)
-              (alist-get (plist-get item :from) landed nil nil #'equal))))
+        (if (ordo-crew-pool-item-p item)
+            (ordo-crew-queue-record-pool
+             root id nil (ordo-crew-gate--landed-text trunk head (plist-get item :branch)))
+          (push (plist-get item :branch)
+                (alist-get (plist-get item :from) landed nil nil #'equal)))))
     (pcase-dolist (`(,builder . ,branches) landed)
       ;; No member serves "gate" or "human".
       (unless (member builder '("gate" "human" nil))
         (ordo-crew--notify
          builder root
-         (format "Landed on %s at %s: %s. Work that waited on it can go on: fetch first."
-                 trunk (substring head 0 7) (string-join (nreverse branches) ", ")))))
+         (ordo-crew-gate--landed-text trunk head (string-join (nreverse branches) ", ")))))
     (if (plist-get (ordo-crew-gate-config root) :after-merge)
         (progn
           (ordo-crew-gate--reset-tree root head)

@@ -50,7 +50,25 @@
 Each function is called with three arguments: the project root, the
 item id, and the verb, a symbol such as `create' or `handoff'.")
 
+(defvar ordo-crew--said nil
+  "What the write whose hook is running said on its item, as (ACTOR . TEXT).
+Bound while `ordo-crew-changed-hook' runs for a note (verb `note') and
+for a line ordo wrote itself (verbs `pool' and `gate'), where ACTOR is
+nil.  Nil for every other write.  The pool reads it to deliver the text
+to the session that works the item; see `ordo-crew--slot-tell'.")
+
 (define-error 'ordo-crew-error "ordo-crew")
+
+(defun ordo-crew-slot-name-p (name)
+  "Non-nil when NAME has the form of a pool slot's name.
+A slot is `w-N', with or without @PROJECT; see `ordo-crew-profiles'."
+  (and (stringp name)
+       (string-match-p "\\`w-[1-9][0-9]*\\(?:@.*\\)?\\'" name)))
+
+(defconst ordo-crew-lead-actor "lead"
+  "The name every lead session writes to the queue as.
+It is reserved, as `gate' is.  A member's own name always ends in
+@PROJECT, so no member has it; see `ordo-crew-lead'.")
 
 (defconst ordo-crew--todo-line
   "#+TODO: PENDING ACTIVE PARKED | DONE HANDED CANCELED"
@@ -386,28 +404,39 @@ nil when the item records no base, or the done names no commit at all."
                     ref (substring base 0 7)))))))))
 
 (cl-defun ordo-crew-queue-create (root actor &key title brief owner evidence ref parent
-                                              status branch base base-branch request)
+                                              status branch base base-branch request
+                                              kind)
   "Create an item in ROOT's queue on behalf of ACTOR and return its id.
 TITLE and OWNER are required.  BRIEF, EVIDENCE, REF, PARENT, STATUS,
 BRANCH, BASE, BASE-BRANCH and REQUEST are optional strings.  REQUEST is
 the caller's id for this call; see `ordo-crew-queue-find-request'.  BASE
 is the recorded base commit, read from ROOT when nil; a hand-off passes
-its parent's, so the child inherits it."
+its parent's, so the child inherits it.  KIND makes the item a pool
+item, and OWNER must then be `pool'; see `ordo-crew--insert-item'."
   (when (ordo-crew--blank-p title) (ordo-crew--fail "An item needs a title"))
   (when (ordo-crew--blank-p owner) (ordo-crew--fail "An item needs an owner"))
   (let ((id (ordo-crew--with-queue root
               (ordo-crew--insert-item root actor title brief owner evidence ref parent
-                                      status branch base base-branch request))))
+                                      status branch base base-branch request kind))))
     (ordo-crew--changed root id 'create)
     id))
 
 (defun ordo-crew--insert-item (root actor title brief owner evidence ref parent
-                                    status branch base base-branch request)
+                                    status branch base base-branch request
+                                    &optional kind)
   "Write a new item into the current queue buffer and return its id.
 ROOT, ACTOR, TITLE, BRIEF, OWNER, EVIDENCE, REF, PARENT, STATUS,
-BRANCH, BASE, BASE-BRANCH and REQUEST are those of
+BRANCH, BASE, BASE-BRANCH, REQUEST and KIND are those of
 `ordo-crew-queue-create', which see.  A hand-off calls this inside its
-own write, so closing the source and opening the new item are one save."
+own write, so closing the source and opening the new item are one save.
+
+KIND and the owner `pool' come together.  An item of a kind starts as
+`pool''s, because only `ordo-crew-queue-assign' gives a pool item to a
+slot, and an item `pool' owns with no kind could never be assigned."
+  (cond ((and (ordo-crew--blank-p kind) (equal owner "pool"))
+         (ordo-crew--fail "An item for the pool needs a kind"))
+        ((and (not (ordo-crew--blank-p kind)) (not (equal owner "pool")))
+         (ordo-crew--fail "An item of kind %s needs the owner pool (owner: %s)" kind owner)))
   (unless (ordo-crew--blank-p parent)
     (let ((pos (or (org-find-property "CREW_ID" parent)
                    (ordo-crew--fail "No crew item %s to be the parent" parent))))
@@ -431,6 +460,8 @@ own write, so closing the source and opening the new item are one save."
     (org-entry-put nil "CREW_ID" id)
     (org-entry-put nil "OWNER" owner)
     (org-entry-put nil "FROM" actor)
+    (unless (ordo-crew--blank-p kind)
+      (org-entry-put nil "KIND" (ordo-crew--clean-line kind)))
     (ordo-crew--put-base root base base-branch)
     (unless (ordo-crew--blank-p parent) (org-entry-put nil "PARENT" parent))
     (unless (ordo-crew--blank-p request)
@@ -471,6 +502,10 @@ own write, so closing the source and opening the new item are one save."
           :state (org-get-todo-state)
           :owner (org-entry-get nil "OWNER")
           :from (org-entry-get nil "FROM")
+          :kind (org-entry-get nil "KIND")
+          :pool-slot (org-entry-get nil "POOL_SLOT")
+          :pool-item (org-entry-get nil "POOL_ITEM")
+          :dropped-owner (org-entry-get nil "DROPPED_OWNER")
           :parent (org-entry-get nil "PARENT")
           :evidence (org-entry-get nil "EVIDENCE")
           :ref (org-entry-get nil "REF")
@@ -511,6 +546,18 @@ own write, so closing the source and opening the new item are one save."
     (if owner
         (seq-filter (lambda (item) (equal (plist-get item :owner) owner)) items)
       items)))
+
+(defun ordo-crew-pool-item-p (item)
+  "Non-nil when ITEM, a plist, is a pool item: it has a kind.
+It stays one after a slot owns it."
+  (not (ordo-crew--blank-p (plist-get item :kind))))
+
+(defun ordo-crew-waiting-pool-item-p (item)
+  "Non-nil when ITEM, a plist, is a pool item that waits for a slot.
+It is PENDING and its owner is `pool'."
+  (and (ordo-crew-pool-item-p item)
+       (equal (plist-get item :state) "PENDING")
+       (equal (plist-get item :owner) "pool")))
 
 (defmacro ordo-crew--mutate (root id verb &rest body)
   "Run BODY at item ID in ROOT's queue, then run the hook with VERB."
@@ -599,13 +646,41 @@ changes is the refusal, never when a claim is refused."
     (ordo-crew--set-state "ACTIVE")
     (ordo-crew--log "claimed by %s" actor)))
 
+(defun ordo-crew-queue-assign (root id slot)
+  "Give waiting pool item ID in ROOT's queue to SLOT, a pool slot's name.
+The item stays PENDING and keeps its kind; SLOT claims it as any owner
+does.  Anything other than a waiting pool item is refused (see
+`ordo-crew-waiting-pool-item-p'), and so is a SLOT that does not have a
+slot's name (see `ordo-crew-slot-name-p'), such as a named member.
+This is the only code that gives a pool item to a slot.  The check and
+the write happen in one write of the queue, so two callers cannot both
+get the item."
+  (unless (ordo-crew-slot-name-p slot)
+    (ordo-crew--fail "%S cannot be given a pool item: it is not a slot" slot))
+  (ordo-crew--mutate root id 'assign
+    (let ((item (ordo-crew--read-item)))
+      (unless (ordo-crew-waiting-pool-item-p item)
+        (ordo-crew--fail
+         "%s cannot be assigned: only a PENDING item of a kind that pool owns can \
+\(it is %s, kind %s, owned by %s)"
+         id (plist-get item :state) (or (plist-get item :kind) "none")
+         (plist-get item :owner))))
+    (org-entry-put nil "OWNER" slot)
+    (ordo-crew--log "assigned to %s" slot)))
+
 (defun ordo-crew-queue-note (root actor id text)
   "Append TEXT to item ID's log in ROOT's queue on behalf of ACTOR.
-Only the owner or the human may add notes."
+Only the owner or the human may add notes.  A lead session, the actor
+`ordo-crew-lead-actor', may also add one to a pool item, which is how
+the human steers a job through the lead's chat."
   (when (ordo-crew--blank-p text) (ordo-crew--fail "A note needs text"))
-  (ordo-crew--mutate root id 'note
-    (unless (equal actor "human") (ordo-crew--require-owner actor))
-    (ordo-crew--log "note by %s: %s" actor (ordo-crew--clean-line text))))
+  (let ((ordo-crew--said (cons actor (ordo-crew--clean-line text))))
+    (ordo-crew--mutate root id 'note
+      (unless (or (equal actor "human")
+                  (and (equal actor ordo-crew-lead-actor)
+                       (ordo-crew-pool-item-p (ordo-crew--read-item))))
+        (ordo-crew--require-owner actor))
+      (ordo-crew--log "note by %s: %s" actor (cdr ordo-crew--said)))))
 
 (defun ordo-crew-queue-set-status (root actor id status)
   "ACTOR rewrites the one-sentence STATUS of item ID in ROOT's queue.
@@ -639,15 +714,18 @@ Only the owner or the human may."
     (ordo-crew--log "branch by %s: %s" actor (ordo-crew--clean-line branch))
     (ordo-crew--put-outcome nil branch)))
 
-(defun ordo-crew-queue-checkpoint (root actor id text)
+(defun ordo-crew-queue-checkpoint (root actor id text &optional branch)
   "ACTOR records TEXT as the checkpoint of item ID in ROOT's queue.
 One line: the phase reached and what is next.  It replaces the previous
 checkpoint and is logged, so a member restarted with a fresh context
-\(or after a usage limit) resumes from it.  Owner only."
+\(or after a usage limit) resumes from it.  BRANCH, when non-blank, is
+recorded as the item's git branch, which is where a pool slot's
+directory is put when the item resumes.  Owner only."
   (when (ordo-crew--blank-p text) (ordo-crew--fail "A checkpoint needs text"))
   (ordo-crew--mutate root id 'checkpoint
     (ordo-crew--require-owner actor)
     (org-entry-put nil "CHECKPOINT" (ordo-crew--clean-line text))
+    (ordo-crew--put-outcome nil branch)
     (ordo-crew--log "checkpoint by %s: %s" actor (ordo-crew--clean-line text))))
 
 (defun ordo-crew-queue-record-usage (root id cost &optional context)
@@ -673,18 +751,79 @@ compared per brief version and model."
     (unless (ordo-crew--blank-p model)
       (org-entry-put nil "MODEL" (ordo-crew--clean-line model)))))
 
+(defun ordo-crew--record (root id verb prefix props line)
+  "Set the properties PROPS on item ID in ROOT's queue, as the crew itself.
+The hook runs with VERB.  PROPS is an alist of (NAME . VALUE); a nil
+VALUE deletes the property.
+LINE, when non-nil, is logged as \"PREFIX: LINE\", and is in
+`ordo-crew--said' while the hook runs.  Any state and no owner check.
+Returns nil."
+  (let ((ordo-crew--said (and line (cons nil (ordo-crew--clean-line line)))))
+    (ordo-crew--mutate root id verb
+      (pcase-dolist (`(,name . ,value) props)
+        (if value
+            (org-entry-put nil name (ordo-crew--clean-line value))
+          (org-entry-delete nil name)))
+      (when line (ordo-crew--log "%s: %s" prefix (cdr ordo-crew--said)))))
+  nil)
+
 (defun ordo-crew-queue-record-gate (root id props &optional line)
   "Set the `GATE_' properties PROPS on item ID in ROOT's queue.
 PROPS is an alist of (NAME . VALUE); a nil VALUE deletes the property.
 LINE, when non-nil, is logged as \"gate: LINE\".  Written by the crew
 itself, like `ordo-crew-queue-record-run', so any state and no owner check.
 Returns nil."
-  (ordo-crew--mutate root id 'gate
-    (pcase-dolist (`(,name . ,value) props)
-      (if value
-          (org-entry-put nil name (ordo-crew--clean-line value))
-        (org-entry-delete nil name)))
-    (when line (ordo-crew--log "gate: %s" (ordo-crew--clean-line line))))
+  (ordo-crew--record root id 'gate "gate" props line))
+
+(defun ordo-crew-queue-record-pool (root id props &optional line)
+  "Set the properties PROPS on item ID in ROOT's queue for the pool.
+PROPS is an alist of (NAME . VALUE); a nil VALUE deletes the property.
+LINE, when non-nil, is logged as \"pool: LINE\".  A pool slot is never
+told anything by name, so LINE is how ordo tells its worker something: a
+session reads the item's log when it starts, and the session that works
+the item is also given LINE; see `ordo-crew--slot-tell'.  Written by the
+crew itself, like `ordo-crew-queue-record-gate', so any state and no
+owner check.  Returns nil."
+  (ordo-crew--record root id 'pool "pool" props line))
+
+(defun ordo-crew-queue-park-dropped (root id question)
+  "Park open item ID in ROOT's queue on the human with QUESTION, for the pool.
+The item's owner is no longer a member of the crew, or its kind is no
+longer one of the crew's, so nobody can park it as its owner.  Written
+by the crew itself, like
+`ordo-crew-queue-record-pool', so no owner check.  The owner's name is
+kept in the DROPPED_OWNER property, which marks QUESTION as the one
+`ordo-crew-queue-to-pool' answers.  A closed item is refused."
+  (ordo-crew--mutate root id 'park
+    (ordo-crew--require-state "PENDING" "ACTIVE" "PARKED")
+    (org-entry-put nil "QUESTION" (ordo-crew--clean-line question))
+    (org-entry-put nil "DROPPED_OWNER" (or (org-entry-get nil "OWNER") ""))
+    (ordo-crew--set-state "PARKED")
+    (ordo-crew--log "parked on human by pool: %s" (ordo-crew--clean-line question))))
+
+(defun ordo-crew-queue-to-pool (root id kind)
+  "Make open item ID in ROOT's queue a waiting pool item of KIND.
+Its owner becomes `pool', its state PENDING and its KIND property KIND.
+Its ref, branch, base, brief and log stay.  This is how an item whose
+owner left the crew goes on once the human has chosen its kind; see
+`ordo-crew-queue-park-dropped'.  It is also how a pool item whose kind
+the crew dropped goes on: such an item is owned by `pool' or a slot.
+Written by the crew itself, so no owner check.  A closed item is
+refused."
+  (when (ordo-crew--blank-p kind) (ordo-crew--fail "A pool item needs a kind"))
+  (ordo-crew--mutate root id 'pool
+    (ordo-crew--require-state "PENDING" "ACTIVE" "PARKED")
+    (let ((owner (org-entry-get nil "OWNER"))
+          (old (org-entry-get nil "KIND")))
+      (org-entry-put nil "OWNER" "pool")
+      (org-entry-put nil "KIND" (ordo-crew--clean-line kind))
+      (org-entry-delete nil "DROPPED_OWNER")
+      (ordo-crew--set-state "PENDING")
+      (if (or (equal owner "pool") (ordo-crew-slot-name-p owner))
+          (ordo-crew--log "pool: %s is no longer a kind of this crew, so this is now a pool \
+item of kind %s" old (ordo-crew--clean-line kind))
+        (ordo-crew--log "pool: %s is no longer a member, so this is now a pool item of kind %s"
+                        owner (ordo-crew--clean-line kind)))))
   nil)
 
 (defun ordo-crew-queue-record-permission (root id member tool outcome)
@@ -881,8 +1020,10 @@ the work back on the base and hand off again"
     cascaded))
 
 (defun ordo-crew-queue-handoff (root actor id to summary &optional brief status branch
-                                            request)
+                                            request kind)
   "ACTOR hands item ID in ROOT's queue to TO with SUMMARY and BRIEF.
+KIND is the new item's kind when TO is `pool', which makes it a waiting
+pool item; see `ordo-crew--insert-item'.
 Closes ID as HANDED and returns the id of the new item TO owns, which
 inherits the ref, the branch, the base and the status.  The base is
 inherited rather than read afresh, so the checker is held to the commit
@@ -909,7 +1050,8 @@ open work below every one of them."
                           (if (ordo-crew--blank-p brief) "" (concat "\n\n" brief)))
                   to (plist-get source :evidence) (plist-get source :ref) id
                   (plist-get source :status) (plist-get source :branch)
-                  (plist-get source :base) (plist-get source :base-branch) request)))))
+                  (plist-get source :base) (plist-get source :base-branch) request
+                  kind)))))
     (ordo-crew--changed root new 'create)
     new))
 

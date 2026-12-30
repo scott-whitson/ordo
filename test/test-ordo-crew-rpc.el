@@ -6,6 +6,8 @@
 (require 'ert)
 (require 'json)
 (require 'ordo-crew-rpc)
+(add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
+(require 'ordo-crew-test-git)
 
 (defmacro crew-rpc-test--with (root &rest body)
   "Fresh queue dir and project ROOT; notifications captured in `crew-rpc-test--notified'."
@@ -546,5 +548,363 @@ Returns (ITEM-ID-HELD-BY-CHECK . LAST-REPLY)."
                                         (parent . "c-typo")))))
       (should (eq (alist-get 'ok reply) :false))
       (should (string-match-p "c-typo" (alist-get 'error reply))))))
+
+;;;; The pool (R4, R4a)
+
+(defmacro crew-rpc-test--with-pool (root &rest body)
+  "Run BODY as `crew-rpc-test--with' does, in a crew with a pool of two slots."
+  (declare (indent 1))
+  `(crew-rpc-test--with ,root
+     (let ((ordo-crew-rpc-members-function
+            (lambda (_r) '("human" "owner@my-app" "w-1@my-app" "w-2@my-app")))
+           (ordo-crew-rpc-kinds-function (lambda (_r) '("build" "review" "fix" "rules"))))
+       ,@body)))
+
+(defun crew-rpc-test--pool-item (root kind &optional slot)
+  "File a pool item of KIND in ROOT as the lead; return its id.
+With SLOT, assign it to SLOT and claim it, as assignment and a worker do."
+  (let ((id (alist-get 'id (alist-get 'result
+                                      (crew-rpc-test--call
+                                       "lead" root "create"
+                                       `((title . "Add the report") (brief . "b")
+                                         (owner . "pool") (kind . ,kind)
+                                         (ref . "PRL-7")))))))
+    (when slot
+      (ordo-crew-queue-assign root id slot)
+      (ordo-crew-queue-claim root slot id))
+    id))
+
+(ert-deftest crew-rpc-create-for-the-pool-makes-a-waiting-item ()
+  (crew-rpc-test--with-pool root
+    (let* ((id (crew-rpc-test--pool-item root "build"))
+           (item (ordo-crew-queue-get root id)))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get item :kind) "build"))
+      (should (equal (plist-get item :from) "lead"))
+      ;; No session is named pool, so nobody is told.
+      (should-not crew-rpc-test--notified)
+      (should (equal (alist-get 'kind (alist-get 'result (crew-rpc-test--call
+                                                          "w-1@my-app" root "show"
+                                                          `((id . ,id)))))
+                     "build")))))
+
+(ert-deftest crew-rpc-create-for-the-pool-needs-a-declared-kind ()
+  (crew-rpc-test--with-pool root
+    (dolist (args '(((title . "T") (brief . "b") (owner . "pool"))
+                    ((title . "T") (brief . "b") (owner . "pool") (kind . ""))
+                    ((title . "T") (brief . "b") (owner . "pool") (kind . "deploy"))))
+      (let ((reply (crew-rpc-test--call "lead" root "create" args)))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p "kinds: build, review, fix, rules" (alist-get 'error reply)))))
+    (should-not (ordo-crew-queue-list root))
+    (should-not crew-rpc-test--notified)))
+
+(ert-deftest crew-rpc-a-kind-without-the-pool-is-refused ()
+  (crew-rpc-test--with-pool root
+    (let ((reply (crew-rpc-test--call "lead" root "create"
+                                      '((title . "T") (brief . "b") (owner . "owner@my-app")
+                                        (kind . "build")))))
+      (should (eq (alist-get 'ok reply) :false))
+      (should (string-match-p "`kind` is only for an item given to pool"
+                              (alist-get 'error reply))))
+    (should-not (ordo-crew-queue-list root))
+    ;; A named member with no kind is created as before.  The human
+    ;; creates it: a lead session files work for the pool only.
+    (should (eq (alist-get 'ok (crew-rpc-test--call
+                                "human" root "create"
+                                '((title . "T") (brief . "b") (owner . "owner@my-app"))))
+                t))
+    (should (equal (car (car crew-rpc-test--notified)) "owner@my-app"))))
+
+(ert-deftest crew-rpc-create-refuses-a-slot-name ()
+  (crew-rpc-test--with-pool root
+    (dolist (args '(((title . "T") (brief . "b") (owner . "w-2@my-app"))
+                    ((title . "T") (brief . "b") (owner . "w-2"))
+                    ((title . "T") (brief . "b") (owner . "w-2@my-app") (kind . "build"))))
+      (let ((reply (crew-rpc-test--call "lead" root "create" args)))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p "use pool with a kind" (alist-get 'error reply)))))
+    (should-not (ordo-crew-queue-list root))
+    (should-not crew-rpc-test--notified)))
+
+(ert-deftest crew-rpc-handoff-refuses-a-slot-name ()
+  (crew-rpc-test--with-pool root
+    (let* ((id (crew-rpc-test--pool-item root "build" "w-1@my-app"))
+           (reply (crew-rpc-test--call
+                   "w-1@my-app" root "handoff"
+                   `((id . ,id) (to . "w-2@my-app")
+                     (summary . ,(format "ITEM %s | HANDED | branch b | sha none" id))))))
+      (should (eq (alist-get 'ok reply) :false))
+      (should (string-match-p "use pool with a kind" (alist-get 'error reply)))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE"))
+      (should (= (length (ordo-crew-queue-list root)) 1)))))
+
+(ert-deftest crew-rpc-handoff-to-the-pool-needs-a-declared-kind ()
+  (crew-rpc-test--with-pool root
+    (let ((id (crew-rpc-test--pool-item root "build" "w-1@my-app")))
+      (dolist (extra '(nil ((kind . "deploy"))))
+        (let ((reply (crew-rpc-test--call
+                      "w-1@my-app" root "handoff"
+                      `((id . ,id) (to . "pool") ,@extra
+                        (summary . ,(format "ITEM %s | HANDED | branch b | sha none" id))))))
+          (should (eq (alist-get 'ok reply) :false))
+          (should (string-match-p "kinds: build, review, fix, rules"
+                                  (alist-get 'error reply)))))
+      ;; A kind for a named member is refused as well.
+      (let ((reply (crew-rpc-test--call
+                    "w-1@my-app" root "handoff"
+                    `((id . ,id) (to . "owner@my-app") (kind . "review")
+                      (summary . ,(format "ITEM %s | HANDED | branch b | sha none" id))))))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p "`kind` is only for an item given to pool"
+                                (alist-get 'error reply))))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE"))
+      (should (= (length (ordo-crew-queue-list root)) 1)))))
+
+(ert-deftest crew-rpc-a-build-handed-to-review-waits-in-the-pool ()
+  (crew-rpc-test--with-pool root
+    (let* ((sha (crew-test--repo root))
+           (id (crew-rpc-test--pool-item root "build" "w-1@my-app"))
+           (base (plist-get (ordo-crew-queue-get root id) :base))
+           ;; The branch is on the source item, and the hand-off passes none.
+           (_ (ordo-crew-queue-set-branch root "w-1@my-app" id "crew/prl-7"))
+           (closed nil)
+           (ordo-crew-rpc-closed-function (lambda (a _r i) (push (list a i) closed)))
+           (reply (crew-rpc-test--call
+                   "w-1@my-app" root "handoff"
+                   `((id . ,id) (to . "pool") (kind . "review")
+                     (summary . ,(format "ITEM %s | HANDED | branch crew/prl-7 | sha none" id)))))
+           (new (alist-get 'id (alist-get 'result reply)))
+           (item (ordo-crew-queue-get root new)))
+      (should (eq (alist-get 'ok reply) t))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get item :kind) "review"))
+      (should (equal (plist-get item :from) "w-1@my-app"))
+      (should (equal (plist-get item :ref) "PRL-7"))
+      (should (equal (plist-get item :branch) "crew/prl-7"))
+      (should base)
+      (should (equal base sha))
+      (should (equal (plist-get item :base) base))
+      (should (equal (plist-get item :parent) id))
+      (should (equal (plist-get (ordo-crew-queue-get root id) :state) "HANDED"))
+      ;; The builder's session is told its item closed, and nobody is nudged.
+      (should (equal closed (list (list "w-1@my-app" id))))
+      (should-not crew-rpc-test--notified))))
+
+(ert-deftest crew-rpc-a-crew-without-a-pool-has-no-pool-owner ()
+  (crew-rpc-test--with root
+    (dolist (args '(((title . "T") (brief . "b") (owner . "pool"))
+                    ((title . "T") (brief . "b") (owner . "pool") (kind . "build"))
+                    ((title . "T") (brief . "b") (owner . "w-1@my-app"))))
+      (should (eq (alist-get 'ok (crew-rpc-test--call "owner@my-app" root "create" args))
+                  :false)))
+    (should-not (ordo-crew-queue-list root))
+    ;; Without a pool a slot's name gets the ordinary refusal.
+    (should (string-match-p
+             "w-1@my-app is not a member of this crew"
+             (alist-get 'error (crew-rpc-test--call
+                                "owner@my-app" root "create"
+                                '((title . "T") (brief . "b") (owner . "w-1@my-app"))))))))
+
+(ert-deftest crew-rpc-the-two-tools-take-a-kind ()
+  (dolist (name '("crew_create" "crew_handoff"))
+    (let ((schema (plist-get (seq-find (lambda (tool) (equal (plist-get tool :name) name))
+                                       ordo-crew--mcp-tools)
+                             :inputSchema)))
+      (should (plist-get (plist-get schema :properties) :kind))
+      (should-not (seq-contains-p (plist-get schema :required) "kind"))
+      (should (assq 'kind (ordo-crew--mcp-args name '((kind . "build") (other . "x"))))))))
+
+;;;; The return limit for pool items (R8)
+
+(defun crew-rpc-test--pool-on-branch (root kind slot branch)
+  "A claimed pool item of KIND on BRANCH in ROOT that SLOT works; return its id."
+  (let ((id (ordo-crew-queue-create root "lead" :title "T" :owner "pool" :kind kind
+                                    :branch branch)))
+    (ordo-crew-queue-assign root id slot)
+    (ordo-crew-queue-claim root slot id)
+    id))
+
+(defun crew-rpc-test--to-pool (root actor id kind)
+  "ACTOR hands ID in ROOT to the pool with KIND; return the reply."
+  (crew-rpc-test--call
+   actor root "handoff"
+   `((id . ,id) (to . "pool") (kind . ,kind)
+     (summary . ,(format "ITEM %s | HANDED | branch b | sha 1 | tests 1p/1f | next: %s"
+                         id kind)))))
+
+(ert-deftest crew-rpc-the-pool-return-limit-counts-the-fix-items-of-the-branch ()
+  "Two slots each had one fix, so no owner is over the limit of one."
+  (crew-rpc-test--with-pool root
+    (let* ((ordo-crew-max-returns 1)
+           (id (crew-rpc-test--pool-on-branch root "review" "w-1@my-app" "crew/1-x")))
+      (crew-rpc-test--pool-on-branch root "fix" "w-1@my-app" "crew/1-x")
+      (crew-rpc-test--pool-on-branch root "fix" "w-2@my-app" "crew/1-x")
+      ;; A fix on another branch is not counted.
+      (crew-rpc-test--pool-on-branch root "fix" "w-2@my-app" "crew/2-y")
+      (should (= (ordo-crew--returns root "w-2@my-app" "crew/1-x") 1))
+      (should (= (ordo-crew--returns root "pool" "crew/1-x") 0))
+      (should (= (ordo-crew--returns root "pool" "crew/1-x" "fix") 2))
+      (let ((reply (crew-rpc-test--to-pool root "w-1@my-app" id "fix")))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p "already had branch crew/1-x 2 times" (alist-get 'error reply)))
+        (should (string-match-p (format "Park item %s" (regexp-quote id))
+                                (alist-get 'error reply)))
+        (should (equal (plist-get (ordo-crew-queue-get root id) :state) "ACTIVE")))
+      ;; The worker parks, the human decides, and the next fix is created.
+      (should (eq (alist-get 'ok (crew-rpc-test--call
+                                  "w-1@my-app" root "park"
+                                  `((id . ,id) (question . "Loop. (1) go on; (2) stop"))))
+                  t))
+      (ordo-crew-queue-decide root id "(1) go on")
+      (let* ((reply (crew-rpc-test--to-pool root "w-1@my-app" id "fix"))
+             (new (ordo-crew-queue-get root (alist-get 'id (alist-get 'result reply)))))
+        (should (eq (alist-get 'ok reply) t))
+        (should (ordo-crew-waiting-pool-item-p new))
+        (should (equal (plist-get new :kind) "fix"))))))
+
+(ert-deftest crew-rpc-the-pool-return-limit-checks-only-a-hand-off-to-fix ()
+  (crew-rpc-test--with-pool root
+    (let* ((ordo-crew-max-returns 1)
+           (id (crew-rpc-test--pool-on-branch root "fix" "w-1@my-app" "crew/1-x")))
+      (crew-rpc-test--pool-on-branch root "fix" "w-2@my-app" "crew/1-x")
+      (should (eq (alist-get 'ok (crew-rpc-test--to-pool root "w-1@my-app" id "review")) t)))))
+
+;;; The lead session's tools (2026-12-29, R11 and R13)
+
+(defun crew-rpc-test--tool-names (actor root)
+  "The names of the tools the crew's MCP server lists to ACTOR of ROOT."
+  (let ((reply (json-parse-string
+                (ordo-crew-mcp-dispatch
+                 (json-encode '((jsonrpc . "2.0") (id . 1) (method . "tools/list")))
+                 actor root)
+                :object-type 'alist)))
+    (mapcar (lambda (tool) (alist-get 'name tool))
+            (alist-get 'tools (alist-get 'result reply)))))
+
+(ert-deftest crew-rpc-a-lead-is-listed-its-four-tools ()
+  "R11."
+  (crew-rpc-test--with-pool root
+    (should (equal (crew-rpc-test--tool-names "lead" root)
+                   '("crew_list" "crew_show" "crew_create" "crew_note")))
+    ;; A member, and a member of a crew whose lead is a named member.
+    (dolist (actor '("w-1@my-app" "lead@my-app"))
+      (should (equal (crew-rpc-test--tool-names actor root)
+                     '("crew_mine" "crew_list" "crew_show" "crew_create" "crew_claim"
+                       "crew_note" "crew_handoff" "crew_checkpoint" "crew_stage"
+                       "crew_park" "crew_done"))))))
+
+(ert-deftest crew-rpc-a-lead-is-refused-every-other-tool ()
+  "R11: the client may send a tool the list left out."
+  (crew-rpc-test--with-pool root
+    (let ((id (crew-rpc-test--pool-item root "build")))
+      (dolist (call `(("claim" (id . ,id))
+                      ("mine")
+                      ("checkpoint" (id . ,id) (text . "half"))
+                      ("stage" (id . ,id) (stage . "deployed") (evidence . "e"))
+                      ("park" (id . ,id) (question . "Q (1) a; (2) b"))
+                      ("handoff" (id . ,id) (to . "pool") (kind . "review")
+                       (summary . "ITEM x | HANDED | branch b | sha 1 | tests 1p/0f"))
+                      ("done" (id . ,id) (reason . "no") (canceled . t))))
+        (let ((reply (crew-rpc-test--call "lead" root (car call) (cdr call))))
+          (should (eq (alist-get 'ok reply) :false))
+          (should (string-match-p
+                   (format "crew_%s is refused: a lead session has only crew_list, \
+crew_show, crew_create, crew_note" (car call))
+                   (alist-get 'error reply)))))
+      (let ((item (ordo-crew-queue-get root id)))
+        (should (ordo-crew-waiting-pool-item-p item))
+        (should (= (length (plist-get item :log)) 1)))
+      (should (= (length (ordo-crew-queue-list root)) 1))
+      ;; The same calls from a member reach the queue.
+      (ordo-crew-queue-assign root id "w-1@my-app")
+      (should (eq (alist-get 'ok (crew-rpc-test--call "w-1@my-app" root "claim" `((id . ,id))))
+                  t)))))
+
+(ert-deftest crew-rpc-a-lead-creates-for-the-pool-only ()
+  "R11."
+  (crew-rpc-test--with-pool root
+    (dolist (owner '("human" "owner@my-app"))
+      (let ((reply (crew-rpc-test--call "lead" root "create"
+                                        `((title . "T") (brief . "b") (owner . ,owner)))))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p
+                 (format "A lead session creates items for `pool` only.*this one is for[ \n]+%s"
+                         owner)
+                 (alist-get 'error reply)))))
+    ;; A slot's name is refused as it is for any actor.
+    (let ((reply (crew-rpc-test--call "lead" root "create"
+                                      '((title . "T") (brief . "b") (owner . "w-2@my-app")))))
+      (should (eq (alist-get 'ok reply) :false))
+      (should (string-match-p "use pool with a kind" (alist-get 'error reply))))
+    (should-not (ordo-crew-queue-list root))
+    (should-not crew-rpc-test--notified)
+    (let* ((reply (crew-rpc-test--call "lead" root "create"
+                                       '((title . "T") (brief . "Done when x.")
+                                         (owner . "pool") (kind . "build") (ref . "PRL-9"))))
+           (item (ordo-crew-queue-get root (alist-get 'id (alist-get 'result reply)))))
+      (should (eq (alist-get 'ok reply) t))
+      (should (ordo-crew-waiting-pool-item-p item))
+      (should (equal (plist-get item :from) "lead"))
+      (should (equal (plist-get item :kind) "build")))
+    ;; Any other actor still creates for the human.
+    (should (eq (alist-get 'ok (crew-rpc-test--call
+                                "w-1@my-app" root "create"
+                                '((title . "T") (brief . "b") (owner . "human"))))
+                t))))
+
+(ert-deftest crew-rpc-a-lead-notes-a-pool-item-only ()
+  "R11."
+  (crew-rpc-test--with-pool root
+    (let ((waiting (crew-rpc-test--pool-item root "build"))
+          (worked (crew-rpc-test--pool-on-branch root "build" "w-1@my-app" "crew/1-x"))
+          (plain (ordo-crew-queue-create root "human" :title "Plain" :owner "owner@my-app")))
+      (dolist (id (list waiting worked))
+        (should (eq (alist-get 'ok (crew-rpc-test--call
+                                    "lead" root "note" `((id . ,id) (text . "use the helper"))))
+                    t))
+        (should (string-match-p "note by lead: use the helper\\'"
+                                (car (last (plist-get (ordo-crew-queue-get root id) :log))))))
+      (let ((reply (crew-rpc-test--call "lead" root "note"
+                                        `((id . ,plain) (text . "use the helper")))))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (string-match-p "lead does not own" (alist-get 'error reply))))
+      (should-not (seq-find (lambda (line) (string-match-p "use the helper" line))
+                            (plist-get (ordo-crew-queue-get root plain) :log)))
+      ;; A member that is neither the owner nor a lead is still refused
+      ;; on a pool item.
+      (should (eq (alist-get 'ok (crew-rpc-test--call
+                                  "w-2@my-app" root "note" `((id . ,worked) (text . "x"))))
+                  :false)))))
+
+(ert-deftest crew-rpc-list-with-a-ref-returns-closed-items-too ()
+  "R13."
+  (crew-rpc-test--with-pool root
+    (let* ((open (crew-rpc-test--pool-item root "build"))
+           (closed (ordo-crew-queue-create root "human" :title "Earlier part"
+                                           :owner "owner@my-app" :ref "PRL-7"))
+           (other (ordo-crew-queue-create root "human" :title "Other" :owner "owner@my-app"
+                                          :ref "PRL-8"))
+           (gone (ordo-crew-queue-create root "human" :title "No ref" :owner "owner@my-app"))
+           (listed (lambda (args)
+                     (mapcar (lambda (item) (cons (alist-get 'id item) (alist-get 'state item)))
+                             (alist-get 'result (crew-rpc-test--call "lead" root "list" args))))))
+      (ordo-crew-queue-done root "human" closed "not needed" t)
+      (ordo-crew-queue-done root "human" gone "not needed" t)
+      (should (equal (funcall listed '((ref . "PRL-7")))
+                     `((,open . "PENDING") (,closed . "CANCELED"))))
+      (should (equal (funcall listed '((ref . "PRL-8"))) `((,other . "PENDING"))))
+      (should-not (funcall listed '((ref . "PRL-404"))))
+      ;; A summary, as without a ref: no brief and no log.
+      (let ((item (aref (alist-get 'result (crew-rpc-test--call "lead" root "list"
+                                                                '((ref . "PRL-7"))))
+                        1)))
+        (should (equal (alist-get 'ref item) "PRL-7"))
+        (should-not (assq 'brief item))
+        (should-not (assq 'log item)))
+      ;; Without a ref, and with a blank one, only the open items.
+      (dolist (args '(nil ((ref . ""))))
+        (should (equal (funcall listed args)
+                       `((,open . "PENDING") (,other . "PENDING"))))))))
 
 ;;; ordo-crew-rpc-test.el ends here
