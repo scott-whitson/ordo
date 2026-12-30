@@ -61,17 +61,18 @@ running unless the test says otherwise: no test asks the real systemctl."
   (prog1 (crew-test--git-out root "rev-parse" "HEAD")
     (crew-test--git root "checkout" "-q" "main")))
 
-(defun gate-test--item (root owner branch)
-  "A claimed item of OWNER on BRANCH in ROOT; return its id."
+(defun gate-test--item (root owner branch &optional ref)
+  "A claimed item of OWNER on BRANCH in ROOT, with REF if given; return its id."
   (let ((id (ordo-crew-queue-create root "owner@my-app" :title "Work"
-                                    :owner owner :branch branch)))
+                                    :owner owner :branch branch :ref ref)))
     (ordo-crew-queue-claim root owner id)
     id))
 
-(defun gate-test--ready (root branch file &optional content)
-  "Branch BRANCH adds FILE; the checker closes the item for it.  Return its id."
+(defun gate-test--ready (root branch file &optional content ref)
+  "Branch BRANCH adds FILE; the checker closes the item for it.  Return its id.
+The item has REF when it is given."
   (let* ((sha (gate-test--branch root branch file content))
-         (id (gate-test--item root "check@my-app" branch)))
+         (id (gate-test--item root "check@my-app" branch ref)))
     (ordo-crew-queue-done
      root "check@my-app" id
      (format "ITEM %s | DONE | branch %s | sha %s | tests 1p/0f" id branch sha))
@@ -1453,6 +1454,260 @@ running unless the test says otherwise: no test asks the real systemctl."
       (gate-test--tick-bundle root)
       (should (= (gate-test--runs) 1))
       (should (zerop (hash-table-count ordo-crew-gate--processes))))))
+
+;;; Reporting a verdict
+
+(defun gate-test--reporting (root &optional exit after-merge)
+  "Give ROOT's profile an :after-check script; return the file it records in.
+Each call adds the line \"VERDICT|RUN|BUNDLE|ITEMS\".  RUN is \"run\" when
+the second argument is a directory and that argument in brackets
+otherwise.  ITEMS is `ORDO_GATE_ITEMS' with \"=\" for each tab and \",\"
+for each newline.  The script exits EXIT, or 0.  AFTER-MERGE, when
+non-nil, is the profile's :after-merge."
+  (let ((script (make-temp-file "gate-report" nil ".sh"))
+        (log (make-temp-file "gate-report-log")))
+    (with-temp-file script
+      (insert "[ -d \"$2\" ] && run=run || run=\"[$2]\"\n"
+              "printf '%s|%s|%s|%s\\n' \"$1\" \"$run\" \"$ORDO_GATE_BUNDLE\" "
+              "\"$(printf '%s' \"$ORDO_GATE_ITEMS\" | tr '\\t\\n' '=,')\" >> " log "\n"
+              (format "exit %d\n" (or exit 0))))
+    (setq ordo-crew-profiles
+          `(("app" :root ,root :check ("sh" "check.sh") :after-check ("sh" ,script)
+             ,@(when after-merge (list :after-merge after-merge))
+             :members ((:role "owner") (:role "check")))))
+    log))
+
+(defun gate-test--reports (log)
+  "The lines the :after-check script wrote to LOG, sorted, once every report ended.
+Reports started in one tick run side by side, so their order in LOG is
+not fixed."
+  (while (seq-some (lambda (p) (string-prefix-p "ordo-gate-report" (process-name p)))
+                   (process-list))
+    (accept-process-output nil 0.05))
+  (with-temp-buffer
+    (insert-file-contents log)
+    (sort (split-string (buffer-string) "\n" t) #'string<)))
+
+(ert-deftest gate-after-check-reports-the-culprit-then-the-pass ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id1 (gate-test--ready root "b1" "x"))
+           (id2 (gate-test--ready root "b2" "FAIL" nil "PRL-2"))
+           (id3 (gate-test--ready root "b3" "z"))
+           (id4 (gate-test--ready root "b4" "w"))
+           (b (gate-test--tick-bundle root))
+           (bid (plist-get b :id)))
+      (should (equal (ordo-crew-gate--prop b "STATE") "await"))
+      (should (equal (gate-test--reports log)
+                     (list (format "fail|run|%s|%s=PRL-2" bid id2)
+                           (format "pass|run|%s|%s=,%s=,%s=" bid id1 id3 id4)))))))
+
+(ert-deftest gate-after-check-reports-a-rejected-bundle-once ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id1 (gate-test--ready root "b1" "x" nil "PRL-1"))
+           (id2 (gate-test--ready root "b2" "y"))
+           (bid (plist-get (gate-test--tick-bundle root) :id)))
+      (should (equal (gate-test--reports log)
+                     (list (format "pass|run|%s|%s=PRL-1,%s=" bid id1 id2))))
+      (ordo-crew-queue-decide root bid "2 — reject")
+      (should (equal (gate-test--reports log)
+                     (list (format "pass|run|%s|%s=PRL-1,%s=" bid id1 id2)
+                           (format "rejected|[]|%s|%s=PRL-1,%s=" bid id1 id2)))))))
+
+(ert-deftest gate-after-check-is-not-started-for-a-check-that-could-not-run ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id1 (gate-test--ready root "b1" "SKIP"))
+           (b (gate-test--tick-bundle root))
+           (bid (plist-get b :id)))
+      (should (string-match-p "could not run (exit 125)" (plist-get b :question)))
+      (should-not (gate-test--reports log))
+      (ordo-crew-queue-decide root bid "2")
+      (should (equal (gate-test--reports log)
+                     (list (format "rejected|[]|%s|%s=" bid id1)))))))
+
+(ert-deftest gate-after-check-is-not-started-for-an-unattributed-failure ()
+  (gate-test--with-crew root
+    (let ((log (gate-test--reporting root)))
+      (with-temp-file (expand-file-name "FAIL" root) (insert "x\n"))
+      (crew-test--git root "add" "FAIL")
+      (crew-test--git root "commit" "-q" "-m" "trunk fails")
+      (gate-test--ready root "b1" "x")
+      (gate-test--ready root "b2" "y")
+      (should (string-match-p "no branch is to blame"
+                              (plist-get (gate-test--tick-bundle root) :question)))
+      (should-not (gate-test--reports log)))))
+
+(ert-deftest gate-after-check-reports-a-conflict-per-item ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id1 (gate-test--ready root "b1" "same" "one"))
+           (id2 (gate-test--ready root "b2" "same" "two"))
+           (bid (plist-get (gate-test--tick-bundle root) :id)))
+      (should (equal (gate-test--reports log)
+                     (list (format "conflict|[]|%s|%s=" bid id2)
+                           (format "pass|run|%s|%s=" bid id1)))))))
+
+(ert-deftest gate-after-check-gets-no-run-directory-for-a-cached-pass ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id (gate-test--ready root "b1" "x"))
+           (key (ordo-crew-gate--cache-key
+                 '("sh" "check.sh") (ordo-crew--git-out root "rev-parse" "main")
+                 (list (ordo-crew-gate--prop (ordo-crew-queue-get root id) "READY")))))
+      (ordo-crew-gate--cache-put root key 0)
+      (let ((bid (plist-get (gate-test--tick-bundle root) :id)))
+        (should (= (gate-test--runs) 0))
+        (should (equal (gate-test--reports log) (list (format "pass|[]|%s|%s=" bid id))))))))
+
+(ert-deftest gate-a-failing-after-check-leaves-a-note-and-the-state ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root 3))
+           (id (gate-test--ready root "b1" "x"))
+           (bid (plist-get (gate-test--tick-bundle root) :id))
+           (noted (lambda (item verdict)
+                    (seq-count (lambda (line)
+                                 (string-suffix-p
+                                  (format "gate: the after-check command for %s exited 3" verdict)
+                                  line))
+                               (plist-get (ordo-crew-queue-get root item) :log)))))
+      (should (= (length (gate-test--reports log)) 1))
+      (let ((b (ordo-crew-queue-get root bid)))
+        (should (equal (plist-get b :state) "PARKED"))
+        (should (equal (ordo-crew-gate--prop b "STATE") "await")))
+      ;; The bundle is open, so the note is on it and the item has none.
+      (should (= (funcall noted bid "pass") 1))
+      (should (= (funcall noted id "pass") 0))
+      (ordo-crew-queue-decide root bid "2")
+      (should (= (length (gate-test--reports log)) 2))
+      ;; The bundle has closed, so the note is on the item.
+      (should (equal (plist-get (ordo-crew-queue-get root bid) :state) "CANCELED"))
+      (should (= (funcall noted bid "rejected") 0))
+      (should (= (funcall noted id "rejected") 1)))))
+
+(ert-deftest gate-an-after-check-that-cannot-start-leaves-a-note ()
+  (gate-test--with-crew root
+    (setq ordo-crew-profiles
+          `(("app" :root ,root :check ("sh" "check.sh") :after-check ("/no/such/ordo-report")
+             :members ((:role "owner") (:role "check")))))
+    (gate-test--ready root "b1" "x")
+    (let ((b (gate-test--tick-bundle root)))
+      (should (equal (ordo-crew-gate--prop b "STATE") "await"))
+      (should (equal (plist-get b :state) "PARKED"))
+      (should (seq-some (lambda (line)
+                          (string-match-p "gate: the after-check command for pass did not start" line))
+                        (plist-get b :log))))))
+
+(ert-deftest gate-after-merge-sees-the-bundle-and-its-items ()
+  (gate-test--with-crew root
+    (let ((out (make-temp-file "gate-after-out")))
+      (gate-test--reporting root nil '("sh" "after.sh"))
+      (with-temp-file (expand-file-name "after.sh" root)
+        (insert "printf '%s|%s|%s' \"$*\" \"$ORDO_GATE_BUNDLE\" \"$ORDO_GATE_ITEMS\" > " out "\n"))
+      (crew-test--git root "add" "after.sh")
+      (crew-test--git root "commit" "-q" "-m" "after")
+      (gate-test--bare root)
+      (let* ((id1 (gate-test--ready root "b1" "x" nil "PRL 1"))
+             (id2 (gate-test--ready root "b2" "y"))
+             (bid (plist-get (gate-test--tick-bundle root) :id)))
+        (ordo-crew-queue-decide root bid "1")
+        (should (equal (plist-get (ordo-crew-queue-get root bid) :state) "DONE"))
+        (should (equal (with-temp-buffer (insert-file-contents out) (buffer-string))
+                       (format "%s %s|%s|%s\tPRL 1\n%s\t" id1 id2 bid id1 id2)))))))
+
+(ert-deftest gate-after-check-reports-a-one-item-failure-once ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id (gate-test--ready root "b1" "FAIL"))
+           (bid (plist-get (gate-test--tick-bundle root) :id)))
+      (should (equal (plist-get (ordo-crew-queue-get root bid) :state) "CANCELED"))
+      (should (equal (gate-test--reports log) (list (format "fail|run|%s|%s=" bid id)))))))
+
+(ert-deftest gate-after-check-gets-no-run-directory-for-a-check-ignore-pass ()
+  (gate-test--with-crew root
+    (let ((log (gate-test--reporting root)))
+      (setcdr (car ordo-crew-profiles)
+              (append '(:check-ignore ("docs/")) (cdar ordo-crew-profiles)))
+      (let* ((id (gate-test--ready root "b1" "docs/n.md"))
+             (bid (plist-get (gate-test--tick-bundle root) :id)))
+        (should (= (gate-test--runs) 0))
+        (should (equal (gate-test--reports log) (list (format "pass|[]|%s|%s=" bid id))))))))
+
+(ert-deftest gate-after-check-gets-no-run-directory-for-a-cached-failure ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id (gate-test--ready root "b1" "x"))
+           (key (ordo-crew-gate--cache-key
+                 '("sh" "check.sh") (ordo-crew--git-out root "rev-parse" "main")
+                 (list (ordo-crew-gate--prop (ordo-crew-queue-get root id) "READY")))))
+      (ordo-crew-gate--cache-put root key 1)
+      (let ((bid (plist-get (gate-test--tick-bundle root) :id)))
+        (should (= (gate-test--runs) 0))
+        (should (equal (gate-test--reports log) (list (format "fail|[]|%s|%s=" bid id))))))))
+
+(ert-deftest gate-a-reject-that-fails-partway-reports-each-item-once ()
+  (gate-test--with-crew root
+    (let* ((log (gate-test--reporting root))
+           (id1 (gate-test--ready root "b1" "x"))
+           (id2 (gate-test--ready root "b2" "y"))
+           (bid (plist-get (gate-test--tick-bundle root) :id))
+           (pass (format "pass|run|%s|%s=,%s=" bid id1 id2))
+           (orig (symbol-function 'ordo-crew-gate--hand-back))
+           (n 0))
+      (cl-letf (((symbol-function 'ordo-crew-gate--hand-back)
+                 (lambda (&rest args)
+                   (when (= (cl-incf n) 2) (error "Disk full"))
+                   (apply orig args))))
+        (ordo-crew-queue-decide root bid "2 — reject"))
+      (should (equal (plist-get (ordo-crew-queue-get root bid) :state) "PARKED"))
+      (should (equal (gate-test--reports log)
+                     (list pass (format "rejected|[]|%s|%s=" bid id1))))
+      (ordo-crew-queue-decide root bid "1")
+      (should (equal (plist-get (ordo-crew-queue-get root bid) :state) "CANCELED"))
+      (should (equal (gate-test--reports log)
+                     (sort (list pass
+                                 (format "rejected|[]|%s|%s=" bid id1)
+                                 (format "rejected|[]|%s|%s=" bid id2))
+                           #'string<))))))
+
+(ert-deftest gate-a-killed-after-check-is-logged-with-its-signal ()
+  (gate-test--with-crew root
+    (let ((log (gate-test--reporting root)))
+      (setcdr (car ordo-crew-profiles)
+              (plist-put (cdar ordo-crew-profiles) :after-check '("sh" "-c" "kill -KILL $$")))
+      (gate-test--ready root "b1" "x")
+      (let ((bid (plist-get (gate-test--tick-bundle root) :id)))
+        (gate-test--reports log)
+        (should (seq-some (lambda (line)
+                            (string-match-p "gate: the after-check command for pass killed" line))
+                          (plist-get (ordo-crew-queue-get root bid) :log)))))))
+
+(ert-deftest gate-start-gives-the-run-its-environment ()
+  (gate-test--with-crew root
+    (gate-test--ready root "b1" "x")
+    (let* ((bid (plist-get (gate-test--cut-merge root) :id))
+           seen
+           (ordo-crew-gate-runner
+            (lambda (&rest _)
+              (setq seen (list (getenv "ORDO_GATE_BUNDLE") (getenv "ORDO_GATE_ITEMS")
+                               ordo-crew-gate--env))
+              'process)))
+      (ordo-crew-gate--start root bid "after" '("true")
+                             '("ORDO_GATE_BUNDLE=b9" "ORDO_GATE_ITEMS=i1\tr 1\ni2\t"))
+      (should (equal seen '("b9" "i1\tr 1\ni2\t"
+                            ("ORDO_GATE_BUNDLE=b9" "ORDO_GATE_ITEMS=i1\tr 1\ni2\t"))))
+      (should-not (getenv "ORDO_GATE_BUNDLE")))))
+
+(ert-deftest gate-systemd-run-gets-the-bundle-and-its-items ()
+  (let ((process-environment (cons "PATH=/a" process-environment))
+        (ordo-crew-gate-max-seconds nil))
+    (should (equal (ordo-crew-gate--systemd-argv
+                    "u" "/t/" '("sh") '("ORDO_GATE_BUNDLE=b1" "ORDO_GATE_ITEMS=i1\tr 1\ni2\t"))
+                   '("systemd-run" "--user" "--quiet" "--collect" "--unit" "u"
+                     "--working-directory" "/t/" "--setenv=PATH=/a"
+                     "--setenv=ORDO_GATE_BUNDLE=b1" "--setenv=ORDO_GATE_ITEMS=i1\tr 1\ni2\t"
+                     "--" "sh")))))
 
 (provide 'test-ordo-crew-gate)
 ;;; test-ordo-crew-gate.el ends here

@@ -35,8 +35,8 @@ as a subprocess, so Emacs stays usable while it fetches; the synchronous
 reindex and ~ordo-index-plan-census~ wait for it.
 
 The crew gate also uses the network: it runs ~git fetch~ and ~git push~ against
-the profile's ~:remote~, and it runs the profile's ~:check~ and ~:after-merge~
-commands. A session sends its prompts through whatever network the configured
+the profile's ~:remote~, and it runs the profile's ~:check~, ~:after-check~ and
+~:after-merge~ commands. A session sends its prompts through whatever network the configured
 agent uses.
 
 A *native* session reaches the network when its model asks it to, through two
@@ -721,7 +721,24 @@ times, or one the gate made itself, goes to you instead. In a decision on an
 commits that command made become the branch ~gate/after-<bundle>~ and a ready
 item. ~:check-ignore~ lists path prefixes that need no
 check, ~:after-merge~ is a command that runs after a landing, and ~:remote~
-(default ~origin~) names the remote. The gate never moves a branch in your
+(default ~origin~) names the remote. ~:after-check~ is a command that the gate
+starts each time it reaches a verdict about items. The gate appends two
+arguments: the verdict and the check's run directory, which is an empty string
+when no check ran for that verdict. The verdict is ~pass~ when the bundle passed
+and waits for your approval (all its items), ~fail~ when one item went back as
+the culprit (that item), ~conflict~ when one item went back because it did not
+merge (that item), or ~rejected~ when you rejected the bundle (every item the
+reject hands back). A check that could not run and a failure with no item to
+blame start no report; they park on you, and your answer leads to a verdict.
+The command's environment has ~ORDO_GATE_BUNDLE~, the bundle's id, and
+~ORDO_GATE_ITEMS~, one line per item with the item's id, a tab and its ref (empty
+when it has none). ~:after-merge~ gets the same two variables, and its arguments
+stay the bundle's item ids. An item can get ~pass~ more than once, when the
+bundle is checked again after the trunk moved. The gate starts ~:after-check~ as
+an Emacs process in the crew's gate directory and does not wait for it. A
+non-zero exit adds a log line with the exit code to the bundle while it is open,
+and to each named item once it has closed; it changes nothing else. A report
+that is running when Emacs exits is lost. The gate never moves a branch in your
 checkout: it catches up on your next pull. When the remote refuses the push, or
 there is no remote, the bundle stays on ~gate/<bundle>~ and the question gives
 the command that lands it. Checks run as ~systemd-run --user~ units when that is

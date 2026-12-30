@@ -97,8 +97,10 @@ towards N; see `ordo-crew-wake'.
 :check, an argv list, gates the crew's work: a checked item is merged
 into trunk after one approval, see `ordo-crew-gate'.  The other gate
 keys are optional: :check-ignore, a list of path prefixes whose changes
-need no check; :after-merge, an argv run after a landing; :remote, the
-remote the gate pushes to (default \"origin\").  One profile per root
+need no check; :after-check, an argv started with each verdict the gate
+reaches about items, see `ordo-crew-gate--report'; :after-merge, an argv
+run after a landing; :remote, the remote the gate pushes to (default
+\"origin\").  One profile per root
 sets :check; a second profile for the root may omit it and shares the
 gate, but two different :check values are refused."
   :type '(alist :key-type string :value-type plist)

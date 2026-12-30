@@ -70,7 +70,8 @@ Emptied at each tick and each queue change, so a changed config is seen.")
 
 (defun ordo-crew-gate-config (root)
   "The gate configuration for ROOT as a plist, or nil when it has none.
-The plist is (:check :check-ignore :after-merge :remote :trunk), taken
+The plist is (:check :check-ignore :after-check :after-merge :remote
+:trunk), taken
 from the profile for ROOT that has :check.  Two profiles for ROOT with
 different :check values are refused."
   (let ((gated (seq-filter (lambda (p) (plist-get (cdr p) :check))
@@ -85,6 +86,7 @@ different :check values are refused."
       (let ((plist (cdr (car gated))))
         (list :check (plist-get plist :check)
               :check-ignore (plist-get plist :check-ignore)
+              :after-check (plist-get plist :after-check)
               :after-merge (plist-get plist :after-merge)
               :remote (or (plist-get plist :remote) "origin")
               :trunk (ordo-crew-work--trunk root))))))
@@ -385,7 +387,8 @@ An item that does not merge goes back to its builder.  The state is
           (if (eql 0 (car res))
               (push id kept)
             (ordo-crew-gate--git tree "merge" "--abort")
-            (ordo-crew-gate--hand-back root id "conflict" (cdr res))))))
+            (ordo-crew-gate--hand-back root id "conflict" (cdr res))
+            (ordo-crew-gate--report root bundle-id "conflict" (list id))))))
     (setq kept (nreverse kept))
     (if (null kept)
         (progn
@@ -439,15 +442,20 @@ session.  The ACP adapter wrapper does the same for agents.")
   "ARGV wrapped so its output and exit code land in RUN-DIR."
   `("sh" "-c" ,ordo-crew-gate--wrapper "ordo-gate" ,run-dir ,@argv))
 
-(defun ordo-crew-gate--systemd-argv (unit dir wrapped)
+(defvar ordo-crew-gate--env nil
+  "The \"NAME=VALUE\" strings `ordo-crew-gate--start' adds to the run it starts.")
+
+(defun ordo-crew-gate--systemd-argv (unit dir wrapped &optional env)
   "The `systemd-run' command that runs WRAPPED in DIR as UNIT.
 The unit gets Emacs's PATH, not the user manager's, and stops after
-`ordo-crew-gate-max-seconds'."
+`ordo-crew-gate-max-seconds'.  ENV is a list of \"NAME=VALUE\" strings
+the unit gets as well."
   `("systemd-run" "--user" "--quiet" "--collect" "--unit" ,unit
     "--working-directory" ,dir
     ,@(when ordo-crew-gate-max-seconds
         (list (format "--property=RuntimeMaxSec=%d" ordo-crew-gate-max-seconds)))
     ,@(when-let* ((path (getenv "PATH"))) (list (concat "--setenv=PATH=" path)))
+    ,@(mapcar (lambda (entry) (concat "--setenv=" entry)) env)
     "--" ,@wrapped))
 
 (defun ordo-crew-gate--process-run (_unit dir wrapped run-dir)
@@ -462,7 +470,7 @@ Return `process'."
 (defun ordo-crew-gate--systemd-run (unit dir wrapped run-dir)
   "Start WRAPPED in DIR as the transient user unit UNIT; return the runner used.
 When `systemd-run' fails, fall back to `ordo-crew-gate--process-run'."
-  (let* ((argv (ordo-crew-gate--systemd-argv unit dir wrapped))
+  (let* ((argv (ordo-crew-gate--systemd-argv unit dir wrapped ordo-crew-gate--env))
          (default-directory dir)
          (code (with-temp-buffer
                  (let ((c (apply #'call-process (car argv) nil t nil (cdr argv))))
@@ -516,9 +524,10 @@ A file that does not hold a non-negative integer reads as 125, never as 0."
   "Non-nil when exit CODE means the check did not run: 125, 126 or 127."
   (memq code '(125 126 127)))
 
-(defun ordo-crew-gate--start (root bundle-id kind argv)
+(defun ordo-crew-gate--start (root bundle-id kind argv &optional env)
   "Start ARGV for BUNDLE-ID in ROOT's gate tree; the bundle then waits in KIND.
-KIND is `check', `trunk', `bisect', `alone' or `after'."
+KIND is `check', `trunk', `bisect', `alone' or `after'.  ENV is a list of
+\"NAME=VALUE\" strings added to the run's environment."
   (let* ((bundle (ordo-crew-queue-get root bundle-id))
          (run (1+ (string-to-number (or (ordo-crew-gate--prop bundle "RUN") "0"))))
          (run-dir (ordo-crew-gate--run-dir root bundle-id run))
@@ -528,12 +537,83 @@ KIND is `check', `trunk', `bisect', `alone' or `after'."
       (write-region boot nil (expand-file-name "boot_id" run-dir) nil 'silent))
     (ordo-crew-queue-record-gate
      root bundle-id `(("GATE_RUN" . ,(number-to-string run)) ("GATE_STATE" . ,kind)))
-    (let ((used (funcall runner (ordo-crew-gate--unit-name root bundle-id run)
-                         (ordo-crew-gate--tree root)
-                     (ordo-crew-gate--wrap argv run-dir) run-dir)))
+    (let ((used (let ((ordo-crew-gate--env env)
+                      (process-environment (append env process-environment)))
+                  (funcall runner (ordo-crew-gate--unit-name root bundle-id run)
+                           (ordo-crew-gate--tree root)
+                           (ordo-crew-gate--wrap argv run-dir) run-dir))))
       (ordo-crew-queue-record-gate
        root bundle-id `(("GATE_RUNNER" . ,(symbol-name used)))
        (format "started the %s run %d" kind run)))))
+
+;;; Reporting a verdict
+
+(defvar ordo-crew-gate--cached nil
+  "Non-nil while a result read from the cache is acted on.")
+
+(defun ordo-crew-gate--item-env (root bundle-id ids)
+  "The environment entries that name BUNDLE-ID and the items IDS of ROOT.
+`ORDO_GATE_BUNDLE' is BUNDLE-ID.  `ORDO_GATE_ITEMS' has one line per
+item: its id, a tab and its ref, which is empty when the item has none."
+  (list (concat "ORDO_GATE_BUNDLE=" bundle-id)
+        (concat "ORDO_GATE_ITEMS="
+                (mapconcat (lambda (id)
+                             (format "%s\t%s" id
+                                     (or (plist-get (ordo-crew-queue-get root id) :ref) "")))
+                           ids "\n"))))
+
+(defun ordo-crew-gate--report-failed (root bundle-id ids verdict what)
+  "Log that the :after-check report of VERDICT for BUNDLE-ID in ROOT failed.
+WHAT says how.  The line goes on the bundle while it is open, and on
+each of the items IDS once it has closed.  Never signals."
+  (let ((line (format "the after-check command for %s %s" verdict what)))
+    (dolist (id (if (member (plist-get (ignore-errors (ordo-crew-queue-get root bundle-id))
+                                       :state)
+                            ordo-crew--open-states)
+                    (list bundle-id)
+                  ids))
+      (condition-case err
+          (ordo-crew-queue-record-gate root id nil line)
+        (error (message "ordo-crew-gate: %s" (error-message-string err)))))))
+
+(defun ordo-crew-gate--report (root bundle-id verdict ids &optional run-dir)
+  "Start ROOT's :after-check command for VERDICT about the items IDS.
+VERDICT is \"pass\", \"fail\", \"conflict\" or \"rejected\", and BUNDLE-ID
+is the bundle the items were cut into.  The command runs in ROOT's gate
+directory with VERDICT and a run directory appended to its arguments.
+The run directory is RUN-DIR, the run that produced VERDICT.  It is an
+empty string when RUN-DIR is nil, when the result came from the cache,
+or when RUN-DIR does not exist.  The command's environment is that of
+`ordo-crew-gate--item-env'.  The gate does not wait for it: a non-zero
+exit is logged by `ordo-crew-gate--report-failed' and changes no
+GATE_STATE, and a report that is running when Emacs exits is lost.
+Never signals."
+  (condition-case err
+      (when-let* ((argv (plist-get (ordo-crew-gate-config root) :after-check)))
+        (let ((default-directory (ordo-crew-gate--dir root))
+              (process-environment
+               (append (ordo-crew-gate--item-env root bundle-id ids) process-environment)))
+          (make-process
+           :name "ordo-gate-report"
+           :command (append argv
+                            (list verdict
+                                  (if (and run-dir (not ordo-crew-gate--cached)
+                                           (file-directory-p run-dir))
+                                      run-dir
+                                    "")))
+           :connection-type 'pipe :noquery t
+           :sentinel
+           (lambda (process event)
+             (pcase (process-status process)
+               ('signal (ordo-crew-gate--report-failed
+                         root bundle-id ids verdict (string-trim event)))
+               ((and 'exit (guard (not (eql 0 (process-exit-status process)))))
+                (ordo-crew-gate--report-failed
+                 root bundle-id ids verdict
+                 (format "exited %d" (process-exit-status process)))))))))
+    (error (ordo-crew-gate--report-failed
+            root bundle-id ids verdict
+            (format "did not start: %s" (error-message-string err))))))
 
 ;;; The cache
 
@@ -612,9 +692,6 @@ The prefix is a `:check-ignore' entry of CONFIG."
   (format "The check failed (exit %d). Last 40 lines of its output:\n\n%s\n\nFull log: %s"
           code (ordo-crew-gate--tail run-dir) (expand-file-name "output" run-dir)))
 
-(defvar ordo-crew-gate--cached nil
-  "Non-nil while a result read from the cache is acted on.")
-
 (defun ordo-crew-gate--summary (root bundle-id &optional run-dir)
   "Write BUNDLE-ID's summary for the human in its ROOT run directory.
 Return the file.
@@ -662,6 +739,7 @@ RUN-DIR is the run whose output passed the check; nil means
       ;; The summary first, so a park cut short can be made again with it.
       (let ((summary (ordo-crew-gate--summary root bundle-id run-dir)))
         (ordo-crew-queue-record-gate root bundle-id '(("GATE_STATE" . "await")) "the check passed")
+        (ordo-crew-gate--report root bundle-id "pass" ids run-dir)
         (ordo-crew-gate--park root bundle-id (ordo-crew-gate--await-question root bundle-id)
                               summary)))
      ((ordo-crew-gate--could-not-run-p code)
@@ -669,6 +747,7 @@ RUN-DIR is the run whose output passed the check; nil means
      ((= (length ids) 1)
       (ordo-crew-gate--hand-back root (car ids) "check failed"
                                  (ordo-crew-gate--failure-tail code run-dir))
+      (ordo-crew-gate--report root bundle-id "fail" ids run-dir)
       (ordo-crew-queue-done root "human" bundle-id "check failed" t))
      (t (ordo-crew-queue-record-gate
          root bundle-id '(("GATE_STATE" . "trunk")) (format "the check failed (exit %d)" code))))))
@@ -724,9 +803,11 @@ blames no branch at all, which is the worst answer it can give."
                  (substring (ordo-crew-gate--prop bundle "TRUNK") 0 7))
          (expand-file-name "output" run-dir))))))
 
-(defun ordo-crew-gate--drop (root bundle-id item-id tail)
-  "Hand ITEM-ID back with TAIL and re-cut BUNDLE-ID in ROOT without it."
+(defun ordo-crew-gate--drop (root bundle-id item-id tail run-dir)
+  "Hand ITEM-ID back with TAIL and re-cut BUNDLE-ID in ROOT without it.
+RUN-DIR is the run that named ITEM-ID the culprit."
   (ordo-crew-gate--hand-back root item-id "check failed" tail)
+  (ordo-crew-gate--report root bundle-id "fail" (list item-id) run-dir)
   (ordo-crew-queue-record-gate
    root bundle-id
    `(("GATE_ITEMS" . ,(string-join
@@ -762,7 +843,8 @@ blames no branch at all, which is the worst answer it can give."
        root bundle-id culprit
        (format "The check fails with only this branch merged onto trunk %s. Last 40 lines of the bisect output:\n\n%s\n\nFull log: %s"
                (substring (ordo-crew-gate--prop bundle "TRUNK") 0 7)
-               (ordo-crew-gate--tail run-dir) (expand-file-name "output" run-dir))))
+               (ordo-crew-gate--tail run-dir) (expand-file-name "output" run-dir))
+       run-dir))
      (t (ordo-crew-queue-record-gate
          root bundle-id `(("GATE_CULPRIT" . ,culprit) ("GATE_STATE" . "alone"))
          (format "bisect blames %s" culprit))))))
@@ -785,7 +867,7 @@ blames no branch at all, which is the worst answer it can give."
      ((ordo-crew-gate--could-not-run-p code)
       (ordo-crew-gate--could-not-run root bundle-id code run-dir))
      (t (ordo-crew-gate--drop root bundle-id culprit
-                              (ordo-crew-gate--failure-tail code run-dir))))))
+                              (ordo-crew-gate--failure-tail code run-dir) run-dir)))))
 
 ;;; Stepping a bundle
 
@@ -859,9 +941,10 @@ The human asked for the run again.  `ordo-crew-gate--run-cached' clears it.")
               (now (ordo-crew--git-out (ordo-crew-gate--tree root) "rev-parse" "HEAD")))
          (ordo-crew-gate--reset-tree
           root (if (and now (ordo-crew-gate--ancestor-p (ordo-crew-gate--tree root) head now)) now head))
-         (ordo-crew-gate--start root bundle-id state
-                                (append (plist-get config :after-merge)
-                                        (split-string (or (ordo-crew-gate--prop bundle "ITEMS") "")))))))))
+         (let ((ids (split-string (or (ordo-crew-gate--prop bundle "ITEMS") ""))))
+           (ordo-crew-gate--start root bundle-id state
+                                  (append (plist-get config :after-merge) ids)
+                                  (ordo-crew-gate--item-env root bundle-id ids))))))))
 
 (defun ordo-crew-gate--unit-lost (root bundle-id run run-dir)
   "What is known when the unit of RUN of BUNDLE-ID in ROOT left no result, or nil.
@@ -1161,12 +1244,20 @@ made the first time."
 
 (defun ordo-crew-gate--reject (root bundle-id decision)
   "Hand BUNDLE-ID's items in ROOT back to their builders with DECISION; cancel it.
-An item with no GATE_READY went back already, before an error."
-  (dolist (id (split-string (or (ordo-crew-gate--prop (ordo-crew-queue-get root bundle-id) "ITEMS")
-                                "")))
-    (when (ordo-crew-gate--prop (ordo-crew-queue-get root id) "READY")
-      (ordo-crew-gate--hand-back root id "rejected" decision)))
-  (ordo-crew-queue-done root "human" bundle-id "rejected by the human" t))
+An item with no GATE_READY went back already, before an error.  The
+items handed back are reported to :after-check as rejected, also when
+an error stops the reject partway, so the retry reports only the rest."
+  (let (back)
+    (unwind-protect
+        (progn
+          (dolist (id (split-string (or (ordo-crew-gate--prop (ordo-crew-queue-get root bundle-id)
+                                                              "ITEMS")
+                                        "")))
+            (when (ordo-crew-gate--prop (ordo-crew-queue-get root id) "READY")
+              (ordo-crew-gate--hand-back root id "rejected" decision)
+              (push id back)))
+          (ordo-crew-queue-done root "human" bundle-id "rejected by the human" t))
+      (when back (ordo-crew-gate--report root bundle-id "rejected" (nreverse back))))))
 
 (defun ordo-crew-gate--decide (root id)
   "Act on the human's decision on item ID in ROOT when it is a gate bundle.
