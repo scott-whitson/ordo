@@ -2730,6 +2730,22 @@ the item's branch."
         (ordo-crew-queue-claim root "w-2@my-app" review)
         (should (equal (crew-pool-test--state root review) "ACTIVE"))))))
 
+;; Decides the order of assignment (R6): built work goes to the gate
+;; before new work is started.
+(ert-deftest crew-pool-review-and-fix-go-before-older-new-work ()
+  "A free slot takes a waiting review or fix before an older build."
+  (crew-pool-test--with (root 1)
+    (crew-test--git root "branch" "feat-r")
+    (crew-test--git root "branch" "feat-f")
+    (let* ((ordo-crew--assigning t)
+           (build (crew-pool-test--create root "build" "Build"))
+           (review (crew-pool-test--create root "review" "Review" :branch "feat-r"))
+           (fix (crew-pool-test--create root "fix" "Fix" :branch "feat-f")))
+      (let ((ordo-crew--assigning nil)) (ordo-crew--assign root))
+      (should (equal (crew-pool-test--owner root review) "w-1@my-app"))
+      (should (equal (crew-pool-test--owner root build) "pool"))
+      (should (equal (crew-pool-test--owner root fix) "pool")))))
+
 (ert-deftest crew-pool-review-waits-for-the-builders-session-to-end ()
   "A builder hands off while its session still has the branch checked out.
 A free slot does not try that branch, and takes no question for it."

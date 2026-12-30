@@ -2050,17 +2050,23 @@ See `ordo-crew--assign' for the order.  Returns the session, or nil."
                                    items)))
               (ordo-crew--resume-slot root spec member own)
             (let* ((held (ordo-crew--held-branches root member))
-                   (next (seq-find
-                          (lambda (item)
-                            (and (ordo-crew-waiting-pool-item-p item)
-                                 (member (plist-get item :kind) kinds)
-                                 (not (and (member (plist-get item :kind) '("review" "fix"))
-                                           (member (plist-get item :branch) held)))
-                                 (not (seq-find (lambda (q)
-                                                  (equal (plist-get q :pool-item)
-                                                         (plist-get item :id)))
-                                                questions))))
-                          items)))
+                   (waiting (seq-filter
+                             (lambda (item)
+                               (and (ordo-crew-waiting-pool-item-p item)
+                                    (member (plist-get item :kind) kinds)
+                                    (not (and (member (plist-get item :kind) '("review" "fix"))
+                                              (member (plist-get item :branch) held)))
+                                    (not (seq-find (lambda (q)
+                                                     (equal (plist-get q :pool-item)
+                                                            (plist-get item :id)))
+                                                   questions))))
+                             items))
+                   ;; Work already built goes first, so it reaches the
+                   ;; gate before a backlog of new work is started.
+                   (next (or (seq-find (lambda (item)
+                                         (member (plist-get item :kind) '("review" "fix")))
+                                       waiting)
+                             (car waiting))))
               (when next
                 (let ((dirt (ordo-crew--slot-dirt (plist-get spec :directory))))
                   (if-let* ((why (or dirt (ordo-crew--prepare-slot spec next))))
@@ -2077,7 +2083,9 @@ See `ordo-crew--assign' for the order.  Returns the session, or nil."
 A slot is free when it has no session and no open question keeps it out
 of assignment.  It first gets a session for the oldest PENDING or ACTIVE
 pool item it already owns: one the human decided, or one whose session
-died.  Otherwise it takes the oldest waiting pool item: its directory is
+died.  Otherwise it takes the oldest waiting `review' or `fix' item, or
+when there is none the oldest waiting pool item of any kind, so work
+already built is not queued behind new work: its directory is
 prepared for the item's kind (see `ordo-crew--prepare-slot'), the item
 becomes the slot's, and a session starts for it.  When the directory is
 dirty or cannot be prepared, the item stays waiting and the slot leaves

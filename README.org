@@ -788,7 +788,9 @@ ordo assigns pool items itself. Once ~ordo-crew-start-profile~ has started a
 profile with a pool, each slot that has no session gets one in this order:
 first for the oldest pending or active pool item the slot already owns, which
 is an item the human decided or one whose session died, and otherwise for the
-oldest waiting pool item, which becomes the slot's. Assignment runs when an
+oldest waiting =review= or =fix= item, or when there is none the oldest waiting
+pool item of any kind, which becomes the slot's. Built work therefore reaches
+the gate before new work is started. Assignment runs when an
 item is created or decided, when a slot's session ends and at the watch tick.
 ~:max-awake~ still caps the sessions of the whole root, and ~ordo-crew-stop~
 stops assignment until the profile is started again. A slot whose session

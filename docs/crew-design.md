@@ -558,7 +558,9 @@ profile with a pool, each slot that has no session gets one in this order:
 
 1. for the oldest `PENDING` or `ACTIVE` pool item the slot already owns, which
    is an item the human decided or one whose session died;
-2. otherwise for the oldest waiting pool item, whose owner becomes the slot.
+2. otherwise for the oldest waiting `review` or `fix` item, or when there is
+   none the oldest waiting pool item of any kind, whose owner becomes the slot.
+   Built work therefore reaches the gate before new work is started.
 
 Assignment runs when an item is created or decided, when a slot's session ends
 and at the watch tick. It runs only for a root whose profile was started in
