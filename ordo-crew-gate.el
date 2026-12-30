@@ -36,8 +36,13 @@
 (require 'ordo-crew-list)
 (require 'ordo-crew-rpc)
 
-(defcustom ordo-crew-gate-quiet-minutes 10
-  "Minutes the crew must have been quiet before the gate cuts a bundle."
+(defcustom ordo-crew-gate-bundle-size 4
+  "Number of ready items at which the gate cuts a bundle without waiting."
+  :type 'natnum
+  :group 'ordo-crew)
+
+(defcustom ordo-crew-gate-max-wait-minutes 30
+  "Minutes the oldest ready item may wait before the gate cuts a bundle."
   :type 'natnum
   :group 'ordo-crew)
 
@@ -281,16 +286,23 @@ ITEMS is ROOT's queue when the caller has read it already."
 
 (defun ordo-crew-gate--cut (root &optional now force queue)
   "Cut a bundle from the items waiting in ROOT's crew; return its id, or nil.
-Nil when a bundle is open, nothing is waiting, or, unless FORCE, the
-newest ready item is within `ordo-crew-gate-quiet-minutes' of NOW.
+Nil when a bundle is open or nothing is waiting.  Otherwise the gate
+cuts when FORCE is set, when `ordo-crew-gate-bundle-size' items wait,
+when the oldest has waited `ordo-crew-gate-max-wait-minutes' at NOW, or
+when the crew is stalled: no item is PENDING or ACTIVE, so waiting
+longer would add nothing to the bundle.
 QUEUE is ROOT's queue when the caller has read it already."
   (when-let* ((cfg (ordo-crew-gate-config root))
               (queue (or queue (ordo-crew-queue-list root)))
               ((not (ordo-crew-gate--open-bundle root queue)))
               (items (ordo-crew-gate--waiting root queue))
               ((or force
-                   (>= (- (float-time now) (apply #'max (mapcar #'ordo-crew-gate--ready-at items)))
-                       (* 60 ordo-crew-gate-quiet-minutes)))))
+                   (>= (length items) ordo-crew-gate-bundle-size)
+                   (>= (- (float-time now) (apply #'min (mapcar #'ordo-crew-gate--ready-at items)))
+                       (* 60 ordo-crew-gate-max-wait-minutes))
+                   (not (seq-some (lambda (item)
+                                    (member (plist-get item :state) '("PENDING" "ACTIVE")))
+                                  queue)))))
     (let* ((trunk (plist-get cfg :trunk))
            (base (ordo-crew-gate--base root cfg))
            (_ (ordo-crew-gate--reset-tree root base))
@@ -956,7 +968,7 @@ The wait is on a run or on the human; a closed bundle ends the walk."
                   (ordo-crew-gate--step root bundle-id state)))))))
 
 (defun ordo-crew-gate-tick (root &optional now)
-  "Advance the open gate bundle of ROOT, or cut one at NOW when the crew is quiet.
+  "Advance the open gate bundle of ROOT, or cut one at NOW when the cut rule holds.
 Reads the queue once."
   (clrhash ordo-crew-gate--own-ssh)
   (when-let* (((ordo-crew-gate-config root))

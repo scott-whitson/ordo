@@ -35,7 +35,8 @@ running unless the test says otherwise: no test asks the real systemctl."
                 :members ((:role "owner") (:role "check")))))
             (ordo-crew-changed-hook (list #'ordo-crew-gate--on-change))
             (ordo-crew-gate-runner #'gate-test--sync-run)
-            (ordo-crew-gate-quiet-minutes 0))
+            ;; A ready item is cut at once unless a test asks for the wait.
+            (ordo-crew-gate-max-wait-minutes 0))
        (crew-test--repo ,root)
        (crew-test--git ,root "config" "user.name" "t")
        (crew-test--git ,root "config" "user.email" "t@t")
@@ -197,17 +198,56 @@ running unless the test says otherwise: no test asks the real systemctl."
     (ordo-crew-gate--advance root id)
     (ordo-crew-queue-get root id)))
 
-(ert-deftest gate-cut-waits-for-quiet ()
-  (gate-test--with-crew root
-    (let ((ordo-crew-gate-quiet-minutes 10) (now (current-time)))
-      (gate-test--ready root "b1" "x")
-      (should-not (ordo-crew-gate--cut root now))
-      (should (ordo-crew-gate--cut root (time-add now (* 11 60)))))))
+(defun gate-test--busy (root)
+  "Give ROOT's crew a PENDING item, so the crew is not stalled."
+  (ordo-crew-queue-create root "human" :owner "owner@my-app" :title "other work"))
 
-(ert-deftest gate-cut-now-ignores-quiet ()
+(ert-deftest gate-cut-waits-while-work-is-open ()
+  ;; Three ready, the oldest for 12 minutes, and other work open: no cut.
   (gate-test--with-crew root
-    (let ((ordo-crew-gate-quiet-minutes 10))
+    (let ((ordo-crew-gate-max-wait-minutes 30) (now (current-time)))
+      (gate-test--busy root)
+      (dolist (b '("b1" "b2" "b3")) (gate-test--ready root b (concat b ".txt")))
+      (should-not (ordo-crew-gate--cut root (time-add now (* 12 60)))))))
+
+(ert-deftest gate-cut-at-the-bundle-size ()
+  (gate-test--with-crew root
+    (let ((ordo-crew-gate-max-wait-minutes 30))
+      (gate-test--busy root)
+      (dolist (b '("b1" "b2" "b3")) (gate-test--ready root b (concat b ".txt")))
+      (should-not (ordo-crew-gate--cut root))
+      (gate-test--ready root "b4" "b4.txt")
+      (let ((id (ordo-crew-gate--cut root)))
+        (should id)
+        (should (= 4 (length (split-string
+                              (ordo-crew-gate--prop (ordo-crew-queue-get root id) "ITEMS")))))))))
+
+(ert-deftest gate-cut-at-the-maximum-wait ()
+  ;; The age is the oldest item's, so a newer item does not restart the wait.
+  (gate-test--with-crew root
+    (let ((ordo-crew-gate-max-wait-minutes 30) (now (current-time)))
+      (gate-test--busy root)
       (gate-test--ready root "b1" "x")
+      (should-not (ordo-crew-gate--cut root (time-add now (* 29 60))))
+      (should (ordo-crew-gate--cut root (time-add now (* 31 60)))))))
+
+(ert-deftest gate-cut-when-the-crew-is-stalled ()
+  ;; Two ready for a moment and nothing PENDING or ACTIVE: a bundle of two.
+  (gate-test--with-crew root
+    (let ((ordo-crew-gate-max-wait-minutes 30))
+      (gate-test--ready root "b1" "b1.txt")
+      (gate-test--ready root "b2" "b2.txt")
+      (let ((id (ordo-crew-gate--cut root)))
+        (should id)
+        (should (= 2 (length (split-string
+                              (ordo-crew-gate--prop (ordo-crew-queue-get root id) "ITEMS")))))))))
+
+(ert-deftest gate-cut-now-ignores-the-rule ()
+  (gate-test--with-crew root
+    (let ((ordo-crew-gate-max-wait-minutes 30))
+      (gate-test--busy root)
+      (gate-test--ready root "b1" "x")
+      (should-not (ordo-crew-gate--cut root))
       (should (ordo-crew-gate--cut root nil t)))))
 
 (ert-deftest gate-one-open-bundle-per-crew ()
@@ -1163,9 +1203,10 @@ running unless the test says otherwise: no test asks the real systemctl."
 
 (ert-deftest gate-an-idle-tick-reads-the-queue-once ()
   (gate-test--with-crew root
-    (let ((ordo-crew-gate-quiet-minutes 10)
+    (let ((ordo-crew-gate-max-wait-minutes 30)
           (orig (symbol-function 'ordo-crew-queue-list))
           (n 0))
+      (gate-test--busy root)
       (gate-test--ready root "b1" "x")
       (cl-letf (((symbol-function 'ordo-crew-queue-list)
                  (lambda (&rest args) (cl-incf n) (apply orig args))))

@@ -691,8 +691,12 @@ file that is not a JSON object untouched, and a directory it cannot write does
 not stop the member from starting.
 
 A profile with ~:check~, the command that checks the project (a list such as
-~("make" "test")~), gets a gate. When the checkers have closed work and the crew
-has been quiet for ~ordo-crew-gate-quiet-minutes~, ~ordo-crew-watch-mode~ merges
+~("make" "test")~), gets a gate. When the checkers have closed work, the gate waits
+so that several items share one run of the check. It cuts a bundle when
+~ordo-crew-gate-bundle-size~ items are ready (4), when the oldest has waited
+~ordo-crew-gate-max-wait-minutes~ (30), or when no item in the crew is pending
+or active, since waiting longer would then add nothing. ~M-x ordo-crew-gate~
+cuts at once. ~ordo-crew-watch-mode~ then merges
 the ready branches into a worktree under ~ordo-crew-gate-directory~
 (=~/.local/state/ordo/gate/=, or =ordo/gate/= in ~XDG_STATE_HOME~), runs the check
 once, and parks one bundle on you. ~ordo-crew-decide~ approves it. The decision
@@ -732,7 +736,7 @@ again; (2) reject the bundle". A gate directory that an earlier ordo made under
 ~ordo-crew-directory~ stays in use until ~M-x ordo-crew-gate-migrate~ moves
 it, which it does only while no bundle is open. A checker in
 a gated crew also gets a rule to read the change and not re-run the whole
-check. The new file, the ~ordo-crew-gate-quiet-minutes~ option and the new item
+check. The new file, the gate options and the new item
 properties need a restart of Emacs the first time.
 
 The briefs carry review rules proven on an earlier crew, and
