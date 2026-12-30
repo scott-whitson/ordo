@@ -64,6 +64,17 @@ configuration is a consumer like any other.
 - **Item** — one piece of work with exactly one owner at a time.
 - **The human** — the member named `human`. Items parked on `human` are
   decisions waiting for you.
+- **Slot** — one worker of a profile's pool. The slots are members named
+  `w-1` to `w-N`, each with a git worktree of its own. A slot has no role and
+  no brief. Its session gets them from the kind of the item it works.
+- **Kind** — a kind of job the pool takes: a name with a brief, a backend and
+  a model. ordo ships `build`, `review`, `fix` and `rules`, and a profile's
+  `:kinds` changes them or adds more.
+- **Pool item** — an item that carries a `KIND`. It is **waiting** while it is
+  `PENDING` and its owner is `pool`. Assignment changes its owner to a slot,
+  and it stays a pool item.
+- **Lead session** — a chat of the human's that `M-x ordo-crew-lead` started.
+  It files work for the pool as the actor `lead` and is no member of the crew.
 
 ## The queue file
 
@@ -142,6 +153,16 @@ Rules:
 - **The log is append-only.** Every transition adds a timestamped line with who
   did it. Nothing is rewritten.
 - `:REF:` is free text — a ticket or roadmap id — for cross-referencing.
+- **The pool keeps four properties.** `:KIND:` names the kind of a pool item
+  and is carried across a hand-off to `pool`. `:POOL_SLOT:` is on a question
+  that `pool` parked on the human about a slot's directory. It names the slot,
+  and the slot gets no work while that question is open. `:POOL_ITEM:` is on
+  the same question when the directory could not be prepared for a waiting
+  item. It names that item, and no slot is given the item while the question
+  is open. `:DROPPED_OWNER:` is on an item that the pool parked because its
+  owner left the crew or its kind is no longer declared. It keeps the owner's
+  name and marks the question as the one whose answer is a kind or `cancel`.
+  See "The pool".
 - **An item records its exact base.** `:BASE:` is the commit and
   `:BASE_BRANCH:` the branch the work must start from, both read from the
   project root when the item is created. An item whose root is not a
@@ -211,13 +232,13 @@ Tools:
 
 | Tool | Effect |
 |---|---|
-| `crew_mine`, `crew_list` | My open items / all open items in this project (`PENDING`, `ACTIVE`, `PARKED`), as summaries without `brief`, `log` or `evidence` |
+| `crew_mine`, `crew_list(ref?)` | My open items / all open items in this project (`PENDING`, `ACTIVE`, `PARKED`), as summaries without `brief`, `log` or `evidence`. With `ref`, `crew_list` returns every item in the queue file that carries that ref, open or closed |
 | `crew_show(id)` | One item, open or closed: id, title, state, owner, from, parent, evidence, ref, status, branch, checkpoint, question, decision, brief, log |
-| `crew_create(title, brief, owner, evidence?, ref?, status?, branch?, parent?, request_id?, allow_duplicate_ref?, urgent?)` | New item for any member, or `human` |
+| `crew_create(title, brief, owner, kind?, evidence?, ref?, status?, branch?, parent?, request_id?, allow_duplicate_ref?, urgent?)` | New item for any member, or `human`, or for `pool` with a `kind` |
 | `crew_claim(id)` | `PENDING → ACTIVE` |
 | `crew_note(id, text)` | Append a log line |
-| `crew_handoff(id, to, summary, brief, status?, branch?, request_id?)` | Close mine as `HANDED`; open a new item for `to` |
-| `crew_checkpoint(id, text)` | Replace the item's one-line `:CHECKPOINT:`; logged |
+| `crew_handoff(id, to, summary, brief, kind?, status?, branch?, request_id?)` | Close mine as `HANDED`; open a new item for `to`, which is a member, `human`, or `pool` with a `kind` |
+| `crew_checkpoint(id, text, branch?)` | Replace the item's one-line `:CHECKPOINT:`; logged. `branch` records the item's branch, which is how a builder in a pool names the branch its item resumes on |
 | `crew_stage(id, stage, evidence, status?)` | Record that the item's work reached a stage; the owner or the human, in any state |
 | `crew_park(id, question, evidence?, status?)` | `→ PARKED` on `human` |
 | `crew_done(id, reason, canceled?, status?, branch?)` | `→ DONE` (owner), or `CANCELED` (owner, creator or human), cascading to open children |
@@ -236,6 +257,31 @@ its owner: a request id catches a retried call, not a second item for the
 same work, and package 29 was claimed twice on 2026-09-28. A child of that
 item (`parent`, a lead splitting it) and `allow_duplicate_ref` are allowed;
 a hand-off closes its source before it opens the new item.
+
+**Work for the pool.** `crew_create` and `crew_handoff` take `pool` as the
+owner or the recipient, with a `kind` the crew declares. The new item waits:
+it is `PENDING`, its owner is `pool` and it carries the kind. A call for
+`pool` with no kind, or with a kind the crew does not declare, is refused with
+the list of declared kinds, and no item is written. A `kind` for any other
+owner is refused. In a crew with a pool a slot's name such as `w-2` is refused
+as an owner or a recipient, and the refusal says to use `pool` with a kind.
+Only assignment gives an item to a slot.
+
+**A slot session acts on its own item only.** A session that a slot runs was
+started for one item. `crew_claim`, `crew_done`, `crew_handoff`, `crew_park`,
+`crew_checkpoint` and `crew_note` from it on any other item are refused with
+the id of its own item, even when the slot owns the other item. That item
+starts in a new session when this one ends. `crew_mine`, `crew_list` and
+`crew_show` read any item.
+
+**A lead session has four tools.** The actor `lead` is listed `crew_list`,
+`crew_show`, `crew_create` and `crew_note`, and a call to any other tool from
+it is refused, so a lead cannot claim, close, park or hand off an item. Its
+`crew_create` is refused for any owner other than `pool`. `crew_note` accepts
+the owner and the human, and it accepts `lead` on a pool item, which is how
+the human steers a job through the chat. `lead` is a reserved name like
+`gate`. A member with the role `lead` acts as `lead@project`, so the two never
+collide.
 
 **The hand-off line.** The crew's protocol (`crew/briefs/protocol.md`, sent after
 every member's brief; `ordo-crew-protocol`) makes agent-to-agent text
@@ -260,13 +306,19 @@ Replayed against the live queue on 2026-11-02, a limit of 4 tripped on one
 branch. A decision on any item on the branch starts the count again; log
 times are to the minute, so items from the decision's own minute are not
 counted and the count errs low. Hand-offs to the human, work without a
-branch and the archive are not counted.
+branch and the archive are not counted. A pool item's owner changes with every
+assignment, so for a hand-off to `pool` with kind `fix` the count is the `fix`
+items of the branch created since the human last decided on it, whichever
+slots had them. Over the limit the hand-off is refused and the worker parks
+the item, and the gate's own hand-back over the limit goes to the human with
+no kind.
 
 **Cancelling owned work.** The creator of an item (its `:FROM:`) and the
 human may cancel it, not only its owner, so a lead can withdraw work it
 slated. A cancel walks `:PARENT:` links and cancels every open item below,
 deepest first, each logged "canceled with parent"; every owner who lost
-work is told. Closed items are never touched.
+work is told. A slot is told by a line on its item, which also reaches the
+session that works the item. Closed items are never touched.
 
 **Into Emacs.** Each call becomes one `emacsclient` invocation of a single fixed
 function, `ordo-crew-mcp-dispatch`, whose arguments are the JSON-RPC line and
@@ -283,7 +335,10 @@ fixed table, and dispatches.
   `PENDING` or `ACTIVE`, so an owner cannot hand off or close a `PARKED` item:
   the human's answer returns it first. The creator or the human may cancel an
   item in any open state, `PARKED` included.
-- `to` must be a member of this project's crew, or `human`.
+- `to` must be a member of this project's crew, or `human`, or `pool` with a
+  declared kind. A slot's name is refused.
+- A slot session writes on its own item only, and the actor `lead` has its
+  four tools only.
 - Every call is logged in the item.
 
 **Limit, stated plainly:** this prevents mistakes, not a hostile agent. An
@@ -311,9 +366,13 @@ from the role's maker, setting `:buffer-name` to `ROLE@PROJECT` and adding the
 crew MCP server to `:mcp-servers`; then sends the role's brief as the first
 prompt. Every member is a **new** session (`agent-shell-session-strategy` is
 bound to `new`), never a resumed one. Nudges that arrive while a session is
-starting wait until its brief has been sent. The package does not manage git:
-bring your own worktree. The one exception is the gate (see "The gate"), which
-writes only its own worktree, the remote trunk and `gate/*` branches.
+starting wait until its brief has been sent. The package does not make your
+worktrees: bring your own. It runs git in three places: the queue's base checks at a claim and
+at a close, a pool's slot directories (see "The pool"), and the gate. The gate
+(see "The gate") writes only its own worktree, the remote trunk and `gate/*` branches.
+In a pool's slot directories the package runs `git status`, checks out a
+branch and checks out a detached HEAD, and it never forces any of them (see
+"The pool").
 
 Two things are checked before a member starts, because both used to fail
 silently. **A brief or protocol written as an absolute file name that
@@ -333,6 +392,18 @@ started, whether or not another member of the crew is live.
 **`ordo-crew-end-member`** ends one member's session and forgets it, so
 nothing has to reach for `ordo-session-end` and wonder afterwards whether
 the crew still thinks the member runs. `ordo-crew-stop` ends them all.
+
+**`ordo-crew-lead`** starts a lead session for a profile whose root has a
+pool, and is refused for a profile without one or with a pool that cannot be
+used. The session runs in the profile's `:root` on the backend that project's
+sessions use, with the crew's MCP server entry and the actor `lead`, and its
+first message is `crew/briefs/lead-protocol.md`. It is the human's own chat.
+It is no member of the crew, so it does not count against the pool's size or
+`:max-awake`, the crew sends it no nudge, and `ordo-crew-stop` does not end
+it. Several lead sessions can run for one profile. Crew tools are attached
+when a session is created, so a session that already runs cannot become a
+lead. Which sessions are leads is kept in memory, so a lead session is a lead
+only in the Emacs that started it. After a restart of Emacs, start a new one.
 
 **Restart.** `ordo-crew-restart-profile` stops the crew of a profile and starts
 it again, for a change members see only at startup: a brief, the MCP tool's
@@ -366,6 +437,16 @@ with id c-… for the rest." A decision nudge carries the question it answers.
   blocks only a fresh-context refresh.
 - **No such session:** the item waits `PENDING`; `ordo-crew-start` tells
   each member what it already owns when it starts.
+- **A pool slot:** never nudged or woken by name, and nobody is nudged about
+  a waiting pool item. What a member would be told (a decision by the human,
+  a cancel, the gate's landing) is written in the item's log as a line that
+  begins `pool:`, and a session reads its item's log in its first prompt.
+  When a slot session is running and the line is about the item that session
+  works, the text is also steered into the session (see "Urgent messages"),
+  and so is a `crew_note` that a lead or the human adds to that item. The
+  steer is needed because a slot's session ends with the turn in which its
+  item closes. A session that works another item receives nothing, and no
+  session is started for a message.
 
 ## Profiles: one crew across several worktrees
 
@@ -404,9 +485,10 @@ see each other.
   `:fresh-per-item` (see "A fresh context per item"), `:fresh-at-context`,
   `:max-awake` (see "Sleeping members") and `:stages` (see "Grouped by work") may
   sit on the profile. The gate keys `:check` (an argv list),
-  `:check-ignore` (path prefixes whose changes need no check), `:after-merge`
-  (an argv run after a landing) and `:remote` (default `"origin"`) are
-  described under "The gate".
+  `:check-ignore` (path prefixes whose changes need no check), `:after-check`
+  (an argv started with each verdict), `:after-merge` (an argv run after a
+  landing) and `:remote` (default `"origin"`) are described under "The gate".
+  `:pool` and `:kinds` are described under "The pool".
 - **Membership** of a profiled crew is `human` plus the members of every
   profile with that root (a one-lane dry-run profile is usually a subset of
   the full one); hand-offs and new items may target any of them.
@@ -415,7 +497,9 @@ see each other.
 not already running. `ordo-crew-start` is unchanged: a crew without a
 profile behaves exactly as before, every member in the root.
 
-The package still does not manage git, except for the gate (see "The gate").
+The package still makes no worktree for a member or a slot. It runs git in
+the queue's base checks, in the gate (see "The gate") and in a pool's slot
+directories (see "The pool").
 Creating the worktrees, and anything
 that should be true of them (database ports, local permission rules), is the
 user's own setup. The one exception is Claude Code settings: a role or member
@@ -423,6 +507,144 @@ user's own setup. The one exception is Claude Code settings: a role or member
 `.claude/settings.local.json` when it starts outside the crew root, keeping
 the keys it does not set. Before this, lean settings were applied by hand to
 every worktree. ordo never writes inside the crew root, links followed.
+
+## The pool
+
+*Added 2026-12-29. The decisions are in
+`docs/design/2026-12-29-crew-pool-and-bundle-cut.md`.*
+
+A crew of fixed roles leaves a checker idle while builds wait. A profile can
+declare a pool of interchangeable slots instead, and any slot takes any kind
+of job:
+
+```elisp
+(setq ordo-crew-profiles
+      '(("my-app"
+         :root "~/src/my-app/"
+         :check ("make" "test")
+         :pool (:size 3 :directory "~/src/my-app-w%d/")
+         :kinds (("review" :model "opus")
+                 ("docs" :brief "~/briefs/docs.md")))))
+```
+
+- `:pool` takes `:size`, the number of slots, `:directory`, a format string
+  that takes the slot number, and optionally `:claude-settings`. Slot N is the
+  member `w-N` and works in the directory for N.
+- `:kinds` is a list of (NAME . PLIST) with `:brief`, `:backend` and `:model`.
+  An entry with a shipped kind's name overrides the keys it sets and keeps the
+  others, and an entry with a new name adds a kind. The shipped kinds have
+  briefs in `crew/briefs/kinds/` and run on the `claude` backend, `build` and
+  `fix` on `opus` and `review` and `rules` on `sonnet`. In a crew with a gate
+  the `review` brief also gets `crew/briefs/kinds/review-gated.md`.
+- The pool, its slots and its kinds belong to the root. A profile may have
+  named members beside its pool.
+
+**What refuses the start.** `ordo-crew-start-profile` and `ordo-crew-lead`
+check the pool before anything starts. They refuse a pool without a `:size` of
+1 or more, a `:directory` without the `%d`, a slot directory that does not
+exist, and a slot directory that is not a git worktree of its own
+(`git rev-parse --show-toplevel` there names another directory) or that is the
+crew's root. They also refuse when any profile for the root has a member whose
+name has the form `w-N`, a kind with the name of a role in `ordo-crew-roles`
+or the name `lead`, or a kind whose brief cannot be read.
+
+**Assignment is done by code.** Once `ordo-crew-start-profile` has started a
+profile with a pool, each slot that has no session gets one in this order:
+
+1. for the oldest `PENDING` or `ACTIVE` pool item the slot already owns, which
+   is an item the human decided or one whose session died;
+2. otherwise for the oldest waiting pool item, whose owner becomes the slot.
+
+Assignment runs when an item is created or decided, when a slot's session ends
+and at the watch tick. It runs only for a root whose profile was started in
+this Emacs, and `ordo-crew-stop` stops it until the profile is started again.
+The pool's size caps the running workers, and `:max-awake` still caps the
+sessions of the whole root. A slot whose session failed twice before it
+finished a turn starts again only when the human wakes it from the crew list.
+
+**A session works exactly one item.** It starts in the slot's directory with
+the backend, model and brief of the item's kind, so one slot can build on
+`opus` and then review on `sonnet`. Its first prompt carries the kind's brief,
+`crew/briefs/pool-protocol.md` in place of the protocol, and the item with its
+brief, checkpoint and log. The session ends at the turn end after its item is
+closed, handed off, parked or canceled, and the slot's next item starts in a
+new session with an empty context. A review therefore never runs in the
+session that built or fixed the branch. This has no setting. A session that
+passes `:fresh-at-context` is asked to checkpoint and then ends, and rule 1
+resumes the item in a new session. A slot's session is expected to act on its
+item, so one that leaves it untouched for `ordo-crew-ack-turns` turns reads as
+stuck.
+
+**The flow for one piece of work.** A lead files a `build` item on the pool.
+The builder hands its branch to `pool` with kind `review`. The reviewer closes
+the item `DONE` with a `sha`, which makes it ready for the gate, or hands it
+to `pool` with kind `fix`. The fixer hands it to `pool` with kind `review`
+again. The ref, branch, base and parent travel with each hand-off.
+
+**Slot directories: where the package runs git.** In a slot directory the
+package runs three git commands that can change it: `git status --porcelain`
+to decide, then `git checkout <branch> --` or `git checkout --detach`, with or
+without a commit. No checkout is ever forced, and each runs only in a clean
+tree. Two more commands only read: `git symbolic-ref --short -q HEAD` finds
+the branch a slot directory is on, and `git rev-parse --show-toplevel` checks
+at start that the directory is a worktree of its own. A tree is dirty when
+`git status --porcelain` prints anything, so an untracked file counts, and a
+status that fails counts as dirty. Until the pool, the package ran git in the
+gate and in the queue's base checks only.
+
+When a slot's session ends and the slot still owns a `PENDING` or `ACTIVE`
+item, the directory is left alone, because that item resumes there. A parked
+item does not hold the directory. Otherwise a clean directory gets
+`git checkout --detach`, which keeps the commit and frees the branch for
+another slot. A dirty directory is left exactly as it is. The slot leaves
+assignment, and `pool` parks a question on the human that names the slot and
+the directory (`POOL_SLOT`). Any answer makes ordo look again: a clean
+directory returns the slot to assignment, and a dirty one parks the question
+again. The slot is out for as long as the question is open, which is recorded
+on the question, so it holds across a restart of Emacs.
+
+**Preparing a directory for an item.** A claim is refused when HEAD does not
+descend from the item's base, and a slot directory is left at the previous
+job's commit. So before a waiting item goes to a slot, ordo puts the slot's
+clean directory where the kind needs it: the item's branch for `review` and
+`fix`, and a detached HEAD at the item's base for any other kind. When the
+tree is dirty, when the item records no branch or base to use, or when the
+checkout fails, the item stays waiting and the slot leaves assignment with a
+parked question. A failed preparation records the item on that question
+(`POOL_ITEM`), so no other slot is given the same item while it is open. A
+branch is held while any other slot's directory has it checked out, whether or
+not that slot has a session. A `review` or `fix` item whose branch is held
+waits without a question until that directory is detached.
+
+A slot that resumes an open item it already owns starts at once when its
+directory is on the item's recorded branch. Otherwise ordo prepares a clean
+directory first: the item's branch when it records one, else a detached HEAD
+at its base. A dirty tree that is not on the item's branch takes the slot out
+of assignment with a parked question. A builder records its branch with the
+`branch` argument of `crew_checkpoint` as soon as it makes the branch, because
+a build that is resumed without one starts at its base again.
+
+**An item whose owner left the crew.** When a profile gains a pool and drops a
+member, that member may still own open items. At `ordo-crew-start-profile`, in
+a root with a pool, each `PENDING` or `ACTIVE` item whose owner is neither
+`human`, `pool`, `gate` nor a member or slot of any profile for the root is
+parked on the human (`DROPPED_OWNER`). ordo does not guess a kind. The
+question's numbered answers are the root's kinds and then `cancel`. The answer
+is one of those options as the decision prompt offers it, or a kind's name or
+`cancel` typed alone. A kind makes the item a waiting pool item of that kind,
+with its ref, branch, base, brief and log. `cancel` cancels it, and the owners
+of the open items below it are told. Any other answer parks the question
+again. Nobody wakes the old owner. An item that the old owner had parked keeps
+its own question, and the kind is asked once the human answers that one.
+
+**An item whose kind is no longer declared** gets the same question. A session
+cannot be started for it, because the kind names the brief, the backend and
+the model. Assignment parks it when it waits for the pool or when a slot owns
+it as a `PENDING` or `ACTIVE` item. An item that a running session still works
+is parked when that session ends.
+
+**Filing by hand.** `ordo-crew-new` offers `pool` as an owner and then asks
+for a kind. It offers no slot.
 
 ## Grouped by work: where each piece of work stands
 
@@ -549,7 +771,8 @@ instead (`agent-shell-prompt-steer`), when the agent supports steering, the
 session is busy and ready, and it is not waiting on a permission answer.
 Anything else, or a steer that errors, falls back to the ordinary queue.
 Kept to messages where stopping is the point: an agent that declines a
-steer has its turn interrupted.
+steer has its turn interrupted. A message to a running slot session about its
+own item is steered as well; see "Nudges".
 
 ## What each item cost
 
@@ -653,22 +876,72 @@ settings, because it is a log line and changes nothing a member does.
 
 A crew whose profile has `:check` turns checked work into landed work after
 one human approval per bundle. The decisions are in
-`docs/design/2026-12-09-crew-gate.md`. This is the one place the package runs
-git on its own. It writes the gate's worktree under `ordo-crew-gate-directory`, the
+`docs/design/2026-12-09-crew-gate.md`. The package runs git on its own here
+and in a pool's slot directories (see "The pool"). The gate writes its
+worktree under `ordo-crew-gate-directory`, the
 remote trunk, and branches named `gate/*`. In the human's repository it also
 updates `refs/remotes/<remote>/*` when it fetches and the worktree records
 under `.git/worktrees/`. It never moves a branch or a file in the human's
 checkout.
 
-An item is ready for the gate when it is `DONE`, its owner's profile role is
-`check`, its done reason has a `sha` that names a commit on the item's `BRANCH`
+An item is ready for the gate when it is `DONE`, its `KIND` is `review` or its
+owner's profile role is `check`, its done reason has a `sha` that names a commit on the item's `BRANCH`
 property, and that commit is not yet on the trunk or on `<remote>/<trunk>`.
 Only the `branch` argument sets `BRANCH`, so an item whose `branch` was never
 given is never ready, without a message. A conflict, a failed check or a
 rejection hands the item back to its builder. It goes to the human instead
 when the branch has gone back more than `ordo-crew-max-returns` times or the
 builder is `gate`. A failed bundle with one item is handed back without
-bisecting.
+bisecting. An item that a `build` or `fix` worker closes is not ready. A pool
+item has no builder to go back to, so the gate hands it back as a waiting pool
+item of kind `fix` with the same ref, branch and base, and nudges nobody. The
+hand-back goes to the human, with no kind, when the branch already has more
+than `ordo-crew-max-returns` `fix` items since the human's last decision. A
+landing is written as a note on each pool item in the bundle.
+
+**The cut rule.** The gate cuts a bundle when no bundle is open for the root,
+at least one item is ready, and any one of these holds:
+
+- the number of ready items has reached `ordo-crew-gate-bundle-size` (4);
+- the oldest ready item has been ready for
+  `ordo-crew-gate-max-wait-minutes` (30), measured from the smallest
+  `GATE_READY_AT`;
+- no item in the root is `PENDING` or `ACTIVE`, which is the stalled crew: a
+  longer wait would add no item to the bundle;
+- the human ran `M-x ordo-crew-gate`.
+
+Several items therefore share one run of the check. The rule is evaluated on
+the watch tick, and it holds for every crew with a gate, with or without a
+pool. Items that become ready while a bundle is open wait for the next one.
+
+**Reporting a verdict.** A profile's `:after-check` is a command that the gate
+starts each time it reaches a verdict about items. The gate appends two
+arguments: the verdict and the directory of the check run that produced it.
+The second argument is an empty string when no run produced the verdict: a
+`pass` or `fail` answered from the cache, a `:check-ignore` pass, and every
+`conflict` and `rejected`. The verdicts:
+
+- `pass`: the bundle passed and waits for approval. The items are all the
+  bundle's items.
+- `fail`: one item went back as the culprit. The items are that one item.
+- `conflict`: one item went back because it did not merge. The items are that
+  one item.
+- `rejected`: the human rejected the bundle, from the approval question or
+  from any park that offers reject. The items are all the items the reject
+  hands back.
+
+The command's environment has `ORDO_GATE_BUNDLE`, the bundle's id, and
+`ORDO_GATE_ITEMS`, one line per item with the item's id, a tab and its ref,
+which is empty when the item has none. `:after-merge` gets the same two
+variables, and its arguments stay the bundle's item ids. A check that could
+not run and a failure with no item to blame start no report. They park on the
+human, and the answer leads to a verdict. An item can get `pass` more than
+once, when the bundle is checked again after the trunk moved. The command
+reports and has no part in the bundle's states: the gate starts it as an Emacs
+process in the root's gate directory and does not wait for it. A non-zero exit
+adds a log line with the exit code to the bundle while it is open, and to each
+named item once it has closed. A report that is running when Emacs exits is
+lost.
 
 A bundle is a queue item from `gate`, owned by the human, with its state kept
 in `GATE_*` properties. `GATE_STATE` is one of `merge`, `check`, `trunk`,
@@ -679,7 +952,7 @@ and `systemd` or `process`), `GATE_KEY` (the cache key of the run in flight),
 `GATE_CULPRIT` (the item bisect named) and `GATE_RETRY` (a decision that
 stopped on an error, which "(1)" repeats). A closed item carries `GATE_READY`
 (the sha the checker approved), `GATE_READY_AT` (when it became ready, which
-orders a bundle and times the quiet period) and `GATE_LANDED`.
+orders a bundle and times the maximum wait) and `GATE_LANDED`.
 
 Files live in `<queue file name>/` under `ordo-crew-gate-directory`, which is
 `ordo/gate/` in `$XDG_STATE_HOME` (`~/.local/state` when that is unset). The
@@ -706,7 +979,7 @@ directory, and the gate makes a new worktree at its next run, without the
 untracked files.
 
 `ordo-crew-watch-mode` calls `ordo-crew-gate-tick` for each running crew with a
-gate. A tick reads the queue and changes it only through the queue writers, so
+gate. A started pool with no session counts as running. A tick reads the queue and changes it only through the queue writers, so
 a hand-edited, unsaved queue buffer is not overwritten. After a restart the
 next tick resumes the bundle from its recorded state. A `systemd` run with no
 `exit` file is lost when it started under another boot, or when
@@ -743,6 +1016,12 @@ creates it when a lead starts and on every watch tick, and it creates nothing
 when no lead is running, so the lead brief's WEEKLY rule holds only while a
 lead runs. The watch tick runs only under `ordo-crew-watch-mode`.
 
+A crew with a pool and no member with the role `lead` has nobody to give the
+item to. There the watch tick files it as a waiting pool item of kind `rules`,
+with the same title and request id, and a worker takes it like any pool item.
+The `rules` brief carries the WEEKLY rule. A lead session is no member, so it
+never gets the item.
+
 ## Archiving
 
 `ordo-crew-archive-days` (7) moves a closed item to `<queue>-archive.org` once
@@ -755,8 +1034,9 @@ reads the archive too.
 
 | Command | Does |
 |---|---|
-| `ordo-crew-gate` | Advance the open gate bundle, or cut one at once, ignoring the quiet period; says "Nothing is waiting for the gate" when nothing is ready |
-| `ordo-crew-new` | Create an item for a member: title, brief, optional evidence |
+| `ordo-crew-gate` | Advance the open gate bundle, or cut one at once, without waiting for the bundle size or the maximum wait; says "Nothing is waiting for the gate" when nothing is ready |
+| `ordo-crew-lead` | Start a lead session for a profile whose root has a pool |
+| `ordo-crew-new` | Create an item for a member, or for `pool` with a kind: title, brief, optional evidence |
 | `ordo-crew-decide` | Answer a `PARKED` item: evidence opened alongside, the item's numbered options offered as completions, free text allowed |
 | `ordo-crew-open` | Open the project's queue file |
 
@@ -781,7 +1061,7 @@ own status display use the function and hook instead. `PARKED` items appear in
 | `ordo-crew-run-regexp`, `ordo-crew-run-claim-regexp` | `nil`; a project's long run and the checkpoint that claims one |
 | `ordo-crew-protocol` | the package's `crew/briefs/protocol.md`, sent after every brief |
 | `ordo-crew-handoff-format` | the protocol's line of fields; nil turns the check off |
-| `ordo-crew-max-returns` | `4`; times a branch may return to one member before the human decides; nil never checks |
+| `ordo-crew-max-returns` | `4`; times a branch may return to one member before the human decides, or, for pool items, the `fix` items of the branch; nil never checks |
 | `ordo-crew-ack-turns` | `2`; turns a member may leave told-about work untouched; nil never checks |
 | `ordo-crew-log-permissions` | `t`; log each answered permission on the member's working item |
 | `ordo-crew-archive-days` | `7`; days a closed item stays in the queue; nil never archives |
@@ -790,7 +1070,8 @@ own status display use the function and hook instead. `PARKED` items appear in
 | `ordo-crew-trunk` | `"main"`; the branch the work merges into, unless the profile sets `:trunk` |
 | `ordo-crew-stages`, `ordo-crew-check-minutes` | `nil`; stages after the merge, unless the profile sets `:stages` / `5`; minutes a stage check's answer is trusted |
 | `ordo-crew-clean-claim-roles` | `("check")`; roles whose claim is not refused for a dirty tree |
-| `ordo-crew-gate-quiet-minutes` | `10`; minutes the crew must be quiet before the gate cuts a bundle |
+| `ordo-crew-gate-bundle-size` | `4`; ready items at which the gate cuts a bundle without waiting |
+| `ordo-crew-gate-max-wait-minutes` | `30`; minutes the oldest ready item may wait before the gate cuts a bundle |
 | `ordo-crew-gate-max-seconds` | `3600`; seconds a gate run may last before systemd stops it, `nil` for no limit |
 | `ordo-crew-gate-directory` | `ordo/gate/` in `$XDG_STATE_HOME`; the gate's worktrees and runs |
 
@@ -811,6 +1092,7 @@ five-minute walkthrough, and the settings.
 | Sessions and nudges | ERT with the session layer stubbed: buffer naming, MCP attachment with the right identity, brief sent; busy session held until its turn ends |
 | No agent-shell | `test/test-ordo-no-agent-shell.el` checks that no root `ordo*.el` requires agent-shell, acp or shell-maker |
 | Acceptance | One real task end to end: create → claim → hand off → park → decide → done |
+| Pool acceptance | `crew-pool-takes-an-item-from-build-through-review-to-a-passing-bundle`: a pool of 2 with a gate takes one item from `build` through `review` to a bundle parked for approval, through the tool calls, and `:after-check` records `pass` with the item's id and ref |
 
 ## Alternatives considered
 
