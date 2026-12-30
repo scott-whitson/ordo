@@ -818,8 +818,9 @@ STATE is, worst first:
               come (see `ordo-crew--limit-waiting'): nothing is wrong
               and nothing needs a person, only the clock, so open work
               it owns does not read stalled;
-  `working'   at least one member is working, or a member's run (see
-              `ordo-crew-run-regexp') is alive, and nothing above
+  `working'   at least one member is working, a member's run (see
+              `ordo-crew-run-regexp') is alive, the gate is running a
+              bundle or a lead session is in a turn, and nothing above
               holds;
   `idle'      members are running and nothing is open.
 REASON is one line saying why.  ALL-ITEMS is as for
@@ -857,6 +858,19 @@ REASON is one line saying why.  ALL-ITEMS is as for
                                        (not (funcall gate-busy r)))))
                             open))
          (crew-work (seq-remove (lambda (r) (equal (plist-get r :member) "human")) open))
+         ;; Work no member's status shows: the gate checking a bundle while
+         ;; every worker is free, and a lead session in a turn.  Without
+         ;; them the dot read idle through a whole check.
+         (gating (seq-filter gate-busy open))
+         (leading (let (titles)
+                    (maphash (lambda (id lead-root)
+                               (when-let* (((equal (ordo-crew--normal-root lead-root)
+                                                   (ordo-crew--normal-root root)))
+                                           (session (ordo-session-get id))
+                                           ((eq (ordo-session-status session) 'working)))
+                                 (push (ordo-session-title session) titles)))
+                             ordo-crew--leads)
+                    titles))
          (title (lambda (r) (plist-get (plist-get r :item) :title)))
          (runs (ignore-errors (funcall ordo-crew-runs-function root)))
          (claimed-dead
@@ -937,10 +951,13 @@ REASON is one line saying why.  ALL-ITEMS is as for
                          (format "%s limited" (plist-get r :member))))
                      limited)
              "; ")))
-     ((or working running)
+     ((or working running gating leading)
       (cons 'working
             (string-join
              (append (and working (list (format "%s working" (string-join working ", "))))
+                     (and gating (list "the gate is running a bundle"))
+                     (and leading (list (format "%d lead session%s working"
+                                                (length leading) (if (cdr leading) "s" ""))))
                      (mapcar (lambda (run) (format "%s %s" (car run) (cdr run))) running))
              "; ")))
      (t (cons 'idle "running, nothing open")))))

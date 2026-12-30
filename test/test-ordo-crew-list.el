@@ -183,6 +183,28 @@ Every member gets an `ordo-test-backend'."
       (ordo-crew-queue-record-gate root id '(("GATE_STATE" . "await")) "the check passed")
       (should (equal (ordo-crew-health root) '(attention . "1 waiting on you"))))))
 
+;; Decides what the dot shows while only the gate or a lead works: it read
+;; idle through a whole check on 2026-12-30.
+(ert-deftest crew-health-working-while-the-gate-runs-and-no-member-works ()
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (let ((id (ordo-crew-queue-create root "gate" :title "Gate bundle" :owner "human")))
+      (ordo-crew-queue-record-gate root id '(("GATE_STATE" . "check")) "started the check")
+      (should (equal (ordo-crew-health root) '(working . "the gate is running a bundle"))))))
+
+(ert-deftest crew-health-working-while-a-lead-session-is-in-a-turn ()
+  (crew-list-test--with root
+    (ordo-crew-start root '("owner"))
+    (let* ((ordo-crew--leads (make-hash-table :test #'equal))
+           (lead (ordo-session--make :id "lead-1" :title "lead: p" :status 'working))
+           (get (symbol-function 'ordo-session-get)))
+      (puthash "lead-1" root ordo-crew--leads)
+      (cl-letf (((symbol-function 'ordo-session-get)
+                 (lambda (id) (if (equal id "lead-1") lead (funcall get id)))))
+        (should (equal (ordo-crew-health root) '(working . "1 lead session working")))
+        (setf (ordo-session-status lead) 'idle)
+        (should (eq (car (ordo-crew-health root)) 'idle))))))
+
 (ert-deftest crew-health-attention-for-a-parked-item-even-while-working ()
   (crew-list-test--with root
     (ordo-crew-start root '("owner"))
