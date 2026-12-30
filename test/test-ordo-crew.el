@@ -3139,6 +3139,53 @@ Lead sessions BODY starts are ended afterwards."
       (ordo-session-end s)
       (should-not (ordo-crew-session-identity s)))))
 
+;; The :lead-brief profile key (2026-12-30, P9)
+
+(defun crew-lead-test--brief-file (root)
+  "The file name the :lead-brief tests use, beside ROOT."
+  (expand-file-name "lead-brief.md" (file-name-directory (directory-file-name root))))
+
+(ert-deftest crew-lead-brief-follows-the-lead-protocol ()
+  (crew-lead-test--with (root 1 :lead-brief (crew-lead-test--brief-file root))
+    (with-temp-file (crew-lead-test--brief-file root)
+      (insert "PROJECT RULE: ask before you file a fix.\n"))
+    (should (equal (ordo-crew--lead-brief root) (crew-lead-test--brief-file root)))
+    (let ((s (ordo-crew-lead "p")))
+      (crew-test--turn s)
+      (let ((first (car (crew-test--prompts s)))
+            (protocol (ordo-crew--text ordo-crew--lead-protocol)))
+        (should (string-prefix-p "You are a lead for the crew of project my-app." first))
+        (should (string-suffix-p
+                 (concat protocol "\n\nPROJECT RULE: ask before you file a fix.")
+                 first))))))
+
+(ert-deftest crew-lead-is-refused-for-an-unreadable-lead-brief ()
+  (crew-lead-test--with (root 1 :lead-brief (crew-lead-test--brief-file root))
+    (let ((backends (length crew-test--backends)))
+      (should (string-match-p
+               (regexp-quote (crew-lead-test--brief-file root))
+               (cadr (should-error (ordo-crew-lead "p") :type 'user-error))))
+      (should (= (length crew-test--backends) backends))
+      (should (= (hash-table-count ordo-crew--leads) 0)))))
+
+(ert-deftest crew-lead-is-refused-for-a-lead-brief-that-is-a-directory ()
+  (crew-lead-test--with (root 1 :lead-brief root)
+    (let ((backends (length crew-test--backends)))
+      (should-error (ordo-crew-lead "p") :type 'user-error)
+      (should (= (length crew-test--backends) backends))
+      (should (= (hash-table-count ordo-crew--leads) 0)))))
+
+(ert-deftest crew-lead-without-a-lead-brief-sends-the-protocol-alone ()
+  (crew-lead-test--with (root 1)
+    (should-not (ordo-crew--lead-brief root))
+    (let ((s (ordo-crew-lead "p")))
+      (crew-test--turn s)
+      (should (equal (car (crew-test--prompts s))
+                     (concat "You are a lead for the crew of project my-app.  Your \
+crew_* tools act as `lead`.  Its pool takes these kinds of job: build, review, fix, \
+rules.\n\n"
+                             (ordo-crew--text ordo-crew--lead-protocol)))))))
+
 (ert-deftest crew-lead-sessions-take-no-place-in-the-pool ()
   "R12: a pool of three with two lead sessions still runs three workers."
   (crew-lead-test--with (root 3 :max-awake 3)

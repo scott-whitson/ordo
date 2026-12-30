@@ -116,7 +116,12 @@ kinds, which are `ordo-crew-shipped-kinds' and the profile's :kinds, a list of
 \(NAME . PLIST) with :brief, :backend and :model.  A :kinds entry with
 a shipped kind's name overrides the keys it sets and keeps the others,
 and an entry with a new name adds a kind; see `ordo-crew-kinds'.  A kind
-may not have the name of a role in `ordo-crew-roles' or the name lead."
+may not have the name of a role in `ordo-crew-roles' or the name lead.
+
+:lead-brief, a file name, is the project's own rules for a lead session.
+`ordo-crew-lead' sends the file's text after the lead protocol, and
+refuses to start when it cannot read the file.  The key belongs to the
+root, as :pool does: the first profile for the root that sets it wins."
   :type '(alist :key-type string :value-type plist)
   :group 'ordo-crew)
 
@@ -146,6 +151,15 @@ adds kinds with :kinds; see `ordo-crew-profiles'.")
   "Return the :pool plist of the first profile for ROOT that has one, or nil."
   (seq-some (lambda (profile) (plist-get (cdr profile) :pool))
             (ordo-crew--profiles-for-root root)))
+
+(defun ordo-crew--lead-brief (root)
+  "Return the expanded :lead-brief file name of ROOT's crew, or nil.
+It is the :lead-brief of the first profile for ROOT that sets one.  A
+relative name is read from ROOT, so the check at the start and the later
+read name the same file whatever buffer is current."
+  (when-let* ((file (seq-some (lambda (profile) (plist-get (cdr profile) :lead-brief))
+                              (ordo-crew--profiles-for-root root))))
+    (expand-file-name file root)))
 
 (defun ordo-crew--merge-kinds (kinds)
   "Return `ordo-crew-shipped-kinds' with the profile entries KINDS applied.
@@ -584,12 +598,15 @@ tells a member to reach role@project.")
 (defun ordo-crew--lead-intro (root)
   "Return the first prompt of a lead session for ROOT's crew.
 One line names the project and the kinds its pool takes, and the text of
-`ordo-crew--lead-protocol' follows."
+`ordo-crew--lead-protocol' follows.  The text of the crew's :lead-brief
+file comes last when a profile sets one; see `ordo-crew--lead-brief'."
   (concat (format "You are a lead for the crew of project %s.  Your crew_* tools act as \
 `%s`.  Its pool takes these kinds of job: %s.\n\n"
                   (ordo-crew-project-name root) ordo-crew-lead-actor
                   (string-join (ordo-crew-kind-names root) ", "))
-          (ordo-crew--text ordo-crew--lead-protocol)))
+          (ordo-crew--text ordo-crew--lead-protocol)
+          (when-let* ((brief (ordo-crew--lead-brief root)))
+            (concat "\n\n" (ordo-crew--text brief)))))
 
 (defun ordo-crew-kind-brief (root name)
   "Return the brief text a worker of kind NAME gets in ROOT's crew.
@@ -2480,7 +2497,8 @@ unless FORCE (the prefix argument)."
   "Start a lead session for crew profile NAME and show its chat buffer.
 A lead session is your own chat with the crew's tools.  It turns what
 you ask for into items for the pool, and reports what became of them.
-Its first message is `crew/briefs/lead-protocol.md'.  It runs in the
+Its first message is `crew/briefs/lead-protocol.md', followed by the
+text of the profile's :lead-brief file when it has one.  It runs in the
 profile's :root on the backend that project's sessions use, and reaches
 the crew as the actor `lead' (`ordo-crew-lead-actor'), with the tools of
 `ordo-crew-lead-tools' only.
@@ -2489,7 +2507,8 @@ The session is no member of the crew: it is not counted against the
 pool's size or :max-awake, and the crew never nudges, wakes, refreshes
 or ends it.  Several lead sessions may run for one profile.  A profile
 whose root has no pool is refused, and so is a pool that cannot be used;
-see `ordo-crew--pool-refusal'.  Crew tools are attached when a session
+see `ordo-crew--pool-refusal'.  A :lead-brief file that cannot be read
+is refused too.  Crew tools are attached when a session
 is created, so a session that already runs cannot become a lead.
 Returns the session."
   (interactive
@@ -2515,6 +2534,9 @@ files work for a pool.  Add :pool to the profile, or give work to its members wi
       (user-error "%s" refusal))
     (when (ordo-crew--unreadable ordo-crew--lead-protocol)
       (user-error "Lead not started: no readable protocol file at %s" ordo-crew--lead-protocol))
+    (when-let* ((brief (ordo-crew--lead-brief root))
+                ((not (and (file-regular-p brief) (file-readable-p brief)))))
+      (user-error "Lead not started: no readable :lead-brief file at %s" brief))
     (let* ((backend (if (fboundp 'ordo-session-backend-for)
                         (ordo-session-backend-for root)
                       ordo-session-default-backend))

@@ -397,7 +397,12 @@ the crew still thinks the member runs. `ordo-crew-stop` ends them all.
 pool, and is refused for a profile without one or with a pool that cannot be
 used. The session runs in the profile's `:root` on the backend that project's
 sessions use, with the crew's MCP server entry and the actor `lead`, and its
-first message is `crew/briefs/lead-protocol.md`. It is the human's own chat.
+first message is `crew/briefs/lead-protocol.md`. The profile key
+`:lead-brief FILE` names the project's own rules for a lead. The file's text
+follows the lead protocol in the first message, and `ordo-crew-lead` refuses
+to start, before it creates a session, when it cannot read the file. The key
+belongs to the root as `:pool` does: the first profile for the root that sets
+it wins. It is the human's own chat.
 It is no member of the crew, so it does not count against the pool's size or
 `:max-awake`, the crew sends it no nudge, and `ordo-crew-stop` does not end
 it. Several lead sessions can run for one profile. Crew tools are attached
