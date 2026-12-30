@@ -66,6 +66,7 @@ the Pearl crew adopted them.
 | FILING (lead-protocol) | 2026-12-29 | A lead may create items for `pool` only (R11), and only assignment gives an item to a worker (R4 and R4a) | - |
 | OUTCOMES (lead-protocol) | 2026-12-29 | crew_list returns open items only, so a lead could not report on a unit whose items had closed. With a ref it returns closed ones too, until the archive removes them (R13) | - |
 | STEERING (lead-protocol) | 2026-12-29 | crew_note accepted only the owner or the human. It accepts the actor `lead` on pool items, which is how the human steers a job through the chat (R11). The note reaches the session that is working the item, or the next session for it (R4b), and the rule says so | - |
+| CREW IDLE (lead-protocol) | 2026-12-30 | A lead was told nothing, so on the first day of the Pearl pool two bundles landed and four items the lead had held back waited, with three idle workers, until the human asked. ordo now sends each lead one message when the pool has finished its work | - |
 
 The `fail:` causes in check.md (2026-10-18, extended with `small-changes` and
 `spec` on 2026-10-20; `small-changes` was removed on 2026-12-21, when those

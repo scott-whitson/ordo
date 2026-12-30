@@ -405,7 +405,11 @@ belongs to the root as `:pool` does: the first profile for the root that sets
 it wins. It is the human's own chat.
 It is no member of the crew, so it does not count against the pool's size or
 `:max-awake`, the crew sends it no nudge, and `ordo-crew-stop` does not end
-it. Several lead sessions can run for one profile. Crew tools are attached
+it. The crew sends it one message, `CREW IDLE`, when the pool has finished the
+work it had: no pool item is `PENDING` or `ACTIVE` and the gate runs no bundle.
+The message lists the bundles that landed since the last one and counts the
+questions parked on the human (`ordo-crew--note-idle`). A lead that has not
+had its first message is not told. Several lead sessions can run for one profile. Crew tools are attached
 when a session is created, so a session that already runs cannot become a
 lead. Which sessions are leads is kept in memory, so a lead session is a lead
 only in the Emacs that started it. After a restart of Emacs, start a new one.

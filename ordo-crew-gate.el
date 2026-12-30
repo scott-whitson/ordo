@@ -1200,6 +1200,13 @@ A pool item has no session to tell, so the same text is written on it."
              root id nil (ordo-crew-gate--landed-text trunk head (plist-get item :branch)))
           (push (plist-get item :branch)
                 (alist-get (plist-get item :from) landed nil nil #'equal)))))
+    (ordo-crew--lead-news
+     root (format "bundle %s on %s at %s: %s" bundle-id trunk (substring head 0 7)
+                  (mapconcat (lambda (id)
+                               (let ((item (ordo-crew-queue-get root id)))
+                                 (or (plist-get item :ref) id)))
+                             (split-string (or (ordo-crew-gate--prop bundle "ITEMS") ""))
+                             ", ")))
     (pcase-dolist (`(,builder . ,branches) landed)
       ;; No member serves "gate" or "human".
       (unless (member builder '("gate" "human" nil))

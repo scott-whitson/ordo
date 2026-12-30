@@ -3252,6 +3252,51 @@ rules.\n\n"
       (should (string-match-p "HISTORY\\.md, as your WEEKLY rule says" (plist-get item :brief))))
     (should-not (seq-find #'ordo-crew-pool-item-p (ordo-crew-queue-list root)))))
 
+;; Decides when a lead hears from the crew: once, when the pool has
+;; finished its work, with what landed.
+(ert-deftest crew-lead-is-told-once-when-the-pool-goes-idle ()
+  (crew-lead-test--with (root 1)
+    (let* ((ordo-crew--pool-busy (make-hash-table :test #'equal))
+           (ordo-crew--lead-news (make-hash-table :test #'equal))
+           (s (ordo-crew-lead "p"))
+           (queue nil))
+      (crew-test--turn s)
+      (cl-letf (((symbol-function 'ordo-crew-queue-list) (lambda (&rest _) queue)))
+        ;; A pool that never had work says nothing.
+        (ordo-crew--note-idle root)
+        (should (= (length (crew-test--prompts s)) 1))
+        (setq queue '((:id "a" :kind "build" :state "ACTIVE" :owner "w-1@my-app")))
+        (ordo-crew--note-idle root)
+        (should (= (length (crew-test--prompts s)) 1))
+        ;; The gate running a bundle is still work.
+        (setq queue '((:id "a" :kind "build" :state "DONE" :owner "w-1@my-app")
+                      (:id "b" :from "gate" :state "ACTIVE" :owner "gate")))
+        (ordo-crew--note-idle root)
+        (should (= (length (crew-test--prompts s)) 1))
+        ;; A bundle parked on the human is not.
+        (ordo-crew--lead-news root "bundle b on main at abc1234: T-1")
+        (setq queue '((:id "a" :kind "build" :state "DONE" :owner "w-1@my-app")
+                      (:id "b" :from "gate" :state "PARKED" :owner "human")))
+        (ordo-crew--note-idle root)
+        (crew-test--turn s)
+        (let ((told (car (last (crew-test--prompts s)))))
+          (should (= (length (crew-test--prompts s)) 2))
+          (should (string-prefix-p "CREW IDLE." told))
+          (should (string-match-p "^- bundle b on main at abc1234: T-1$" told))
+          (should (string-match-p "Questions parked on the human: 1\\." told)))
+        ;; Told once, and the landed line is not repeated.
+        (ordo-crew--note-idle root)
+        (should (= (length (crew-test--prompts s)) 2))
+        (should-not (gethash root ordo-crew--lead-news))))))
+
+(ert-deftest crew-lead-that-has-not-had-its-protocol-is-not-told ()
+  (crew-lead-test--with (root 1)
+    (let ((s (ordo-crew-lead "p")))
+      (ordo-crew--tell-leads root "CREW IDLE.")
+      (crew-test--turn s)
+      (should (= (length (crew-test--prompts s)) 1))
+      (should (string-prefix-p "You are a lead" (car (crew-test--prompts s)))))))
+
 (ert-deftest crew-lead-protocol-rules-have-ledger-rows ()
   (let* ((file (expand-file-name "crew/briefs/HISTORY.md" ordo-crew--package-dir))
          (ledger (with-temp-buffer (insert-file-contents file) (buffer-string)))

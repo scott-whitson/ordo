@@ -361,7 +361,72 @@ Nil for a session that is not a crew member's."
   "Session id to crew root for each lead session; see `ordo-crew-lead'.
 A lead session is the human's own chat.  It has no entry in
 `ordo-crew--members', so the crew never counts, nudges, wakes, refreshes
-or ends it.  An `ended' event removes the session's entry.")
+or ends it.  The one message the crew sends it is CREW IDLE; see
+`ordo-crew--note-idle'.  An `ended' event removes the session's entry.")
+
+(defvar ordo-crew--pool-busy (make-hash-table :test #'equal)
+  "Crew root to t while its pool had work at the last look.
+`ordo-crew--note-idle' tells the leads once when that work is finished.")
+
+(defvar ordo-crew--lead-news (make-hash-table :test #'equal)
+  "Crew root to the lines the next CREW IDLE message carries, newest first.
+The gate adds one for each bundle that lands; see `ordo-crew--lead-news'.")
+
+(defun ordo-crew--lead-news (root line)
+  "Keep LINE for the next CREW IDLE message to ROOT's leads."
+  (let ((root (ordo-crew--normal-root root)))
+    (puthash root (cons line (gethash root ordo-crew--lead-news)) ordo-crew--lead-news)))
+
+(defun ordo-crew--tell-leads (root text)
+  "Send TEXT to each lead session of ROOT that has had its first message.
+A busy lead gets it when its turn ends.  Never signals."
+  (maphash
+   (lambda (id lead-root)
+     (condition-case err
+         (when-let* (((equal (ordo-crew--normal-root lead-root) root))
+                     (session (ordo-session-get id))
+                     ((not (memq (ordo-session-status session) '(done failed))))
+                     ;; Before its first message a lead is still starting, and
+                     ;; a prompt now would take the place of the protocol.
+                     ((ordo-session-last-entry session 'user)))
+           (ordo-session-send session text))
+       (error (message "ordo-crew: lead not told: %s" (error-message-string err)))))
+   ordo-crew--leads))
+
+(defun ordo-crew--note-idle (root)
+  "Tell ROOT's leads once when the pool has finished the work it had.
+The pool has work while a pool item is PENDING or ACTIVE, or the gate
+runs a bundle.  A bundle parked on the human is not work the crew can
+do.  The message begins CREW IDLE, lists what landed since the last one
+and counts the questions that wait on the human.  A lead is the human's
+chat and is told nothing else, so without this message finished work
+waited until the human happened to ask."
+  (let* ((items (ordo-crew-queue-list root))
+         (busy (seq-some
+                (lambda (item)
+                  (if (ordo-crew-pool-item-p item)
+                      (member (plist-get item :state) '("PENDING" "ACTIVE"))
+                    (and (equal (plist-get item :from) "gate")
+                         (member (plist-get item :state) '("PENDING" "ACTIVE")))))
+                items)))
+    (cond
+     (busy (puthash root t ordo-crew--pool-busy))
+     ((gethash root ordo-crew--pool-busy)
+      (remhash root ordo-crew--pool-busy)
+      (let ((news (reverse (gethash root ordo-crew--lead-news)))
+            (parked (seq-count (lambda (item)
+                                 (and (equal (plist-get item :state) "PARKED")
+                                      (equal (plist-get item :owner) "human")))
+                               items)))
+        (remhash root ordo-crew--lead-news)
+        (ordo-crew--tell-leads
+         root
+         (concat "CREW IDLE. No pool item is waiting or being worked."
+                 (when news
+                   (concat "\nLanded since the last CREW IDLE:\n"
+                           (mapconcat (lambda (line) (concat "- " line)) news "\n")))
+                 (format "\nQuestions parked on the human: %d." parked)
+                 "\nFollow CREW IDLE in your protocol.")))))))
 
 (defun ordo-crew-lead-session-p (session)
   "Return the crew root SESSION is a lead for, or nil."
@@ -2108,6 +2173,10 @@ sessions started.  Never signals."
                 (push session started))
             (error (message "ordo-crew: no work given to %s: %s"
                             (plist-get spec :name) (error-message-string err)))))))
+    (when (member root ordo-crew--pools)
+      (condition-case err
+          (ordo-crew--note-idle root)
+        (error (message "ordo-crew: idle not noted: %s" (error-message-string err)))))
     (when started (ordo-crew--session-changed root))
     (nreverse started)))
 

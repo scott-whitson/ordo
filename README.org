@@ -742,7 +742,10 @@ that first message, and the command refuses to start when it cannot read the
 file. The key belongs to the root, so ordo uses the first profile for the root
 that sets it. It writes to the queue as ~lead~, a reserved
 name like ~gate~. A member with the role ~lead~ acts as ~lead@project~, so the
-two never collide. A lead session is not a member of the crew. It does not count
+two never collide. A lead session is not a member of the crew. The crew sends
+it one message, which begins =CREW IDLE=: when the pool has finished the work
+it had, each lead is told what landed and how many questions wait on you, and
+its protocol has it file the work you already approved and report to you. It does not count
 against the pool's size or ~:max-awake~, the crew sends it no nudge, and
 ~ordo-crew-stop~ does not end it. Several lead sessions can run for one
 profile. The crew's tools are attached when a session is created, so a session
