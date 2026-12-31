@@ -16,6 +16,14 @@ if [ -n "${ORDO_VEC0_PATH:-}" ] && [ ! -f "$ORDO_VEC0_PATH" ]; then
 fi
 fail=0
 
+# Every temporary file of the run, the suites' own included, goes under one
+# directory that is removed at exit.  A full run makes about 17,800 of them,
+# and a machine that empties /tmp at boot deletes the leftovers before the
+# user session can start.
+TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/ordo-test.XXXXXX")" || exit 2
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+
 # `-Q' skips the init file, which is where `package-initialize' normally
 # runs, so a suite's dependencies have to be reachable without it.  Locally
 # they are (Nix puts them on the default load-path); elsewhere they are
@@ -85,7 +93,6 @@ total_tests=0
 unisolated=()
 skipped=0
 log="$(mktemp)"
-trap 'rm -f "$log"; rm -rf "$scratch_db" "$scratch_crew" "$scratch_gate" "$scratch_shell" "$scratch_sessions"' EXIT
 # Suite files as arguments run only those, and ORDO_TEST_SELECTOR narrows
 # them to the matching tests, so one test never needs a bare `emacs
 # -batch', which skips every scratch directory above.
