@@ -622,6 +622,27 @@ SCHEMA is the `requestedSchema', a single string question by default."
       (ordo-session-end s)
       (should-not (aac--buffers-of s)))))
 
+(ert-deftest aac-an-ended-session-lets-go-of-its-process ()
+  "Emacs keeps every session, and a dead process keeps its killed buffers."
+  (aac--with-session (s '(:turns nil))
+    (aac--wait-status s 'idle)
+    (ordo-session-end s)
+    (ordo-test-wait-until
+     (lambda () (not (or (plist-get (ordo-session-state s) :process)
+                         (plist-get (ordo-session-state s) :conn)))))))
+
+(ert-deftest aac-a-failed-session-lets-go-of-its-process-when-ended ()
+  "Until then its process leads to the stderr buffer kept for diagnosis."
+  (ordo-test-with-temp-store
+    (aac--with-session (s '(:turns (((:exit 3)))))
+      (aac--prompt s)
+      (aac--wait-status s 'failed)
+      (accept-process-output nil 0.2)
+      (should (plist-get (ordo-session-state s) :process))
+      (ordo-session-end s)
+      (should-not (plist-get (ordo-session-state s) :process))
+      (should-not (plist-get (ordo-session-state s) :conn)))))
+
 (ert-deftest aac-a-blank-session-resumes-as-new ()
   ;; It was never saved, so no transcript says it holds no message.
   (aac--with-session (s '(:turns nil))

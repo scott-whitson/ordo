@@ -551,10 +551,15 @@ live."
 
 (defun ordo-acp--kill-buffers (session)
   "Kill the buffers `jsonrpc.el' made for SESSION's agent.
-The stderr buffer stays when SESSION has `failed', for diagnosis."
+The stderr buffer stays when SESSION has `failed', for diagnosis.
+Otherwise SESSION also lets go of an agent that has exited: Emacs keeps
+every session, and a process object keeps its killed buffers in memory."
   (when-let* ((proc (ordo-acp--get session :process)))
-    (ordo-acp-connection-kill-buffers
-     proc (eq (ordo-session-status session) 'failed))))
+    (let ((failed (eq (ordo-session-status session) 'failed)))
+      (ordo-acp-connection-kill-buffers proc failed)
+      (unless (or failed (process-live-p proc))
+        (ordo-acp--put session :process nil)
+        (ordo-acp--put session :conn nil)))))
 
 (defun ordo-acp--shutdown (session)
   "Handle SESSION's agent process being gone.
