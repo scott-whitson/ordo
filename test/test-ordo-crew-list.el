@@ -864,6 +864,42 @@ Call it after the status is set: a status change counts as activity."
 
 ;;; Stages
 
+(ert-deftest crew-work-progress-runs-the-same-git-calls-however-many-rows ()
+  "One git process per branch froze Emacs for 13 seconds on a crew of 460 items."
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (dolist (ref '("a" "b" "c" "d")) (crew-work-test--merged-piece root ref))
+    (let ((calls 0) (ordo-crew-stages nil)
+          (rows (mapcar (lambda (ref) (list :ref ref :branch (concat "crew/" ref)))
+                        '("a" "b" "c" "d" "gone"))))
+      (cl-flet ((count-calls (rows)
+                  (setq calls 0)
+                  (let ((count (lambda (&rest _) (cl-incf calls)))
+                        result)
+                    (unwind-protect
+                        (progn (advice-add 'call-process :before count)
+                               (advice-add 'call-process-region :before count)
+                               (advice-add 'process-file :before count)
+                               (setq result (ordo-crew-work--rows-progress root rows)))
+                      (advice-remove 'call-process count)
+                      (advice-remove 'call-process-region count)
+                      (advice-remove 'process-file count))
+                    (cons calls (mapcar #'cadr result)))))
+        (let ((one (count-calls (list (car rows)))) (all (count-calls rows)))
+          (should (equal (cdr all) '(yes yes yes yes unknown)))
+          (should (= (car one) (car all))))))))
+
+(ert-deftest crew-work-merged-when-a-file-is-named-like-the-trunk ()
+  "Git refuses an argument that is both a branch and a path, unless told which."
+  (crew-work-test--with root
+    (crew-work-test--repo root)
+    (crew-work-test--merged-piece root "a")
+    (crew-work-test--merged-piece root "b")
+    (crew-work-test--git root "branch" "-q" "-D" "crew/b")
+    (write-region "" nil (expand-file-name "main" root) nil 'silent)
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/a" "main")) 'yes))
+    (should (eq (car (ordo-crew-work--merged-commit root "crew/b" "main")) 'yes))))
+
 (defun crew-work-test--merged-piece (root ref)
   "Create piece REF on branch crew/REF, merged --no-ff into main; return its item id."
   (crew-work-test--git root "switch" "-q" "-c" (concat "crew/" ref))

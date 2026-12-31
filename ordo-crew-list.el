@@ -312,22 +312,66 @@ the work, so the latest line that is not one of those."
       (replace-regexp-in-string "\\`\\[[^]]*\\] \\(?:[^:]*: \\)?" "" line)))))
 
 
-(defun ordo-crew-work--merged-commit (root branch trunk)
+(defun ordo-crew-work--git-lines (root input &rest args)
+  "Run git ARGS in ROOT with INPUT, a string, as its stdin; return its lines."
+  (let ((default-directory root))
+    (with-temp-buffer
+      (ignore-errors (apply #'call-process-region input nil "git" nil '(t nil) nil args))
+      (split-string (buffer-string) "\n" t))))
+
+(defun ordo-crew-work--repo (root branches trunk)
+  "What ROOT's repository says about BRANCHES and TRUNK, as a plist.
+:tips maps a branch to its commit, :merges maps a branch to the newest
+merge into TRUNK that names it, and :reach is filled by
+`ordo-crew-work--reaches-p'.  Two git calls answer for every branch: one
+call per branch kept Emacs from reading the keyboard for 13 seconds."
+  (let ((tips (make-hash-table :test 'equal))
+        (merges (make-hash-table :test 'equal))
+        (case-fold-search nil)
+        sha)
+    (cl-loop for branch in branches
+             for line in (ordo-crew-work--git-lines
+                          root (mapconcat (lambda (b) (concat b "^{commit}\n")) branches "")
+                          "cat-file" "--batch-check")
+             when (string-match "\\`\\([0-9a-f]+\\) commit [0-9]+\\'" line)
+             do (puthash branch (match-string 1 line) tips))
+    (dolist (line (ordo-crew-work--git-lines
+                   root "" "log" trunk "--merges" "--format=%x00%H%n%B" "--"))
+      (if (string-match "\\`\0\\([0-9a-f]+\\)\\'" line)
+          (setq sha (match-string 1 line))
+        (let ((start 0))
+          (while (string-match "Merge branch '\\([^']+\\)'" line start)
+            (setq start (match-end 0))
+            (let ((branch (match-string 1 line)))
+              (unless (gethash branch merges) (puthash branch sha merges)))))))
+    (list :tips tips :merges merges :reach (make-hash-table :test 'equal))))
+
+(defun ordo-crew-work--reaches-p (root repo sha commit)
+  "Non-nil when SHA is COMMIT or an ancestor of it in ROOT.
+REPO, from `ordo-crew-work--repo', keeps COMMIT's history, so one git
+call answers for every SHA."
+  (let* ((reach (plist-get repo :reach))
+         (history (or (gethash commit reach)
+                      (puthash commit
+                               (let ((set (make-hash-table :test 'equal)))
+                                 (dolist (c (ordo-crew-work--git-lines root "" "rev-list" commit "--") set)
+                                   (puthash c t set)))
+                               reach))))
+    (gethash sha history)))
+
+(defun ordo-crew-work--merged-commit (root branch trunk &optional repo)
   "Where BRANCH stands against TRUNK in ROOT's repository, as (STATE . SHA).
 STATE is `yes', `no' or `unknown'; SHA is the commit that carries the
 work onto TRUNK when it is known.  A branch deleted after it merged is
 found by the merge commit naming it, which is the common case: a merged
-branch is the first thing anyone cleans up."
-  (if-let* ((tip (ordo-crew--git-out root "rev-parse" "--verify" "--quiet"
-                                     (concat branch "^{commit}"))))
-      (cons (if (eql 0 (ordo-crew--git root "merge-base" "--is-ancestor" tip trunk))
-                'yes 'no)
-            tip)
-    (if-let* ((merge (ordo-crew--git-out
-                      root "log" trunk "--merges" "-1" "--format=%H" "--fixed-strings"
-                      (format "--grep=Merge branch '%s'" branch))))
-        (cons 'yes merge)
-      (cons 'unknown nil))))
+branch is the first thing anyone cleans up.  REPO is what
+`ordo-crew-work--repo' returned for a set of branches with BRANCH in it."
+  (let ((repo (or repo (ordo-crew-work--repo root (list branch) trunk))))
+    (if-let* ((tip (gethash branch (plist-get repo :tips))))
+        (cons (if (ordo-crew-work--reaches-p root repo tip trunk) 'yes 'no) tip)
+      (if-let* ((merge (gethash branch (plist-get repo :merges))))
+          (cons 'yes merge)
+        (cons 'unknown nil)))))
 
 ;;; Stage checks, in the background
 
@@ -424,13 +468,15 @@ ITEMS, when given, is ROOT's queue as already read."
                :fallback (and (not status) (ordo-crew-work--event-text latest)))))
      order)))
 
-(defun ordo-crew-work--progress (root row trunk stages)
+(defun ordo-crew-work--progress (root row trunk stages &optional repo)
   "ROW's progress in ROOT: (MERGED . STAGE-STATES), one symbol per stage.
 MERGED is `yes', `no', `unknown' or `none' (no branch).  Each stage is
 `yes', `no', `pending' (its check has not answered), `unknown', or
-`none' when the piece records no branch and nothing was recorded."
+`none' when the piece records no branch and nothing was recorded.
+REPO is as for `ordo-crew-work--merged-commit'."
   (let* ((branch (plist-get row :branch))
-         (merged (if branch (ordo-crew-work--merged-commit root branch trunk) '(none)))
+         (repo (or repo (and branch (ordo-crew-work--repo root (list branch) trunk))))
+         (merged (if branch (ordo-crew-work--merged-commit root branch trunk repo) '(none)))
          (sha (cdr merged)))
     (cons (car merged)
           (mapcar
@@ -445,9 +491,7 @@ MERGED is `yes', `no', `unknown' or `none' (no branch).  Each stage is
                           (if (member (cons root (plist-get stage :name))
                                       ordo-crew-work--running)
                               'pending 'unknown))
-                         ((eql 0 (ordo-crew--git root "merge-base" "--is-ancestor"
-                                                 sha commit))
-                          'yes)
+                         ((ordo-crew-work--reaches-p root repo sha commit) 'yes)
                          (t 'no))))))
            stages))))
 
@@ -548,8 +592,10 @@ Also remembers which of them wait on the human at a stage; housekeeping
 rows never do."
   (let* ((stages (ordo-crew-work--stages root))
          (trunk (ordo-crew-work--trunk root))
+         (branches (delete-dups (delq nil (mapcar (lambda (row) (plist-get row :branch)) rows))))
+         (repo (ordo-crew-work--repo root branches trunk))
          (rp (mapcar (lambda (row)
-                       (cons row (ordo-crew-work--progress root row trunk stages)))
+                       (cons row (ordo-crew-work--progress root row trunk stages repo)))
                      rows)))
     (setf (alist-get root ordo-crew-work--waiting nil nil #'equal)
           (cons (current-time)

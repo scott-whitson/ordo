@@ -234,16 +234,11 @@ nil when REQUEST is blank or no such item exists.  A call that timed out
 on the way back may still have landed; retried with the same request id,
 it finds that item instead of making a second one."
   (when (and (not (ordo-crew--blank-p request)) (ordo-crew--queue-p root))
-    (ordo-crew--with-queue root
-      (let (found)
-        (org-map-entries
-         (lambda ()
-           (when (and (not found)
-                      (equal (org-entry-get nil "REQUEST") request)
-                      (equal (org-entry-get nil "FROM") actor))
-             (setq found (org-entry-get nil "CREW_ID"))))
-         "LEVEL=1")
-        found))))
+    (plist-get (seq-find (lambda (item)
+                           (and (equal (plist-get item :request) request)
+                                (equal (plist-get item :from) actor)))
+                         (ordo-crew-queue-list root))
+               :id)))
 
 ;;; The exact base
 
@@ -507,6 +502,7 @@ slot, and an item `pool' owns with no kind could never be assigned."
           :pool-item (org-entry-get nil "POOL_ITEM")
           :dropped-owner (org-entry-get nil "DROPPED_OWNER")
           :parent (org-entry-get nil "PARENT")
+          :request (org-entry-get nil "REQUEST")
           :evidence (org-entry-get nil "EVIDENCE")
           :ref (org-entry-get nil "REF")
           :status (org-entry-get nil "STATUS")
@@ -525,6 +521,33 @@ slot, and an item `pool' owns with no kind could never be assigned."
                                (min body-start body-end) body-end))
           :log log)))
 
+(defvar ordo-crew--item-cache (make-hash-table :test 'equal)
+  "Each queue file's items as last read: file -> (key -> item).
+A key is the TODO keywords the file declares and the item's text.")
+
+(defun ordo-crew--buffer-items (file)
+  "Return the items in the current buffer, which holds queue FILE.
+An item whose text has not changed since FILE was last read is taken
+from `ordo-crew--item-cache'.  Reading one costs about 20 property
+searches, and the watch tick lists the queue several times: on 460 items
+that kept Emacs from reading the keyboard for 7 seconds each minute."
+  (let ((old (gethash file ordo-crew--item-cache))
+        (new (make-hash-table :test 'equal))
+        acc)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^\\* " nil t)
+        (let* ((start (line-beginning-position))
+               (end (if (re-search-forward "^\\* " nil t) (line-beginning-position) (point-max)))
+               (key (cons org-todo-keywords-1 (buffer-substring-no-properties start end)))
+               (item (or (and old (gethash key old))
+                         (progn (goto-char start) (ordo-crew--read-item)))))
+          (puthash key item new)
+          (when (plist-get item :id) (push (copy-sequence item) acc))
+          (goto-char end))))
+    (puthash file new ordo-crew--item-cache)
+    (nreverse acc)))
+
 (defun ordo-crew-queue-get (root id)
   "Return item ID from ROOT's queue as a plist."
   (unless (ordo-crew--queue-p root) (ordo-crew--fail "No crew item %s" id))
@@ -536,13 +559,7 @@ slot, and an item `pool' owns with no kind could never be assigned."
   "Return ROOT's items in file order, only OWNER's when OWNER is non-nil."
   (let ((items (and (ordo-crew--queue-p root)
                     (ordo-crew--with-queue root
-                      (let (acc)
-                        (org-map-entries
-                         (lambda ()
-                           (when (org-entry-get nil "CREW_ID")
-                             (push (ordo-crew--read-item) acc)))
-                         "LEVEL=1")
-                        (nreverse acc))))))
+                      (ordo-crew--buffer-items (ordo-crew-queue-file root))))))
     (if owner
         (seq-filter (lambda (item) (equal (plist-get item :owner) owner)) items)
       items)))
@@ -1081,11 +1098,7 @@ fail this test, so they are never counted as queues."
     (insert-file-contents file)
     (let ((org-inhibit-startup t) (org-mode-hook nil)) (org-mode))
     (ordo-crew--quiet-org)
-    (let (acc)
-      (org-map-entries
-       (lambda () (when (org-entry-get nil "CREW_ID") (push (ordo-crew--read-item) acc)))
-       "LEVEL=1")
-      (nreverse acc))))
+    (ordo-crew--buffer-items file)))
 
 (defvar ordo-crew--conflicts-warned nil
   "The sync-conflict copies this Emacs has already warned about.")

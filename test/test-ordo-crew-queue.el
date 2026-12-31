@@ -310,6 +310,48 @@
         (ordo-crew-queue-claim root "owner@x" a))
       (should (equal (plist-get (ordo-crew-queue-get root b) :state) "PENDING")))))
 
+;;; Reading a long queue
+
+(ert-deftest crew-queue-list-parses-only-the-items-that-changed ()
+  "The watch tick lists the queue six times; each parse of a long one froze Emacs."
+  (crew-test--with-project root
+    (let* ((a (ordo-crew-queue-create root "human" :title "A" :owner "owner@x"))
+           (_b (ordo-crew-queue-create root "human" :title "B" :owner "owner@x"))
+           (parsed 0)
+           (read (symbol-function 'ordo-crew--read-item)))
+      (cl-letf (((symbol-function 'ordo-crew--read-item)
+                 (lambda () (cl-incf parsed) (funcall read))))
+        (ordo-crew-queue-list root)
+        (setq parsed 0)
+        (ordo-crew-queue-list root)
+        (should (= parsed 0))
+        (ordo-crew-queue-set-status root "owner@x" a "Half done.")
+        (setq parsed 0)
+        (let ((items (ordo-crew-queue-list root)))
+          (should (= parsed 1))
+          (should (equal (mapcar (lambda (i) (plist-get i :title)) items) '("A" "B")))
+          (should (equal (plist-get (car items) :status) "Half done.")))))))
+
+(ert-deftest crew-queue-list-sees-a-write-from-outside-emacs ()
+  "Syncthing and other hosts change the file under the buffer."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "Before" :owner "owner@x")
+    (ordo-crew-queue-list root)
+    (let ((file (ordo-crew-queue-file root)))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (while (search-forward "Before" nil t) (replace-match "After it" t t))
+        (let ((inhibit-message t)) (write-region nil nil file nil 'silent)))
+      (set-file-times file (time-add nil 5)))
+    (should (equal (plist-get (car (ordo-crew-queue-list root)) :title) "After it"))))
+
+(ert-deftest crew-queue-list-hands-out-its-own-copy ()
+  "A caller that changes an item must not change what the next caller reads."
+  (crew-test--with-project root
+    (ordo-crew-queue-create root "human" :title "T" :owner "owner@x")
+    (plist-put (car (ordo-crew-queue-list root)) :title "Changed")
+    (should (equal (plist-get (car (ordo-crew-queue-list root)) :title) "T"))))
+
 (provide 'ordo-crew-queue-test)
 ;;; Archive
 
