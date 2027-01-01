@@ -628,8 +628,8 @@ ancestors it leaves with no open work anywhere below them, so a chain of items
 does not leave finished work sitting in an owner's pending list to be redone.
 
 It is optional and needs no agent-shell: ordo's core loads without it. Load it
-with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start~ in a project to pick
-roles. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew, and
+with ~(require 'ordo-crew)~, then ~M-x ordo-crew-start-profile~ to start a profile's
+crew. ~ordo-crew-new~ adds an item, ~ordo-crew-list~ shows the crew, and
 ~ordo-crew-decide~ answers a parked item. A past member opened from the sessions pane resumes as an ordinary
 session, without its crew tools or crew tracking, so start the crew again
 instead. The design is in [[file:docs/crew-design.md][docs/crew-design.md]]; the role briefs are in

@@ -212,7 +212,7 @@ by work, open the queue at the row's latest item instead."
                            (ordo-crew-wake member ordo-crew-list--root nil 'human)))))
     (if session
         (pop-to-buffer (ordo-chat-open session))
-      (user-error "%s has no running session; M-x ordo-crew-start" member))))
+      (user-error "%s has no running session; M-x ordo-crew-start-profile" member))))
 
 (defun ordo-crew-list-decide ()
   "Answer the parked item on this row."

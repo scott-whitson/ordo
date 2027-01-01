@@ -503,8 +503,9 @@ see each other.
   the full one); hand-offs and new items may target any of them.
 
 **`ordo-crew-start-profile`** (`M-x`) starts every member of a profile that is
-not already running. `ordo-crew-start` is unchanged: a crew without a
-profile behaves exactly as before, every member in the root.
+not already running. It is the only command that starts a crew:
+`ordo-crew-start` is a function that takes a root and roles, and is no longer
+on `M-x`.
 
 The package still makes no worktree for a member or a slot. It runs git in
 the queue's base checks, in the gate (see "The gate") and in a pool's slot

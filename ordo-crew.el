@@ -2418,16 +2418,11 @@ item is not sent back to it."
 
 (add-hook 'ordo-crew-changed-hook #'ordo-crew--pool-on-change t)
 
-;;;###autoload
 (defun ordo-crew-start (root roles)
   "Start crew ROLES as ordo sessions in the directory ROOT; return the sessions.
 A role whose brief, or a protocol, that cannot be read stops the start;
-see `ordo-crew--start-refusal'.  Interactively, read ROOT and a
-comma-separated list of ROLES."
-  (interactive
-   (list (read-directory-name "Crew for directory: " (ordo-crew--default-root))
-         (completing-read-multiple "Roles: " (mapcar #'car ordo-crew-roles)
-                                   nil t nil nil "owner,check")))
+see `ordo-crew--start-refusal'.  It is no command: a person starts a
+crew with `ordo-crew-start-profile'."
   (let ((root (ordo-crew--normal-root root)))
     (dolist (role roles)
       (unless (ordo-crew--role role) (user-error "Unknown crew role: %s" role)))
